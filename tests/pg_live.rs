@@ -1847,3 +1847,117 @@ fn unchanged_out_of_line_values_are_never_lost() {
         cleanup(&dsn, &client, &names).await;
     });
 }
+
+/// A table other tables inherit from is read `FROM ONLY`: the rows of an
+/// `INHERITS` child, which the change feed reports under the child's own
+/// name, are not served under the parent, so a read of the parent matches
+/// what its own changes say. A partitioned root keeps the plain read,
+/// since `ONLY` on it returns no rows, and still serves its partitions'
+/// rows.
+#[test]
+fn an_inheritance_parent_is_read_without_its_children() {
+    let Some(dsn) = dsn() else { return };
+    block_on(async {
+        let parent = "live_inherit_notes";
+        let child = "live_inherit_pinned";
+        let root = "live_inherit_events";
+        let slot = "xyne_sync_live_inherit";
+        let publication = "xyne_sync_live_inherit_pub";
+        let client = admin(&dsn).await;
+        PgStream::drop_slot(&dsn, slot, publication)
+            .await
+            .expect("drop slot");
+        client
+            .batch_execute(&format!(
+                "DROP TABLE IF EXISTS {child}; DROP TABLE IF EXISTS {parent};
+                 DROP TABLE IF EXISTS {root};
+                 CREATE TABLE {parent} (id int8 PRIMARY KEY, body text);
+                 CREATE TABLE {child} () INHERITS ({parent});
+                 CREATE TABLE {root} (id int8, at timestamptz, PRIMARY KEY (id, at))
+                   PARTITION BY RANGE (at);
+                 CREATE TABLE {root}_jan PARTITION OF {root}
+                   FOR VALUES FROM ('2026-01-01') TO ('2026-02-01');
+                 CREATE PUBLICATION \"{publication}\" FOR ALL TABLES;
+                 INSERT INTO {parent} VALUES (1, 'own');
+                 INSERT INTO {child} VALUES (2, 'inherited');
+                 INSERT INTO {root} VALUES (1, '2026-01-15');"
+            ))
+            .await
+            .expect("prepare");
+        let (loaded, _) = streamgres::sync::pg::load_catalog(&client, &["public".to_owned()])
+            .await
+            .expect("load the catalog");
+        let catalog = Arc::new(Catalog::new(
+            loaded
+                .tables()
+                .filter(|table| table.name.as_str() == parent || table.name.as_str() == root)
+                .cloned(),
+        ));
+        assert!(
+            catalog.table(parent).expect("the parent is served").only,
+            "an ordinary table is read with FROM ONLY"
+        );
+        assert!(
+            !catalog.table(root).expect("the root is served").only,
+            "a partitioned root keeps the plain read"
+        );
+        let mut stream = PgStream::open(&dsn, slot, publication, catalog.clone())
+            .await
+            .expect("open stream");
+        let storage = PgStorage::connect(&dsn, catalog.clone())
+            .await
+            .expect("connect");
+        let mut runtime = Runtime::new(MultiTableIVM::new());
+        catch_up(&mut runtime, &mut stream, &[&storage]).await;
+
+        let ids = |snapshot: &streamgres::model::Snapshot| -> Vec<i64> {
+            snapshot
+                .rows
+                .iter()
+                .filter_map(
+                    |(key, _)| match key.pkey_value.get(&ColumnName::from("id")) {
+                        Some(Value::Int(id)) => Some(*id),
+                        _ => None,
+                    },
+                )
+                .collect()
+        };
+        let whole = |table: &str| {
+            SingleTableReadQuery::new(
+                table,
+                Where::AND(vec![]),
+                OrderBy::new("id", Order::ASC),
+                u32::MAX,
+            )
+        };
+        let notes = whole(parent);
+        let read = storage.select(&notes).await.expect("the parent is read");
+        assert_eq!(
+            ids(&read),
+            vec![1],
+            "the inheriting table's row is not served under its parent"
+        );
+        let count = storage
+            .count(&MultiTableReadQuery::single(notes), 10)
+            .await
+            .expect("count");
+        assert_eq!(count, 1, "a count leaves the child out as well");
+
+        let events = storage
+            .select(&whole(root))
+            .await
+            .expect("the partitioned root is read");
+        assert_eq!(
+            ids(&events),
+            vec![1],
+            "a partitioned root still serves its partitions' rows"
+        );
+        let _ = client
+            .batch_execute(&format!(
+                "DROP TABLE IF EXISTS {child}; DROP TABLE IF EXISTS {parent};
+                 DROP TABLE IF EXISTS {root};"
+            ))
+            .await;
+        let _ = PgStream::drop_slot(&dsn, slot, publication).await;
+    });
+}

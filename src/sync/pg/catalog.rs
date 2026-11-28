@@ -6,7 +6,7 @@
 //! the `public` schema keep their bare names; any other table is named
 //! `schema.table`, which is also how the change feed matches it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use tokio_postgres::Client;
 
@@ -45,6 +45,17 @@ pub async fn load_catalog(
             &[&schemas],
         )
         .await?;
+      let ordinary: HashSet<(String, String)> = client
+        .query(
+            "SELECT n.nspname, c.relname FROM pg_class c
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.relkind = 'r' AND n.nspname = ANY($1::text[])",
+            &[&schemas],
+        )
+        .await?
+        .iter()
+        .map(|row| (row.get::<_, String>(0), row.get::<_, String>(1)))
+        .collect();
     let mut pkeys: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for row in &keys {
         let schema: String = row.get(0);
@@ -86,11 +97,18 @@ pub async fn load_catalog(
             ));
             continue;
         }
-        tables.push(DbTable::new(
+        
+        let built = DbTable::new(
             table_name(&schema, &table),
             pkey.iter().map(String::as_str),
             columns,
-        ));
+        );
+        tables.push(if ordinary.contains(&(schema.clone(), table.clone())) {
+            built.reading_only()
+        } else {
+            built
+        });
+        
     }
     Ok((Catalog::new(tables), notes))
 }

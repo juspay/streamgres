@@ -38,7 +38,7 @@ pub fn select_sql(query: &SingleTableReadQuery, table: &DbTable) -> String {
     let _ = write!(
         sql,
         " FROM {} WHERE {}",
-        quote_ident(query.table.as_str()),
+        from_name(table, query.table.as_str()),
         render_where(&query.filter, &Scope::plain(table))
     );
     if query.limit != u32::MAX {
@@ -90,7 +90,7 @@ pub fn count_sql(
         .ok_or_else(|| format!("table `{}` is not in the catalog", query.main_table.table))?;
     Ok(format!(
         "SELECT count(*) FROM (SELECT 1 FROM {} AS {} WHERE {} LIMIT {cap}) AS capped",
-        quote_ident(query.main_table.table.as_str()),
+        from_name(scope.table, query.main_table.table.as_str()),
         scope.alias,
         scope.render_node()
     ))
@@ -103,7 +103,7 @@ pub fn count_sql(
 pub fn explain_sql(name: &str, table: &DbTable, filter: &Where) -> String {
     format!(
         "EXPLAIN (FORMAT JSON) SELECT 1 FROM {} WHERE {}",
-        quote_ident(name),
+        from_name(table, name),
         render_where(filter, &Scope::plain(table))
     )
 }
@@ -222,7 +222,7 @@ impl<'a> Scope<'a> {
             .collect();
         format!(
             "EXISTS (SELECT 1 FROM {} AS {} WHERE ({} AND {}))",
-            quote_ident(join.sub.main_table.table.as_str()),
+            from_name(sub.table, join.sub.main_table.table.as_str()),
             sub.alias,
             pairs.join(" AND "),
             sub.render_node()
@@ -317,6 +317,17 @@ fn literal_as(value: &Value, declared: Option<&ValueType>) -> String {
         _ => return literal(value),
     };
     format!("(TIMESTAMP 'epoch' + {millis} * INTERVAL '1 millisecond')")
+}
+
+/// The name `FROM` takes for `table`: `ONLY "t"` for an ordinary table, so
+/// a parent's read never includes the rows of tables inheriting from it,
+/// and the plain name for a partitioned root, where `ONLY` returns nothing.
+fn from_name(table: &DbTable, name: &str) -> String {
+    if table.only {
+        format!("ONLY {}", quote_ident(name))
+    } else {
+        quote_ident(name)
+    }
 }
 
 /// A double-quoted identifier.
@@ -761,7 +772,32 @@ mod tests {
             "SELECT \"id\"::int8, \"points\"::int8, \"status\"::text FROM \"tickets\" WHERE (\"status\" = 'it''s open' AND \"points\" >= 8)"
         );
     }
-
+    /// An ordinary table is read `FROM ONLY`, in a select, a count and an
+    /// estimate alike, so an inheriting table's rows never appear under
+    /// its parent; a table not marked keeps the plain `FROM`, which is
+    /// what a partitioned root needs.
+    #[test]
+    fn an_ordinary_table_is_read_from_only() {
+        let query = SingleTableReadQuery::new(
+            "tickets",
+            Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+            OrderBy::new("id", Order::ASC),
+            u32::MAX,
+        );
+        let ordinary = tickets().reading_only();
+        let only = select_sql(&query, &ordinary);
+        assert!(only.contains(" FROM ONLY \"tickets\" WHERE "), "{only}");
+        let plain = select_sql(&query, &tickets());
+        assert!(plain.contains(" FROM \"tickets\" WHERE "), "{plain}");
+        let explain = explain_sql("tickets", &ordinary, &query.filter);
+        assert!(explain.contains("FROM ONLY \"tickets\" WHERE"), "{explain}");
+        let explain_plain = explain_sql("tickets", &tickets(), &query.filter);
+        assert!(explain_plain.contains("FROM \"tickets\" WHERE"), "{explain_plain}");
+        let catalog = Catalog::new([ordinary]);
+        let count = count_sql(&MultiTableReadQuery::single(query), &catalog, 100).expect("known");
+        assert!(count.contains("FROM ONLY \"tickets\" AS t0"), "{count}");
+    }
+    
     /// A finite limit orders (nulls last, Postgres's default for ASC) and
     /// limits; a set-valued IN renders its current members; an empty IN
     /// is FALSE; a NULL comparison is FALSE; a NOT IN with a NULL member
