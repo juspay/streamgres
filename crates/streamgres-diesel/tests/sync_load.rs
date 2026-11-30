@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
-use streamgres_diesel::{LoadAndSync, Served, Streamgres, Ttl};
+use streamgres_diesel::{Config, LoadAndSync, Served, Streamgres, Ttl};
 
 diesel::table! {
     desk_sync.tickets (id) {
@@ -68,19 +68,17 @@ fn sync_diesel_reads_need_no_runtime() {
     );
     let mut conn = PgConnection::establish(&dsn).expect("connect");
     conn.batch_execute(
-        "DROP PUBLICATION IF EXISTS desk_sync_pub;
-         DROP SCHEMA IF EXISTS desk_sync CASCADE;
+        "DROP SCHEMA IF EXISTS desk_sync CASCADE;
          CREATE SCHEMA desk_sync;
          CREATE TABLE desk_sync.tickets (id int8 PRIMARY KEY, team_id int8 NOT NULL, title text NOT NULL);
          INSERT INTO desk_sync.tickets VALUES (1, 1, 'a'), (2, 1, 'b'), (3, 2, 'c');
-         CREATE PUBLICATION desk_sync_pub FOR TABLES IN SCHEMA desk_sync;",
+         DO $$ BEGIN CREATE PUBLICATION streamgres; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
+         ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA desk_sync;",
     )
     .expect("prepare");
-    let builder = Streamgres::connect(&dsn)
-        .publication("desk_sync_pub")
-        .schemas(["desk_sync"])
-        .max_lag(Duration::from_secs(5));
-    let lib = builder.start().wait().expect("start");
+    let lib = Streamgres::start(Config::new(&dsn).schemas(["desk_sync"]))
+        .wait()
+        .expect("start");
 
     let team = || {
         tickets::table
@@ -91,7 +89,7 @@ fn sync_diesel_reads_need_no_runtime() {
     let direct: Vec<Ticket> = team().load(&mut conn).expect("Diesel's own read");
 
     // The first read registers the query and Postgres answers it.
-    let (first, trace) = team().load_and_sync::<Ticket>(&lib).inspect().wait();
+    let (first, trace) = team().load_and_sync::<Ticket>(&lib).with_trace().wait();
     assert_eq!(first.expect("first read"), direct);
     assert_ne!(trace.expect("a trace").served, Served::Memory);
 
@@ -102,7 +100,7 @@ fn sync_diesel_reads_need_no_runtime() {
             let (rows, trace) = team()
                 .load_and_sync::<Ticket>(&lib)
                 .ttl(Ttl::Forever)
-                .inspect()
+                .with_trace()
                 .wait();
             let rows = rows.expect("read");
             if trace.expect("a trace").served == Served::Memory && want(&rows) {
@@ -138,7 +136,7 @@ fn sync_diesel_reads_need_no_runtime() {
         .filter(tickets::title.ilike("%b%"))
         .select(Ticket::as_select())
         .load_and_sync::<Ticket>(&lib)
-        .inspect()
+        .with_trace()
         .wait();
     assert!(refused.is_err());
     assert_eq!(trace.expect("a trace").served, Served::Unsupported);
@@ -168,8 +166,7 @@ fn sync_diesel_reads_need_no_runtime() {
     lib.shutdown().wait();
     drop(lib);
     conn.batch_execute(
-        "DROP PUBLICATION desk_sync_pub;
-         DROP SCHEMA desk_sync CASCADE;",
+        "DROP SCHEMA desk_sync CASCADE;",
     )
     .expect("clean up");
 }

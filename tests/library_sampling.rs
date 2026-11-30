@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use streamgres::cache::{OnUnsupported, Served, Sql, Streamgres};
+use streamgres::{Config, Served, Sql, Streamgres};
 
 async fn admin(dsn: &str) -> tokio_postgres::Client {
     let (client, connection) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
@@ -26,53 +26,58 @@ async fn a_saturated_pool_leaves_warm_queries_in_memory() {
         eprintln!("STREAMGRES_PG_DSN not set: sampling scenario skipped");
         return;
     };
-    let builder = Streamgres::connect(&dsn)
-        .schemas(["lib_sample"])
-        .publication("lib_sample_pub")
-        .pool_size(1)
-        .max_lag(Duration::from_secs(1))
-        .on_unsupported(OnUnsupported::Fallback);
     let client = admin(&dsn).await;
     client
         .batch_execute(
-            "DROP PUBLICATION IF EXISTS lib_sample_pub;
-             DROP SCHEMA IF EXISTS lib_sample CASCADE;
+            "DROP SCHEMA IF EXISTS lib_sample CASCADE;
              CREATE SCHEMA lib_sample;
              CREATE TABLE lib_sample.t (id bigint PRIMARY KEY);
              INSERT INTO lib_sample.t VALUES (1);
-             CREATE PUBLICATION lib_sample_pub FOR TABLES IN SCHEMA lib_sample;",
+             CREATE TABLE lib_sample.slow (id bigint PRIMARY KEY);
+             DO $$ BEGIN CREATE PUBLICATION streamgres; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
+             ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA lib_sample;",
         )
         .await
         .expect("prepare");
-    let lib = builder.start().await.unwrap();
+    let lib = Streamgres::start(Config::new(&dsn).schemas(["lib_sample"]).max_connections(1))
+        .await
+        .unwrap();
 
     let warm = Sql::new("SELECT id FROM lib_sample.t");
     let deadline = Instant::now() + Duration::from_secs(10);
-    while lib.load_and_sync(warm.clone()).inspect().await.1.served != Served::Memory {
+    while lib.load_and_sync(warm.clone()).with_trace().await.1.served != Served::Memory {
         assert!(Instant::now() < deadline, "never answered from memory");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    // Holds the pool's only connection for four seconds.
+    // A first read of a locked table holds the pool's only connection for four seconds, longer than the lag bound.
+    let held = admin(&dsn).await;
+    held.batch_execute("BEGIN; LOCK TABLE lib_sample.slow IN ACCESS EXCLUSIVE MODE;")
+        .await
+        .expect("lock");
     let holder = {
         let lib = lib.clone();
-        tokio::spawn(async move { lib.load_and_sync(Sql::new("SELECT pg_sleep(4)")).await })
+        tokio::spawn(async move { lib.load_and_sync(Sql::new("SELECT id FROM lib_sample.slow")).await })
     };
+    let unlock = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        held.batch_execute("ROLLBACK").await.expect("unlock");
+    });
     tokio::time::sleep(Duration::from_millis(300)).await;
     let until = Instant::now() + Duration::from_secs(3);
     while Instant::now() < until {
-        let (read, trace) = lib.load_and_sync(warm.clone()).inspect().await;
+        let (read, trace) = lib.load_and_sync(warm.clone()).with_trace().await;
         assert_eq!(trace.served, Served::Memory, "{trace}");
         assert_eq!(read.unwrap().len(), 1);
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    unlock.await.unwrap();
     holder.await.unwrap().expect("the slow read finishes");
 
     lib.shutdown().await;
     client
         .batch_execute(
-            "DROP PUBLICATION lib_sample_pub;
-             DROP SCHEMA lib_sample CASCADE;",
+            "DROP SCHEMA lib_sample CASCADE;",
         )
         .await
         .expect("clean up");

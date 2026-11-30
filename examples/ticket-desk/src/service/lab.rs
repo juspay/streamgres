@@ -116,12 +116,12 @@ pub fn background(app: &Arc<App>) {
             if app.stopping() {
                 break;
             }
-            let seen = app.lib.metrics().restarts;
+            let seen = app.lib.status().restarts;
             if seen != restarts {
                 app.telemetry.emit(
                     "engine",
                     format!("The engine restarted; {seen} restart(s) since this service started."),
-                    json!({"restarts": seen, "instance": app.lib.engine().instance}),
+                    json!({"restarts": seen, "instance": app.lib.status().slot}),
                 );
                 restarts = seen;
             }
@@ -325,7 +325,7 @@ async fn experiment(
         "widen" | "new-type" | "drop" => {
             let step = Step::parse(name)
                 .ok_or_else(|| ApiError::BadRequest("Unknown migration.".into()))?;
-            let restarts = app.lib.metrics().restarts;
+            let restarts = app.lib.status().restarts;
             step.run(&mut *write_conn(app).await?).await?;
             timeline.note(
                 "Schema change committed in Postgres.",
@@ -334,7 +334,7 @@ async fn experiment(
             let answer = recover(app, Some(restarts), None).await?;
             timeline.note(
                 "The desk's cards are answered from memory again.",
-                json!({"answered_by": answer.answered_by, "restarts": app.lib.metrics().restarts}),
+                json!({"answered_by": answer.answered_by, "restarts": app.lib.status().restarts}),
             );
             if step == Step::NewType {
                 // Streamgres reads the new type within a moment of the
@@ -358,7 +358,7 @@ async fn experiment(
             }
         }
         "connection" | "slot" => {
-            let restarts = app.lib.metrics().restarts;
+            let restarts = app.lib.status().restarts;
             let pid = interrupt(app, name == "slot").await?;
             timeline.note(
                 if name == "slot" {
@@ -376,7 +376,7 @@ async fn experiment(
             .await?;
             timeline.note(
                 "Replication recovered and a fresh answer from memory was observed.",
-                json!({"elapsed_us": answer.elapsed_us, "restarts": app.lib.metrics().restarts}),
+                json!({"elapsed_us": answer.elapsed_us, "restarts": app.lib.status().restarts}),
             );
         }
         "transaction" => transaction(app, timeline).await?,
@@ -467,8 +467,8 @@ struct Done {
 /// This process's replication slot, as Streamgres names it.
 fn own_slot(app: &App) -> Result<String, ApiError> {
     app.lib
-        .engine()
-        .instance
+        .status()
+        .slot
         .filter(|slot| slot.starts_with("xyne_sync_slot_"))
         .ok_or_else(|| {
             ApiError::BadRequest("The engine is not running on a slot of its own now.".into())
@@ -540,7 +540,7 @@ async fn recover(
         if app.stopping() {
             return Err(ApiError::Busy);
         }
-        let restarted = restarts.is_none_or(|before| app.lib.metrics().restarts > before);
+        let restarted = restarts.is_none_or(|before| app.lib.status().restarts > before);
         let moved = match (old_pid, own_slot(app)) {
             (Some(old), Ok(slot)) => slot_pid(&mut *write_conn(app).await?, &slot)
                 .await

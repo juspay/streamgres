@@ -357,10 +357,6 @@ impl Engine for PgEngine {
         })
     }
 
-    fn position_text(&self, position: Position) -> String {
-        super::pg::lsn::text(position)
-    }
-
     fn origin_catalog(&self) -> SendFuture<'_, Result<Arc<crate::model::Catalog>, String>> {
         let origin = self.origin.clone();
         let schemas = self.config.schemas.clone();
@@ -557,11 +553,11 @@ async fn publication_gap(
         .query("SELECT 1 FROM pg_catalog.pg_publication WHERE pubname = ANY($1)", &name)
         .await
         .map_err(|error| format!("checking publication `{publication}`: {error}"))?;
-    let in_schemas = schemas.iter().map(|schema| quote_ident(schema)).collect::<Vec<_>>().join(", ");
+    let in_schemas = schemas.iter().map(|schema| sql_name(schema)).collect::<Vec<_>>().join(", ");
     if exists.rows.is_empty() {
         return Ok(Some(format!(
             "publication `{publication}` does not exist; as an administrator run: CREATE PUBLICATION {} FOR TABLES IN SCHEMA {in_schemas}",
-            quote_ident(publication)
+            sql_name(publication)
         )));
     }
     let missing = connection
@@ -587,8 +583,15 @@ async fn publication_gap(
     Ok(Some(format!(
         "publication `{publication}` does not publish {}; as an administrator run: ALTER PUBLICATION {} ADD TABLES IN SCHEMA {in_schemas}",
         tables.join(", "),
-        quote_ident(publication)
+        sql_name(publication)
     )))
+}
+
+/// `name` as SQL writes it: bare when it is a plain lowercase identifier, quoted otherwise.
+fn sql_name(name: &str) -> String {
+    let plain = name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if plain { name.to_owned() } else { quote_ident(name) }
 }
 
 /// Packs a Postgres result into the public row representation.
@@ -731,6 +734,8 @@ mod tests {
         assert!(settings.ddl_trigger.is_empty());
         assert_eq!(settings.slot_cleanup_age, Duration::ZERO);
         assert_eq!(config.slot_cleanup_age, SLOT_CLEANUP_AGE);
+        assert_eq!(super::sql_name("lib_ready"), "lib_ready");
+        assert_eq!(super::sql_name("Billing"), "\"Billing\"");
         assert!(settings.settle_reports);
         assert_eq!(settings.read_dsn, "postgresql://localhost/app");
     }

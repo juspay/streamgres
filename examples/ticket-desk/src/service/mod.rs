@@ -53,8 +53,6 @@ pub struct Options {
     pub writer_rate: u32,
     #[arg(long, default_value_t = 268435456, env = "DEMO_MAX_BYTES")]
     pub max_bytes: usize,
-    #[arg(long, default_value_t = 2000, env = "DEMO_MAX_LAG_MS")]
-    pub max_lag_ms: u64,
     /// Replaces the demo's data before serving. Use only a demo database.
     #[arg(long)]
     pub seed: bool,
@@ -164,10 +162,8 @@ pub async fn start(dsn: String, options: Options) -> Result<Arc<App>, String> {
     let lib = db::start(
         &dsn,
         &db::Settings {
-            cache_budget: options.max_bytes,
-            max_lag: Duration::from_millis(options.max_lag_ms),
-            pool_size: options.pool_size as usize,
-            ..db::Settings::default()
+            max_memory: options.max_bytes,
+            max_connections: options.pool_size as usize,
         },
     )
     .await?;
@@ -192,7 +188,7 @@ pub async fn start(dsn: String, options: Options) -> Result<Arc<App>, String> {
     app.telemetry.emit(
         "engine",
         "Ticket desk is connected to Streamgres and Postgres.".into(),
-        json!({"instance": app.lib.engine().instance}),
+        json!({"instance": app.lib.status().slot}),
     );
     Ok(app)
 }
@@ -301,8 +297,6 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/query/{name}", get(named_query))
         .route("/api/query", post(query))
         .route("/api/compare/{name}", get(lab::compare_named))
-        .route("/api/inspect/{name}", get(inspect))
-        .route("/api/memory", get(memory))
         .route("/api/organizations", get(organizations))
         .route("/tickets/{id}", get(ticket))
         .route("/tickets", post(create_ticket))
@@ -450,79 +444,21 @@ async fn named_query(
         .map(Json)
 }
 
-/// Where a shape's query stands in Streamgres, and who has read it.
-async fn inspect(
-    State(app): State<Arc<App>>,
-    Path(name): Path<String>,
-    Query(options): Query<ReadOptions>,
-) -> Result<Json<Value>, ApiError> {
-    let lookup = named(&name, &options)?;
-    let Some(inspected) = lookup.inspect(&app.lib)? else {
-        return Ok(Json(json!({
-            "lookup": name,
-            "state": "raw SQL: never handed to Streamgres",
-        })));
-    };
-    Ok(Json(inspect_json(&inspected)))
-}
-
-/// An [`streamgres_diesel::Inspect`] as JSON.
-fn inspect_json(inspected: &streamgres_diesel::Inspect) -> Value {
-    let millis = |duration: Option<Duration>| duration.map(|duration| duration.as_secs_f64() * 1e3);
+/// Streamgres's status as JSON.
+fn status_json(status: &streamgres_diesel::Status) -> Value {
     json!({
-        "query": inspected.query.to_string(),
-        "sql": inspected.sql,
-        "state": format!("{:?}", inspected.state),
-        "rows": inspected.rows,
-        "bytes": inspected.bytes,
-        "ttl": inspected.ttl.map(|ttl| ttl.to_string()),
-        "last_read_ms": millis(inspected.last_read),
-        "expires_in_ms": millis(inspected.expires_in),
-        "engine": engine_json(&inspected.engine),
-        "callers": inspected.callers.iter().map(|caller| json!({
-            "at": caller.at.to_string(),
-            "reads": caller.reads,
-            "memory": caller.memory,
-            "postgres": caller.postgres,
-            "failed": caller.failed,
-            "last_ms": caller.last.as_secs_f64() * 1e3,
-        })).collect::<Vec<_>>(),
-        "recent": inspected.recent.iter().map(|trace| json!({
-            "served": trace.served.to_string(),
-            "reason": trace.reason,
-            "rows": trace.rows,
-            "took_us": trace.took.as_secs_f64() * 1e6,
-            "at": trace.at.to_string(),
-            "position": trace.position,
-        })).collect::<Vec<_>>(),
+        "running": status.running,
+        "instance": status.slot,
+        "lag_ms": status.lag.map(|lag| lag.as_secs_f64() * 1e3),
+        "queries": status.queries,
+        "bytes": status.memory_bytes,
+        "memory_hits": status.memory_hits,
+        "fallbacks": status.fallbacks,
+        "fallback_errors": status.fallback_errors,
+        "unsupported": status.unsupported,
+        "evicted": status.evicted,
+        "restarts": status.restarts,
     })
-}
-
-fn engine_json(engine: &streamgres_diesel::EngineState) -> Value {
-    json!({
-        "running": engine.running,
-        "instance": engine.instance,
-        "position": engine.position,
-        "lag_ms": engine.lag.map(|lag| lag.as_secs_f64() * 1e3),
-        "queries": engine.queries,
-        "bytes": engine.bytes,
-    })
-}
-
-/// Every query Streamgres keeps now.
-async fn memory(State(app): State<Arc<App>>) -> Json<Value> {
-    let kept = app.lib.queries();
-    Json(json!({
-        "engine": engine_json(&app.lib.engine()),
-        "queries": kept.iter().map(|query| json!({
-            "sql": query.sql,
-            "state": format!("{:?}", query.state),
-            "rows": query.rows,
-            "bytes": query.bytes,
-            "ttl": query.ttl.to_string(),
-            "last_read_ms": query.last_read.as_secs_f64() * 1e3,
-        })).collect::<Vec<_>>(),
-    }))
 }
 
 async fn ticket(
@@ -611,7 +547,6 @@ async fn lookups(State(app): State<Arc<App>>) -> Json<Value> {
                 "served": answer.served,
                 "answered_by": answer.answered_by,
                 "refusal": answer.refusal,
-                "sql": answer.trace.as_ref().map(|trace| trace.sql.clone()),
                 "elapsed_us": answer.elapsed_us,
             }),
             Err(error) => json!({
@@ -626,25 +561,19 @@ async fn lookups(State(app): State<Arc<App>>) -> Json<Value> {
 }
 
 async fn metrics(State(app): State<Arc<App>>) -> Json<Value> {
-    let m = app.lib.metrics();
+    let status = app.lib.status();
     Json(json!({
-        "engine": engine_json(&app.lib.engine()),
+        "engine": status_json(&status),
         "cache": {
-            "running": m.running,
-            "lag_ms": m.lag.map(|lag| lag.as_secs_f64() * 1e3),
-            "entries": m.entries,
-            "bytes": m.bytes,
-            "answered": m.answered,
-            "filled": m.filled,
-            "unsupported": m.unsupported,
-            "not_ready": m.not_ready,
-            "fallbacks": m.fallbacks,
-            "fallback_errors": m.fallback_errors,
-            "evicted": m.evicted,
-            "restarts": m.restarts,
+            "running": status.running,
+            "lag_ms": status.lag.map(|lag| lag.as_secs_f64() * 1e3),
+            "entries": status.queries,
+            "bytes": status.memory_bytes,
+            "restarts": status.restarts,
         },
         "budget_bytes": app.options.max_bytes,
-        "max_lag_ms": app.options.max_lag_ms,
+        // Streamgres answers from memory only while its lag is within this fixed bound.
+        "max_lag_ms": 2000,
         "lab": app.options.lab,
         "service": app.telemetry.snapshot(),
         "writer": {"settings": lock(&app.writer).clone(), "counts": app.counts.json()},

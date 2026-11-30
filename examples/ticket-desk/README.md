@@ -37,7 +37,7 @@ Streamgres opens its own small pool of Postgres connections, apart from the
 application's `diesel-async` pool:
 
 ```rust
-let lib = Streamgres::connect(replication_dsn).start().await?;
+let sg = Streamgres::start(Config::new(database_url)).await?;
 ```
 
 Snapshots and fallback queries use that pool; replication and snapshot
@@ -46,7 +46,7 @@ exporters use their own connections. Writes and direct reads use the app pool.
 Every read is one call:
 
 ```rust
-let (rows, trace) = query.load_and_sync(&lib).inspect().await;
+let (rows, trace) = query.load_and_sync(&sg).with_trace().await;
 ```
 
 - **Memory**: the query is kept and its rows are ready.
@@ -70,31 +70,26 @@ reports how long that took.
 `timestamptz` are answered by Postgres until the engine encodes it. The rest
 are unsupported and shown as such; the desk's ticket list reads `queue_cards`.
 
-## Inspecting
+## Status
 
-- **Queries → In memory now** lists every query Streamgres keeps
-  (`lib.queries()`): its SQL, state, rows, ttl and last read.
-- **Queries → a shape → Inspect** shows where that query stands
-  (`query.inspect(&lib)`): kept or not and why, rows and bytes, ttl and when it
-  will be freed, the engine's WAL position and lag, each place in the code that
-  read it, and its last reads with who answered and why.
-- `GET /api/inspect/{shape}` and `GET /api/memory` return the same as JSON.
-
-The desk records the last 32 reads of each query (`Builder::debug_history`).
+- **Queries → Streamgres status** shows `sg.status()`: whether the engine runs,
+  its replication slot and lag, the queries and memory it holds, and its read
+  counts (memory hits, fallbacks, errors, evictions, restarts).
+- `GET /api/metrics` returns the same as JSON under `engine`.
 
 ## Lab
 
 | Experiment | What it shows |
 |---|---|
-| `widen` | A column added with a default is absorbed; reads from memory continue. |
-| `new-type` | A new enum column is absorbed; reads of it are unsupported until a restart. |
+| `widen` | A column added with a default restarts the engine; kept queries load again and return to memory. |
+| `new-type` | A new enum column restarts the engine, which then reads the new type. |
 | `drop` | A dropped column restarts the engine; reads fall back, then return to memory. |
 | `connection` | This demo's replication connection is terminated and reconnects. |
 | `slot` | This demo's replication slot is dropped; the engine starts over on a new one. |
 | `transaction` | A held transaction's write is not seen from memory until it commits, then within the feed's delay. |
 
 Fault experiments act only on this process's own slot, which Streamgres names
-(`lib.engine().instance`). Every experiment pauses the writer and restores it.
+(`sg.status().slot`). Every experiment pauses the writer and restores it.
 To restore the usual fixture after an interrupted lab:
 
 ```sql
@@ -132,7 +127,6 @@ Use TLS at the reverse proxy when exposing the demo beyond the local machine.
 | `--pool-size` | `DEMO_POOL_SIZE` | 8: the app pool has 2 more; Streamgres opens its own 8 |
 | `--writer-rate` | `DEMO_WRITER_RATE` | 8 operations per second |
 | `--max-bytes` | `DEMO_MAX_BYTES` | 268435456 |
-| `--max-lag-ms` | `DEMO_MAX_LAG_MS` | 2000 |
 | `--lab` | `DEMO_LAB` | off |
 
 `DATABASE_URL` is required. `DEMO_SCALE` defaults to 1, and `DEMO_WRITER_MIX`
@@ -159,7 +153,7 @@ TICKETDESK_TEST_DSN=postgresql://postgres:postgres@localhost:5432/ticketdesk_tes
 ```
 
 The HTTP scenario resets its disposable fixture, checks every shape's verdict
-and data against Postgres, inspection, writes shown from memory, verification,
+and data against Postgres, the status, writes shown from memory, verification,
 a load run, every lab experiment, and that shutdown drops the slot.
 
 ## Visual identity

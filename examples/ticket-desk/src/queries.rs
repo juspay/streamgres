@@ -463,25 +463,19 @@ pub struct Answer {
 /// A [`Trace`] as JSON.
 #[derive(Debug, Clone, Serialize)]
 pub struct TraceView {
-    pub query: String,
-    pub sql: String,
-    pub ttl: Option<String>,
-    pub position: Option<String>,
+    pub served: String,
+    pub rows: usize,
     pub lag_ms: Option<f64>,
     pub took_us: f64,
-    pub at: String,
 }
 
 impl TraceView {
     pub fn of(trace: &Trace) -> Self {
         TraceView {
-            query: trace.query.to_string(),
-            sql: trace.sql.clone(),
-            ttl: trace.ttl.map(|ttl| ttl.to_string()),
-            position: trace.position.clone(),
+            served: trace.served.to_string(),
+            rows: trace.rows,
             lag_ms: trace.lag.map(|lag| lag.as_secs_f64() * 1e3),
             took_us: trace.took.as_secs_f64() * 1e6,
-            at: trace.at.to_string(),
         }
     }
 }
@@ -531,54 +525,6 @@ pub async fn read(
     })
 }
 
-impl Lookup {
-    /// Where the lookup's query stands in Streamgres
-    /// ([`streamgres_diesel::Inspect`]); `None` for raw SQL, which is never
-    /// handed to it.
-    pub fn inspect(&self, lib: &Streamgres) -> QueryResult<Option<streamgres_diesel::Inspect>> {
-        Ok(Some(match self {
-            Lookup::Ticket { id } => ticket(*id).inspect(lib)?,
-            Lookup::Card { id } => card(*id).inspect(lib)?,
-            Lookup::Queue {
-                org,
-                statuses,
-                page,
-            } => queue(*org, statuses.clone(), *page).inspect(lib)?,
-            Lookup::QueueCards {
-                org,
-                statuses,
-                page,
-            } => queue_cards(*org, statuses.clone(), *page).inspect(lib)?,
-            Lookup::QueueCount { org, statuses } => {
-                queue_count(*org, statuses.clone()).inspect(lib)?
-            }
-            Lookup::Comments { ticket } => ticket_comments(*ticket).inspect(lib)?,
-            Lookup::Attachment { id } => attachment(*id).inspect(lib)?,
-            Lookup::Agents { org } => org_agents(*org).inspect(lib)?,
-            Lookup::Sla { org } => sla(*org).inspect(lib)?,
-            Lookup::Search { org, pattern } => search(*org, pattern.clone()).inspect(lib)?,
-            Lookup::Recent { org, limit } => recent(*org, *limit).inspect(lib)?,
-            Lookup::OrgTicket { org, id } => org_ticket(*org, *id).inspect(lib)?,
-            Lookup::Unassigned { org } => unassigned(*org).inspect(lib)?,
-            Lookup::Escalated { org } => escalated(*org).inspect(lib)?,
-            Lookup::OpenExcept { org, except } => open_except(*org, except.clone()).inspect(lib)?,
-            Lookup::CreatedBetween { org, from, to } => {
-                created_between(*org, *from, *to).inspect(lib)?
-            }
-            Lookup::Many { ids } => many(ids.clone()).inspect(lib)?,
-            Lookup::QueueEnd { org } => queue_end(*org).inspect(lib)?,
-            Lookup::Nothing { org } => nothing(*org).inspect(lib)?,
-            Lookup::AllTickets { org } => all_tickets(*org).inspect(lib)?,
-            Lookup::CommentAuthors { ticket } => comment_authors(*ticket).inspect(lib)?,
-            Lookup::Skilled { org, skill } => skilled(*org, skill.clone()).inspect(lib)?,
-            Lookup::Statuses { org } => statuses(*org).inspect(lib)?,
-            Lookup::Workload { .. } => return Ok(None),
-            Lookup::LastActivity { org } => last_activity(*org).inspect(lib)?,
-            Lookup::OfKind { org, kind } => of_kind(*org, *kind).inspect(lib)?,
-        }))
-    }
-}
-
 /// The rows of `query` on `ctx`'s route.
 async fn load<Q, U>(ctx: &mut Ctx<'_>, query: Q) -> QueryResult<Vec<U>>
 where
@@ -589,7 +535,7 @@ where
 {
     match ctx.route {
         Route::Streamgres => {
-            let (rows, trace) = query.load_and_sync(ctx.lib).inspect().await;
+            let (rows, trace) = query.load_and_sync(ctx.lib).with_trace().await;
             ctx.trace = trace;
             rows
         }

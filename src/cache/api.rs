@@ -1,5 +1,4 @@
-//! The library's API: [`Streamgres`], how it starts ([`Builder`]), and
-//! its one read ([`Streamgres::load_and_sync`]).
+//! The library's API: [`Config`], [`Streamgres::start`], and its one read ([`Streamgres::load_and_sync`]).
 
 use std::collections::HashMap;
 use std::future::{Future, IntoFuture};
@@ -12,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 
 use super::config::{CacheConfig, Ttl};
-use super::inspect::{EngineState, Inspect, KeptQuery, QueryId, Recorder, Served, Trace};
-use super::metrics::Metrics;
+use super::inspect::{QueryId, Served, Trace};
+use super::metrics::Status;
 use super::reader::Reader;
 use super::rows::Rows;
 use super::{Cache, Refusal};
@@ -23,62 +22,24 @@ use crate::sync::embed::{PgConfig, PgEngine};
 use crate::sync::pg::binary::oid;
 use crate::sync::pg::connections::{Io, OnRuntime, OwnPool, SessionError, Task};
 
-/// What answers a read the engine cannot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Fallback {
-    /// Postgres answers it, over Streamgres's own pool
-    /// ([`Builder::pool_size`]): at most
-    /// `max_concurrent` such reads at once, each waiting at most `wait`
-    /// for its turn and taking at most `timeout`.
-    Postgres {
-        max_concurrent: usize,
-        wait: Duration,
-        timeout: Duration,
-    },
-    /// The read fails with [`Error::Refused`].
-    Error,
-}
-
-impl Default for Fallback {
-    fn default() -> Self {
-        Fallback::Postgres {
-            max_concurrent: 8,
-            wait: Duration::from_secs(1),
-            timeout: Duration::from_secs(10),
-        }
-    }
-}
-
-/// What a read Streamgres can never answer does.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum OnUnsupported {
-    /// It fails with [`Error::Unsupported`], so the statement is fixed
-    /// (or read on Diesel directly) rather than silently served by
-    /// Postgres.
-    #[default]
-    Error,
-    /// The fallback answers it, as it answers runtime refusals.
-    Fallback,
-}
+/// How many fallback reads run on Postgres at once.
+const FALLBACK_CONCURRENCY: usize = 8;
+/// How long a fallback read waits for its turn.
+const FALLBACK_WAIT: Duration = Duration::from_secs(1);
+/// How long one fallback read may take.
+const FALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Why a read or a start failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    /// Streamgres can never answer this statement (its SQL, a table or
-    /// column, or a type it does not hold exactly), and
-    /// [`Builder::on_unsupported`] is [`OnUnsupported::Error`].
+    /// Streamgres can never answer this statement: its SQL, a table or column, or a type it does not hold exactly.
     Unsupported(String),
-    /// The engine could not answer this time, and the fallback is
-    /// [`Fallback::Error`].
-    Refused(String),
-    /// The fallback had no room within its wait.
+    /// The fallback had no free turn within its wait.
     Busy,
-    /// The fallback's read of Postgres failed: a Postgres error with its
-    /// SQLSTATE, a timeout or cancellation, or the connection.
+    /// The fallback's read of Postgres failed: a Postgres error with its SQLSTATE, a timeout or cancellation, or the connection.
     Origin(SessionError),
-    /// The engine did not become ready within the start timeout, and
-    /// [`Builder::allow_degraded_start`] was not set.
+    /// The engine is not ready and the statement could not be checked against the database.
     NotReady(String),
     /// The publication is missing or does not cover the schemas; the message names the SQL to run.
     Setup(String),
@@ -90,7 +51,6 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Unsupported(reason) => write!(f, "unsupported: {reason}"),
-            Error::Refused(reason) => write!(f, "refused: {reason}"),
             Error::Busy => write!(f, "the fallback is busy"),
             Error::Origin(reason) => write!(f, "the fallback read failed: {reason}"),
             Error::NotReady(reason) => write!(f, "not ready: {reason}"),
@@ -143,9 +103,8 @@ impl Sql {
         self
     }
 
-    /// Binds the next parameter to `bytes`, already in Postgres's binary
-    /// format for the type of OID `type_oid` (`None` for `NULL`): what an
-    /// adapter hands on from its driver.
+    /// Binds the next parameter to `bytes` already in Postgres's binary format for type `type_oid`; for adapters only.
+    #[doc(hidden)]
     #[must_use]
     pub fn bind_raw(mut self, type_oid: u32, bytes: Option<Vec<u8>>) -> Self {
         self.binds.push(Bind { type_oid, bytes });
@@ -215,206 +174,62 @@ impl<T: Param + Default> Param for Option<T> {
 const TYPES_EVERY: Duration = Duration::from_millis(250);
 const TYPES_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How Streamgres starts: [`Streamgres::connect`], the settings, then
-/// [`Builder::start`].
+/// Streamgres's settings: plain values, nothing connects until [`Streamgres::start`].
 #[derive(Clone)]
 #[must_use]
-pub struct Builder {
+pub struct Config {
     pg: PgConfig,
     cache: CacheConfig,
-    fallback: Fallback,
-    on_unsupported: OnUnsupported,
-    pool_size: usize,
-    debug_history: usize,
-    degraded_start: bool,
+    max_connections: usize,
 }
 
-impl std::fmt::Debug for Builder {
+impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Builder")
+        f.debug_struct("Config")
             .field("pg", &self.pg)
+            .field("max_connections", &self.max_connections)
             .finish_non_exhaustive()
     }
 }
 
-impl Builder {
-    /// How many connections Streamgres's own pool opens at most, for its
-    /// loads, fallback reads and catalog queries (default 8). Replication
-    /// uses connections of its own besides.
-    pub fn pool_size(mut self, size: usize) -> Self {
-        self.pool_size = size;
+impl Config {
+    /// The settings for the database at `database_url`, every other setting at its default.
+    pub fn new(database_url: impl Into<String>) -> Self {
+        Config {
+            pg: PgConfig::new(database_url),
+            cache: CacheConfig::default(),
+            max_connections: 8,
+        }
+    }
+
+    /// How many connections Streamgres's own pool opens at most for loads, fallback reads and catalog queries (default 8); replication and lag sampling use a few more.
+    pub fn max_connections(mut self, connections: usize) -> Self {
+        self.max_connections = connections;
         self
     }
 
-    /// The publication the engine streams (default `streamgres`).
-    pub fn publication(mut self, name: impl Into<String>) -> Self {
-        self.pg.publication = name.into();
-        self
-    }
-
-    /// The schemas whose tables the engine carries (default `public`).
+    /// The schemas whose tables Streamgres keeps (default `public`); the `streamgres` publication must cover them.
     pub fn schemas<S: Into<String>>(mut self, schemas: impl IntoIterator<Item = S>) -> Self {
         self.pg.schemas = schemas.into_iter().map(Into::into).collect();
         self
     }
 
-    /// Replication slots this engine names, left inactive this long, are
-    /// dropped when an engine starts (PostgreSQL 17 and later; default:
-    /// 10 minutes; zero keeps them).
-    pub fn slot_cleanup_age(mut self, age: Duration) -> Self {
-        self.pg.slot_cleanup_age = age;
-        self
-    }
-
-    /// What the kept queries' rows may weigh together (default 256 MiB).
-    pub fn cache_budget(mut self, bytes: usize) -> Self {
+    /// What the kept queries' rows may weigh together, in bytes (default 256 MiB).
+    pub fn max_memory(mut self, bytes: usize) -> Self {
         self.cache.max_bytes = bytes;
         self
     }
 
-    /// What one query's rows may weigh (default 32 MiB) and how many
-    /// rows it may have (default 100 000); a larger query is answered by
-    /// the fallback.
-    pub fn max_query_size(mut self, bytes: usize, rows: usize) -> Self {
-        self.cache.max_entry_bytes = bytes;
-        self.cache.max_rows_per_query = rows;
-        self
-    }
-
-    /// How long a query is kept after its last read, for a read that
-    /// names no ttl (default 5 minutes).
+    /// How long a query stays kept after its last read, for a read that names no ttl (default 5 minutes).
     pub fn default_ttl(mut self, ttl: impl Into<Ttl>) -> Self {
         self.cache.default_ttl = ttl.into();
         self
     }
 
-    /// How far behind Postgres the engine may be and still answer
-    /// (default 2 seconds).
-    pub fn max_lag(mut self, lag: Duration) -> Self {
-        self.cache.max_lag = lag;
-        self
-    }
-
-    /// What answers a read the engine cannot answer this time: it is
-    /// starting, restarting or behind, the query is still loading, or a
-    /// budget was exceeded (default [`Fallback::Postgres`]).
-    pub fn fallback(mut self, fallback: Fallback) -> Self {
-        self.fallback = fallback;
-        self
-    }
-
-    /// What a read Streamgres can never answer does: its SQL, a table or
-    /// column, or a type it does not hold exactly (default
-    /// [`OnUnsupported::Error`]).
-    pub fn on_unsupported(mut self, on_unsupported: OnUnsupported) -> Self {
-        self.on_unsupported = on_unsupported;
-        self
-    }
-
-    /// Lets [`Builder::start`] succeed before the engine is ready: reads go
-    /// to the fallback while it comes up. Without it, an engine not ready
-    /// within the start timeout is [`Error::NotReady`]. Either way, a setup
-    /// that cannot work (the publication missing) is [`Error::Setup`], and
-    /// [`Builder::fallback`] still decides what answers after startup.
-    pub fn allow_degraded_start(mut self) -> Self {
-        self.degraded_start = true;
-        self
-    }
-
-    /// How long [`Builder::start`] waits for the engine to be ready, and
-    /// how long one engine may take to start (default 30 seconds).
+    /// How long [`Streamgres::start`] waits for the engine to be ready before it returns with reads going to Postgres (default 30 seconds).
     pub fn start_timeout(mut self, timeout: Duration) -> Self {
         self.cache.start_timeout = timeout;
         self
-    }
-
-    /// Records, per query, each place in the application that reads it and
-    /// its last `reads` reads, for [`Streamgres::inspect`] (default 0:
-    /// nothing recorded). Recording takes a lock per read; meant for
-    /// development and debugging.
-    pub fn debug_history(mut self, reads: usize) -> Self {
-        self.debug_history = reads;
-        self
-    }
-
-    /// Starts the engine and waits up to the start timeout for it to be
-    /// ready: [`Error::Setup`] when the publication is missing or partial, and
-    /// [`Error::NotReady`] when the engine is not ready by then, unless
-    /// [`Builder::allow_degraded_start`] lets reads fall back while it comes
-    /// up. Await it, or call [`Op::wait`] from synchronous code.
-    ///
-    /// Streamgres runs its connections and background work on a runtime
-    /// of its own, so this future, and every read's, may be awaited on any
-    /// executor.
-    pub fn start(self) -> Op<'static, Result<Streamgres, Error>> {
-        Op::new(async move {
-            let io = Arc::new(Io::new().map_err(Error::Stopped)?);
-            let runtime = io.handle().clone();
-            Task::new(runtime.spawn(self.start_on(io)))
-                .join()
-                .await
-                .unwrap_or_else(|error| {
-                    Err(Error::Stopped(format!("starting Streamgres: {error}")))
-                })
-        })
-    }
-
-    /// Starts Streamgres; run on `io`, which it then runs on, its own pool
-    /// included.
-    async fn start_on(self, io: Arc<Io>) -> Result<Streamgres, Error> {
-        let pool = OwnPool::new(&self.pg.dsn, self.pool_size).map_err(Error::Stopped)?;
-        let connections = Arc::new(OnRuntime {
-            connections: Arc::new(pool),
-            runtime: io.handle().clone(),
-            io: io.clone(),
-        });
-        let deadline = Instant::now()
-            .checked_add(self.cache.start_timeout)
-            .ok_or_else(|| Error::Stopped("the startup timeout is too large".to_owned()))?;
-        let engine = PgEngine::new(self.pg, connections, io.handle().clone());
-        let recorder = Recorder::new(self.debug_history, self.cache.max_entries.saturating_mul(2));
-        let cache = Arc::new(Cache::start(self.cache, Arc::new(engine)));
-        let waiting = cache.clone();
-        let ready = tokio::task::spawn_blocking(move || waiting.wait_ready(deadline))
-            .await
-            .map_err(|error| Error::Stopped(error.to_string()))?;
-        match ready {
-            Ok(()) => {}
-            Err(reason @ Error::NotReady(_)) if self.degraded_start => {
-                log_warn!("Streamgres started before its engine was ready: {reason}");
-            }
-            Err(reason) => return Err(reason),
-        }
-        let permits = match &self.fallback {
-            Fallback::Postgres { max_concurrent, .. } => {
-                Some(Arc::new(Semaphore::new((*max_concurrent).max(1))))
-            }
-            Fallback::Error => None,
-        };
-        let lib = Streamgres {
-            inner: Arc::new(Inner {
-                cache,
-                fallback: self.fallback,
-                on_unsupported: self.on_unsupported,
-                permits,
-                reader: Mutex::new(None),
-                types: RwLock::new(TypeRegistry::default()),
-                type_refresh: AsyncMutex::new(()),
-                type_generation: AtomicU64::new(0),
-                reader_refresh: AsyncMutex::new(()),
-                admission: AsyncMutex::new(None),
-                recorder,
-                io,
-            }),
-        };
-        let left = deadline.saturating_duration_since(Instant::now());
-        if !left.is_zero()
-            && let Ok(Err(reason)) = tokio::time::timeout(left, lib.load_types(left.min(TYPES_TIMEOUT))).await
-        {
-            log_warn!("initial type discovery: {reason}");
-        }
-        lib.watch_types();
-        Ok(lib)
     }
 }
 
@@ -429,22 +244,16 @@ pub struct Streamgres {
 
 struct Inner {
     cache: Arc<Cache>,
-    fallback: Fallback,
-    on_unsupported: OnUnsupported,
-    /// The fallback's turns, for [`Fallback::Postgres`].
-    permits: Option<Arc<Semaphore>>,
-    /// Streamgres's own connection as checked against the catalog served
-    /// by now.
+    /// The fallback's turns on Postgres.
+    permits: Arc<Semaphore>,
+    /// Streamgres's own connection as checked against the catalog served by now.
     reader: Mutex<Option<Reader>>,
-    /// The origin's own types by schema and name: their OIDs and their
-    /// array types' OIDs.
+    /// The origin's own types by schema and name: their OIDs and their array types' OIDs.
     types: RwLock<TypeRegistry>,
     type_refresh: AsyncMutex<()>,
     type_generation: AtomicU64,
     reader_refresh: AsyncMutex<()>,
     admission: AsyncMutex<Option<Admission>>,
-    /// The reads recorded for inspection.
-    recorder: Recorder,
     /// Streamgres's runtime; last, so it outlives what runs on it.
     io: Arc<Io>,
 }
@@ -462,17 +271,65 @@ struct TypeRegistry {
 }
 
 impl Streamgres {
-    /// Starts configuring Streamgres for the database at `dsn`.
-    pub fn connect(dsn: impl Into<String>) -> Builder {
-        Builder {
-            pg: PgConfig::new(dsn),
-            cache: CacheConfig::default(),
-            fallback: Fallback::default(),
-            on_unsupported: OnUnsupported::default(),
-            pool_size: 8,
-            debug_history: 0,
-            degraded_start: false,
+    /// Starts Streamgres with `config`, waiting up to its start timeout for the engine; an unready engine still starts with reads going to Postgres, a missing or partial publication is [`Error::Setup`].
+    pub fn start(config: Config) -> Op<'static, Result<Streamgres, Error>> {
+        Op::new(async move {
+            let io = Arc::new(Io::new().map_err(Error::Stopped)?);
+            let runtime = io.handle().clone();
+            Task::new(runtime.spawn(Self::start_on(config, io)))
+                .join()
+                .await
+                .unwrap_or_else(|error| {
+                    Err(Error::Stopped(format!("starting Streamgres: {error}")))
+                })
+        })
+    }
+
+    /// Starts Streamgres on `io`, which it then runs on, its own pool included.
+    async fn start_on(config: Config, io: Arc<Io>) -> Result<Streamgres, Error> {
+        let pool = OwnPool::new(&config.pg.dsn, config.max_connections).map_err(Error::Stopped)?;
+        let connections = Arc::new(OnRuntime {
+            connections: Arc::new(pool),
+            runtime: io.handle().clone(),
+            io: io.clone(),
+        });
+        let deadline = Instant::now()
+            .checked_add(config.cache.start_timeout)
+            .ok_or_else(|| Error::Stopped("the startup timeout is too large".to_owned()))?;
+        let engine = PgEngine::new(config.pg, connections, io.handle().clone());
+        let cache = Arc::new(Cache::start(config.cache, Arc::new(engine)));
+        let waiting = cache.clone();
+        let ready = tokio::task::spawn_blocking(move || waiting.wait_ready(deadline))
+            .await
+            .map_err(|error| Error::Stopped(error.to_string()))?;
+        match ready {
+            Ok(()) => {}
+            Err(reason @ Error::NotReady(_)) => {
+                log_warn!("Streamgres started before its engine was ready, reads go to Postgres until it is: {reason}");
+            }
+            Err(reason) => return Err(reason),
         }
+        let lib = Streamgres {
+            inner: Arc::new(Inner {
+                cache,
+                permits: Arc::new(Semaphore::new(FALLBACK_CONCURRENCY)),
+                reader: Mutex::new(None),
+                types: RwLock::new(TypeRegistry::default()),
+                type_refresh: AsyncMutex::new(()),
+                type_generation: AtomicU64::new(0),
+                reader_refresh: AsyncMutex::new(()),
+                admission: AsyncMutex::new(None),
+                io,
+            }),
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if !left.is_zero()
+            && let Ok(Err(reason)) = tokio::time::timeout(left, lib.load_types(left.min(TYPES_TIMEOUT))).await
+        {
+            log_warn!("initial type discovery: {reason}");
+        }
+        lib.watch_types();
+        Ok(lib)
     }
 
     /// The rows of `sql`. When the engine keeps its query they come from
@@ -492,54 +349,8 @@ impl Streamgres {
         }
     }
 
-    /// Where `sql`'s query stands now: kept or not and why, its rows and
-    /// their weight, its ttl, when it was last read, the engine's position
-    /// and lag and, with [`Builder::debug_history`], each place that reads
-    /// it and its last reads. It asks the database nothing and changes
-    /// nothing.
-    pub fn inspect(&self, sql: &Sql) -> Inspect {
-        let cache = &self.inner.cache;
-        let query = QueryId::of(&sql.text, &sql.binds);
-        let reader = self
-            .inner
-            .reader
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let described = cache.describe(&sql.text, &sql.binds, reader.as_ref());
-        let (callers, recent) = self.inner.recorder.of(query);
-        Inspect {
-            query,
-            sql: sql.text.clone(),
-            state: described.state,
-            rows: described.rows,
-            bytes: described.bytes,
-            ttl: described.ttl,
-            last_read: described.last_read,
-            expires_in: described.expires_in,
-            engine: cache.engine_state(),
-            callers,
-            recent,
-        }
-    }
-
-    /// The engine as a whole: whether it runs, on which instance, where it
-    /// is and how far behind, and what it keeps.
-    pub fn engine(&self) -> EngineState {
-        self.inner.cache.engine_state()
-    }
-
-    /// Every query kept now, the most recently read first.
-    pub fn queries(&self) -> Vec<KeptQuery> {
-        self.inner.cache.kept()
-    }
-
-    /// The OIDs of a type of the database's own schemas (an enum's, a
-    /// domain's) and of its array type, as Streamgres last read them (at
-    /// start, and after catalog changes observed by the background watcher,
-    /// or on [`Streamgres::refresh_types`]): what an
-    /// adapter sends a custom type's parameters as. Without `schema`, resolve
-    /// the name as the connection's search path does.
+    /// The OIDs of a database type and of its array type, as Streamgres last read them; for adapters only.
+    #[doc(hidden)]
     pub fn type_oids(&self, name: &str, schema: Option<&str>) -> Option<(u32, u32)> {
         let types = self
             .inner
@@ -555,10 +366,8 @@ impl Streamgres {
         }
     }
 
-    /// Reads the database's types again, for [`Streamgres::type_oids`]:
-    /// what an adapter does when a type it must name is not known yet (one
-    /// created since Streamgres last read them). Await it, or call
-    /// [`Op::wait`] from synchronous code.
+    /// Reads the database's types again, when an adapter meets a type created since; for adapters only.
+    #[doc(hidden)]
     pub fn refresh_types(&self) -> Op<'static, Result<(), Error>> {
         let lib = self.clone();
         Op::new(async move {
@@ -626,9 +435,9 @@ impl Streamgres {
         Ok(())
     }
 
-    /// What Streamgres has done since it started and what it holds now.
-    pub fn metrics(&self) -> Metrics {
-        self.inner.cache.metrics()
+    /// Streamgres's health in one call: whether it runs, its lag, the queries and memory it holds, and its read counts.
+    pub fn status(&self) -> Status {
+        self.inner.cache.status()
     }
 
     /// Stops the engine and waits for it to clean up (its replication
@@ -708,11 +517,10 @@ impl Streamgres {
         }
     }
 
-    /// The outcome of an unsupported statement, when it is an error; the
-    /// refusal back otherwise, for the fallback.
+    /// The outcome of an unsupported statement, which is an error; the refusal back otherwise, for the fallback.
     fn unsupported(&self, refusal: Refusal) -> Result<Outcome, Refusal> {
         match &refusal {
-            Refusal::Unsupported(_) if self.inner.on_unsupported == OnUnsupported::Error => {
+            Refusal::Unsupported(_) => {
                 let reason = refusal.to_string();
                 Ok((
                     Err(Error::Unsupported(reason.clone())),
@@ -774,7 +582,6 @@ impl Streamgres {
             },
         };
         if matches!(refusal, Refusal::NotReady(_))
-            && self.inner.on_unsupported == OnUnsupported::Error
             && let Err(admission) = self.validate_degraded(&sql).await
         {
             return match self.unsupported(admission) {
@@ -787,7 +594,7 @@ impl Streamgres {
             };
         }
         let reason = refusal.to_string();
-        let read = self.fall_back(sql, refusal).await;
+        let read = self.fall_back(sql).await;
         let served = if read.is_ok() {
             Served::Postgres
         } else {
@@ -822,8 +629,7 @@ impl Streamgres {
         self.record(&sql, at, started, outcome, traced)
     }
 
-    /// Records how a read went, when anyone listens: the rows and, when
-    /// `traced`, its trace.
+    /// Logs a read memory did not answer, and returns its rows with, when `traced`, its trace.
     fn record(
         &self,
         sql: &Sql,
@@ -833,7 +639,6 @@ impl Streamgres {
         traced: bool,
     ) -> (Result<Rows, Error>, Option<Trace>) {
         let took = started.elapsed();
-        let recording = self.inner.recorder.on();
         if served != Served::Memory && enabled(Level::Debug) {
             log_debug!(
                 "query {} at {at}: {served} in {took:?}: {}",
@@ -841,27 +646,17 @@ impl Streamgres {
                 reason.as_deref().unwrap_or("")
             );
         }
-        if !traced && !recording {
+        if !traced {
             return (read, None);
         }
-        let cache = &self.inner.cache;
-        let engine = cache.engine_state();
-        let kept = cache.describe(&sql.text, &sql.binds, None);
         let trace = Trace {
-            query: QueryId::of(&sql.text, &sql.binds),
-            rows: read.as_ref().map_or(0, Rows::len),
-            sql: sql.text.clone(),
             served,
             reason: reason.or_else(|| read.as_ref().err().map(ToString::to_string)),
-            ttl: kept.ttl,
+            rows: read.as_ref().map_or(0, Rows::len),
             took,
-            position: engine.position,
-            lag: engine.lag,
-            at,
-            when: started,
+            lag: self.inner.cache.status().lag,
         };
-        self.inner.recorder.record(&trace);
-        (read, traced.then_some(trace))
+        (read, Some(trace))
     }
 
     /// The rows from memory, or why not. A read of a query still loading
@@ -874,29 +669,17 @@ impl Streamgres {
     }
 
     /// The rows from the fallback, for a read the cache refused.
-    async fn fall_back(&self, sql: Arc<Sql>, refusal: Refusal) -> Result<Rows, Error> {
+    async fn fall_back(&self, sql: Arc<Sql>) -> Result<Rows, Error> {
         let cache = &self.inner.cache;
-        let Fallback::Postgres { wait, timeout, .. } = &self.inner.fallback else {
-            cache.count_fallback(false);
-            return Err(Error::Refused(refusal.to_string()));
-        };
-        let Some(permits) = &self.inner.permits else {
-            cache.count_fallback(false);
-            return Err(Error::Refused(refusal.to_string()));
-        };
-        let Ok(Ok(permit)) = tokio::time::timeout(*wait, permits.clone().acquire_owned()).await
+        let permits = self.inner.permits.clone();
+        let Ok(Ok(permit)) = tokio::time::timeout(FALLBACK_WAIT, permits.acquire_owned()).await
         else {
             cache.count_fallback(false);
             return Err(Error::Busy);
         };
         let read = cache
             .engine()
-            .read_origin(
-                sql,
-                *timeout,
-                self.inner.on_unsupported == OnUnsupported::Error,
-                permit,
-            )
+            .read_origin(sql, FALLBACK_TIMEOUT, true, permit)
             .await;
         cache.count_fallback(read.is_ok());
         read.map_err(Error::Origin)
@@ -921,19 +704,16 @@ impl<'a> LoadAndSync<'a> {
         self
     }
 
-    /// The place in the application the read is made from, when not where
-    /// [`Streamgres::load_and_sync`] was called: what an adapter passes on
-    /// from its own caller.
+    /// The place in the application the read is made from, passed on by an adapter from its own caller; for adapters only.
+    #[doc(hidden)]
     pub fn called_at(mut self, at: &'static Location<'static>) -> Self {
         self.at = at;
         self
     }
 
-    /// The read with its [`Trace`]: who answered it, why the engine did
-    /// not if it did not, how long it took and where it was made. The
-    /// trace comes back whether the read succeeded or not.
-    pub fn inspect(self) -> Inspecting<'a> {
-        Inspecting(self)
+    /// The read with its [`Trace`]: who answered it, why memory did not if it did not, and how long it took; the trace comes back whether the read succeeded or not.
+    pub fn with_trace(self) -> WithTrace<'a> {
+        WithTrace(self)
     }
 
     /// The read for synchronous code: the rows, this thread blocked until
@@ -957,11 +737,11 @@ impl<'a> IntoFuture for LoadAndSync<'a> {
     }
 }
 
-/// A read with its trace ([`LoadAndSync::inspect`]): await it for both.
+/// A read with its trace ([`LoadAndSync::with_trace`]): await it for both.
 #[must_use = "a read does nothing until it is awaited"]
-pub struct Inspecting<'a>(LoadAndSync<'a>);
+pub struct WithTrace<'a>(LoadAndSync<'a>);
 
-impl Inspecting<'_> {
+impl WithTrace<'_> {
     /// The read and its trace for synchronous code
     /// ([`LoadAndSync::wait`]); likewise for synchronous code only.
     pub fn wait(self) -> (Result<Rows, Error>, Trace) {
@@ -969,7 +749,7 @@ impl Inspecting<'_> {
     }
 }
 
-impl<'a> IntoFuture for Inspecting<'a> {
+impl<'a> IntoFuture for WithTrace<'a> {
     type Output = (Result<Rows, Error>, Trace);
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send + 'a>>;
 
@@ -1048,6 +828,7 @@ impl<T> Future for Op<'_, T> {
 /// so they are not held up. That move is impossible inside a `LocalSet` on
 /// a multi-thread runtime, where its tasks are pinned to this thread, so
 /// Tokio panics there: async code awaits instead of calling this.
+#[doc(hidden)]
 pub fn block_on<F: Future>(work: F) -> F::Output {
     let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut context = std::task::Context::from_waker(&waker);

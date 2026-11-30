@@ -519,61 +519,25 @@ const ms = (value) =>
     : value >= 1000
       ? `${(value / 1000).toFixed(1)} s`
       : `${Number(value).toFixed(value < 10 ? 1 : 0)} ms`;
-async function inspectShape(name) {
-  const el = $(`inspect-${name}`);
-  el.hidden = false;
-  try {
-    const i = await api(`/api/inspect/${encodeURIComponent(name)}`);
-    if (!i.query) {
-      el.innerHTML = `<p>${esc(i.state)}</p>`;
-      return;
-    }
-    const facts = [
-      ["State", i.state],
-      ["Rows kept", number(i.rows)],
-      ["Bytes", number(i.bytes)],
-      ["TTL", i.ttl || "—"],
-      ["Last read", ms(i.last_read_ms) + " ago"],
-      ["Freed in", i.expires_in_ms === null ? "never by ttl" : ms(i.expires_in_ms)],
-      ["Engine position", i.engine.position || "—"],
-      ["Engine lag", ms(i.engine.lag_ms)],
-      ["Query id", i.query],
-    ];
-    const callers = i.callers.length
-      ? `<table class="inspect-table"><thead><tr><th>Read from</th><th>Reads</th><th>Memory</th><th>Postgres</th><th>Failed</th><th>Last</th></tr></thead><tbody>${i.callers
-          .map(
-            (c) =>
-              `<tr><td><code>${esc(c.at)}</code></td><td>${number(c.reads)}</td><td>${number(c.memory)}</td><td>${number(c.postgres)}</td><td>${number(c.failed)}</td><td>${ms(c.last_ms)} ago</td></tr>`,
-          )
-          .join("")}</tbody></table>`
-      : "<p>No reads recorded yet.</p>";
-    const recent = i.recent.length
-      ? `<table class="inspect-table"><thead><tr><th>Answered by</th><th>Rows</th><th>Took</th><th>Why not memory</th></tr></thead><tbody>${i.recent
-          .map(
-            (t) =>
-              `<tr><td>${esc(t.served)}</td><td>${number(t.rows)}</td><td>${us(t.took_us)}</td><td>${esc(t.reason || "")}</td></tr>`,
-          )
-          .join("")}</tbody></table>`
-      : "";
-    el.innerHTML = `<dl class="inspect-facts">${facts
-      .map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`)
-      .join("")}</dl><h4>Places that read it</h4>${callers}${recent ? `<h4>Last reads</h4>${recent}` : ""}`;
-  } catch (error) {
-    el.innerHTML = `<p class="danger-text">${esc(error.message)}</p>`;
-  }
-}
 async function loadMemory() {
   try {
-    const m = await api("/api/memory");
-    $("memory-summary").textContent = `${number(m.engine.queries)} queries, ${number(m.engine.bytes)} bytes${m.engine.position ? `, at ${m.engine.position}` : ""}`;
-    $("memory-queries").innerHTML = m.queries.length
-      ? `<table class="inspect-table"><thead><tr><th>Query</th><th>State</th><th>Rows</th><th>TTL</th><th>Last read</th></tr></thead><tbody>${m.queries
-          .map(
-            (q) =>
-              `<tr><td><code title="${esc(q.sql)}">${esc(q.sql.length > 110 ? q.sql.slice(0, 110) + "…" : q.sql)}</code></td><td>${esc(q.state)}</td><td>${number(q.rows)}</td><td>${esc(q.ttl)}</td><td>${ms(q.last_read_ms)} ago</td></tr>`,
-          )
-          .join("")}</tbody></table>`
-      : '<p class="empty">Nothing is kept yet. Read a shape to load it.</p>';
+    const m = await api("/api/metrics");
+    const e = m.engine;
+    $("memory-summary").textContent = `${number(e.queries)} queries, ${bytes(e.bytes)}`;
+    const facts = [
+      ["Engine", e.running ? "running" : "starting"],
+      ["Replication slot", e.instance || "—"],
+      ["Lag", ms(e.lag_ms)],
+      ["Memory hits", number(e.memory_hits)],
+      ["Postgres fallbacks", number(e.fallbacks)],
+      ["Fallback errors", number(e.fallback_errors)],
+      ["Unsupported reads", number(e.unsupported)],
+      ["Evicted queries", number(e.evicted)],
+      ["Restarts", number(e.restarts)],
+    ];
+    $("memory-queries").innerHTML = `<dl class="inspect-facts">${facts
+      .map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`)
+      .join("")}</dl>`;
   } catch (error) {
     $("memory-queries").innerHTML = `<p class="danger-text">${esc(error.message)}</p>`;
   }
@@ -662,19 +626,12 @@ function renderShapes() {
             : /array/i.test(shape.exercises)
               ? "Array"
               : "Filter";
-      html += `<article class="shape" id="shape-${esc(shape.name)}"><div class="shape-main"><div class="shape-copy"><h3>${esc(names[shape.name] || shape.name)}</h3><p>${esc(reason(shape))}</p></div><div class="shape-tags"><span class="shape-feature">${feature}</span><span class="shape-verdict" id="verdict-${esc(shape.name)}">${shape.error ? '<span class="answer-badge neutral">Unavailable</span>' : badge(shape.served, shape.elapsed_us)}<small>${shape.sample_kind === "comparison" ? "Latest request" : "Initial inspection"}</small></span><button class="subtle" data-run-shape="${esc(shape.name)}">Run both</button></div></div><details><summary>SQL and cache decision</summary><p>${esc(shape.refusal || "Memory answered this read.")}</p><pre>${esc(shape.sql || "Raw SQL; inspect the query source for its statement.")}</pre><button class="subtle" data-inspect-shape="${esc(shape.name)}">Inspect</button><div class="inspect-result" id="inspect-${esc(shape.name)}" hidden></div></details><div class="shape-result" id="result-${esc(shape.name)}" hidden></div></article>`;
+      html += `<article class="shape" id="shape-${esc(shape.name)}"><div class="shape-main"><div class="shape-copy"><h3>${esc(names[shape.name] || shape.name)}</h3><p>${esc(reason(shape))}</p></div><div class="shape-tags"><span class="shape-feature">${feature}</span><span class="shape-verdict" id="verdict-${esc(shape.name)}">${shape.error ? '<span class="answer-badge neutral">Unavailable</span>' : badge(shape.served, shape.elapsed_us)}<small>${shape.sample_kind === "comparison" ? "Latest request" : "Initial inspection"}</small></span><button class="subtle" data-run-shape="${esc(shape.name)}">Run both</button></div></div><details><summary>Cache decision</summary><p>${esc(shape.refusal || "Memory answered this read.")}</p></details><div class="shape-result" id="result-${esc(shape.name)}" hidden></div></article>`;
     }
   }
   $("query-shapes").innerHTML =
     html ||
     '<p class="empty">No query shapes match. Try another search or filter.</p>';
-  document
-    .querySelectorAll("[data-inspect-shape]")
-    .forEach(
-      (button) =>
-        (button.onclick = () =>
-          busy(button, () => inspectShape(button.dataset.inspectShape), "Inspecting…")),
-    );
   document
     .querySelectorAll("[data-run-shape]")
     .forEach(

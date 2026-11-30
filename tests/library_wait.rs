@@ -4,7 +4,7 @@
 //!
 //! Each read is wrapped in a future that counts its polls. A memory hit is
 //! ready on the first poll: no waker kept, no hop to Streamgres's runtime.
-//! A slow miss (a fallback read that sleeps in Postgres) must take its
+//! A slow miss (a fallback read that waits on a table lock in Postgres) must take its
 //! time yet be polled only a few times: the caller slept until
 //! Streamgres's runtime woke it, instead of polling in a loop.
 //!
@@ -18,9 +18,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use streamgres::cache::{OnUnsupported, Rows, Served, Sql, Streamgres, Trace, block_on};
+use streamgres::{Config, Rows, Served, Sql, Streamgres, Trace, block_on};
 
-/// How long the slow miss sleeps in Postgres.
+/// How long the slow miss waits in Postgres.
 const SLEEP: Duration = Duration::from_millis(500);
 
 /// The most polls a slow miss may take: the first one, the one after its
@@ -35,8 +35,7 @@ fn dsn() -> Option<String> {
     dsn
 }
 
-/// Setups and cleanups one at a time, as in `library_live`: each one's DDL
-/// fires every installed DDL trigger.
+/// Setups and cleanups one at a time, so concurrent DDL cannot deadlock on its locks.
 static SETUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Runs `sql` as the test's administrator, on a runtime of its own so a
@@ -61,43 +60,55 @@ fn admin(dsn: &str, sql: &str) {
     .expect("admin thread");
 }
 
-/// A fresh schema with one row and its publication.
-fn prepare(dsn: &str, schema: &str) -> streamgres::cache::Builder {
-    let builder = Streamgres::connect(dsn)
-        .publication(format!("{schema}_pub"))
-        .schemas([schema])
-        // The slow miss is a shape the engine does not answer.
-        .on_unsupported(OnUnsupported::Fallback);
+/// A fresh schema with one kept row and a table for slow misses, in the shared publication.
+fn prepare(dsn: &str, schema: &str) -> Config {
     admin(
         dsn,
         &format!(
-            "DROP PUBLICATION IF EXISTS {schema}_pub;
-             DROP SCHEMA IF EXISTS {schema} CASCADE;
+            "DROP SCHEMA IF EXISTS {schema} CASCADE;
              CREATE SCHEMA {schema};
              CREATE TABLE {schema}.t (id bigint PRIMARY KEY);
              INSERT INTO {schema}.t VALUES (1);
-             CREATE PUBLICATION {schema}_pub FOR TABLES IN SCHEMA {schema};"
+             CREATE TABLE {schema}.slow (id bigint PRIMARY KEY);
+             INSERT INTO {schema}.slow SELECT generate_series(0, 999);
+             DO $$ BEGIN CREATE PUBLICATION streamgres; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
+             ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA {schema};"
         ),
     );
-    builder
+    Config::new(dsn).schemas([schema])
 }
 
 fn clean(dsn: &str, schema: &str) {
-    admin(
-        dsn,
-        &format!(
-            "DROP PUBLICATION IF EXISTS {schema}_pub;
-             DROP SCHEMA IF EXISTS {schema} CASCADE;"
-        ),
-    );
+    admin(dsn, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE;"));
 }
 
-/// A miss that Postgres takes [`SLEEP`] to answer.
-fn slow() -> Sql {
-    Sql::new(format!(
-        "SELECT 1::int8 AS one FROM pg_sleep({})",
-        SLEEP.as_secs_f64()
-    ))
+/// A miss that Postgres takes at least [`SLEEP`] to answer: a first read of a table another connection holds locked that long.
+fn slow(dsn: &str, schema: &str) -> Sql {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (dsn, table) = (dsn.to_owned(), format!("{schema}.slow"));
+    let (locked, ready) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("lock runtime")
+            .block_on(async {
+                let (client, connection) = tokio_postgres::connect(&dsn, tokio_postgres::NoTls)
+                    .await
+                    .expect("connect");
+                tokio::spawn(connection);
+                client
+                    .batch_execute(&format!("BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;"))
+                    .await
+                    .expect("lock");
+                let _ = locked.send(());
+                tokio::time::sleep(SLEEP + Duration::from_millis(50)).await;
+                client.batch_execute("ROLLBACK").await.expect("unlock");
+            });
+    });
+    ready.recv().expect("the slow table is locked");
+    Sql::new(format!("SELECT id FROM {schema}.slow WHERE id = {id}"))
 }
 
 fn kept(schema: &str) -> Sql {
@@ -168,7 +179,7 @@ enum Drive {
 
 /// Waits for one read of `sql`, driven as `drive` says, counting polls.
 fn waited(lib: &Streamgres, sql: Sql, drive: Drive) -> Waited {
-    let (future, polls) = counted(lib.load_and_sync(sql).inspect());
+    let (future, polls) = counted(lib.load_and_sync(sql).with_trace());
     let started = Instant::now();
     let (rows, trace) = match drive {
         Drive::Wait => block_on(future),
@@ -228,18 +239,18 @@ fn own_executor<F: Future>(future: F) -> F::Output {
 fn a_plain_thread_sleeps_until_woken() {
     let Some(dsn) = dsn() else { return };
     let schema = "lib_wait_plain";
-    let builder = prepare(&dsn, schema);
+    let config = prepare(&dsn, schema);
     assert!(tokio::runtime::Handle::try_current().is_err(), "no runtime here");
-    let lib = builder.start().wait().expect("start");
+    let lib = Streamgres::start(config).wait().expect("start");
 
-    assert_slept(".wait() on a plain thread", &waited(&lib, slow(), Drive::Wait));
-    assert_slept("own executor on a plain thread", &waited(&lib, slow(), Drive::Own));
+    assert_slept(".wait() on a plain thread", &waited(&lib, slow(&dsn, schema), Drive::Wait));
+    assert_slept("own executor on a plain thread", &waited(&lib, slow(&dsn, schema), Drive::Own));
     assert_hits(".wait() on a plain thread", &lib, &kept(schema), Drive::Wait);
     assert_hits("own executor on a plain thread", &lib, &kept(schema), Drive::Own);
 
     // The public `.wait()` is the same `block_on` over the same future.
     let started = Instant::now();
-    let rows = lib.load_and_sync(slow()).wait().expect("waited read");
+    let rows = lib.load_and_sync(slow(&dsn, schema)).wait().expect("waited read");
     assert_eq!(rows.len(), 1);
     assert!(started.elapsed() >= SLEEP);
 
@@ -254,13 +265,13 @@ fn a_plain_thread_sleeps_until_woken() {
 async fn wait_on_a_current_thread_runtime_sleeps_and_blocks_only_it() {
     let Some(dsn) = dsn() else { return };
     let schema = "lib_wait_current";
-    let builder = prepare(&dsn, schema);
-    let lib = builder.start().wait().expect("start");
+    let config = prepare(&dsn, schema);
+    let lib = Streamgres::start(config).wait().expect("start");
 
     let ticks = ticker();
     tokio::task::yield_now().await;
     let before = ticks.load(Ordering::Relaxed);
-    let miss = waited(&lib, slow(), Drive::Wait);
+    let miss = waited(&lib, slow(&dsn, schema), Drive::Wait);
     assert_slept(".wait() on a current-thread runtime", &miss);
     assert_eq!(
         ticks.load(Ordering::Relaxed),
@@ -279,14 +290,15 @@ async fn wait_on_a_current_thread_runtime_sleeps_and_blocks_only_it() {
 async fn wait_on_a_multi_thread_worker_lets_other_tasks_run() {
     let Some(dsn) = dsn() else { return };
     let schema = "lib_wait_worker";
-    let builder = prepare(&dsn, schema);
-    let lib = builder.start().await.expect("start");
+    let config = prepare(&dsn, schema);
+    let lib = Streamgres::start(config).await.expect("start");
 
     let ticks = ticker();
     let reader = lib.clone();
+    let miss_sql = slow(&dsn, schema);
     let (miss, ticked) = tokio::spawn(async move {
         let before = ticks.load(Ordering::Relaxed);
-        let miss = waited(&reader, slow(), Drive::Wait);
+        let miss = waited(&reader, miss_sql, Drive::Wait);
         (miss, ticks.load(Ordering::Relaxed) - before)
     })
     .await
@@ -314,14 +326,15 @@ async fn wait_on_a_multi_thread_worker_lets_other_tasks_run() {
 async fn await_on_tokio_frees_the_thread() {
     let Some(dsn) = dsn() else { return };
     let schema = "lib_wait_await";
-    let builder = prepare(&dsn, schema);
-    let lib = builder.start().await.expect("start");
+    let config = prepare(&dsn, schema);
+    let lib = Streamgres::start(config).await.expect("start");
 
     let ticks = ticker();
     let reader = lib.clone();
+    let miss_sql = slow(&dsn, schema);
     let (miss, ticked) = tokio::spawn(async move {
         let before = ticks.load(Ordering::Relaxed);
-        let (future, polls) = counted(reader.load_and_sync(slow()).inspect());
+        let (future, polls) = counted(reader.load_and_sync(miss_sql).with_trace());
         let started = Instant::now();
         let (rows, trace) = future.await;
         let miss = Waited {
@@ -342,13 +355,13 @@ async fn await_on_tokio_frees_the_thread() {
 
     let sql = kept(schema);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while lib.load_and_sync(sql.clone()).inspect().await.1.served != Served::Memory {
+    while lib.load_and_sync(sql.clone()).with_trace().await.1.served != Served::Memory {
         assert!(Instant::now() < deadline, "never answered from memory");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let mut hit = None;
     for _ in 0..3 {
-        let (future, polls) = counted(lib.load_and_sync(sql.clone()).inspect());
+        let (future, polls) = counted(lib.load_and_sync(sql.clone()).with_trace());
         let (rows, trace) = future.await;
         let read = Waited {
             rows: rows.expect("read"),
@@ -388,17 +401,17 @@ fn ticker() -> Arc<AtomicUsize> {
 async fn a_warm_hit_waits_inside_a_local_set() {
     let Some(dsn) = dsn() else { return };
     let schema = "lib_wait_local";
-    let builder = prepare(&dsn, schema);
-    let lib = builder.start().await.expect("start");
+    let config = prepare(&dsn, schema);
+    let lib = Streamgres::start(config).await.expect("start");
     let sql = kept(schema);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while lib.load_and_sync(sql.clone()).inspect().await.1.served != Served::Memory {
+    while lib.load_and_sync(sql.clone()).with_trace().await.1.served != Served::Memory {
         assert!(Instant::now() < deadline, "never answered from memory");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let local = tokio::task::LocalSet::new();
     let (rows, trace) = local
-        .run_until(async { lib.load_and_sync(sql.clone()).inspect().wait() })
+        .run_until(async { lib.load_and_sync(sql.clone()).with_trace().wait() })
         .await;
     assert_eq!(rows.expect("warm read").len(), 1);
     assert_eq!(trace.served, Served::Memory, "{trace}");
@@ -412,11 +425,11 @@ async fn a_warm_hit_waits_inside_a_local_set() {
 async fn wait_on_a_multi_thread_runtime_s_own_thread() {
     let Some(dsn) = dsn() else { return };
     let schema = "lib_wait_main";
-    let builder = prepare(&dsn, schema);
-    let lib = builder.start().await.expect("start");
+    let config = prepare(&dsn, schema);
+    let lib = Streamgres::start(config).await.expect("start");
     assert_slept(
         ".wait() on the runtime's own thread",
-        &waited(&lib, slow(), Drive::Wait),
+        &waited(&lib, slow(&dsn, schema), Drive::Wait),
     );
     lib.shutdown().await;
     clean(&dsn, schema);

@@ -68,7 +68,6 @@ async fn the_desk_over_http() {
         pool_size: 4,
         writer_rate: 0,
         max_bytes: 256 << 20,
-        max_lag_ms: 2000,
         seed: true,
         init: false,
     };
@@ -124,24 +123,11 @@ async fn the_desk_over_http() {
         assert_eq!(answer["data"], direct["data"], "{name}");
     }
 
-    // Inspection sees the kept queries and who read them.
-    let inspected = get(&client, &base, "/api/inspect/queue_cards").await;
-    assert_eq!(inspected["state"], "Ready", "{inspected}");
-    assert!(
-        inspected["callers"]
-            .as_array()
-            .is_some_and(|callers| !callers.is_empty())
-    );
-    let refused = get(&client, &base, "/api/inspect/search").await;
-    assert!(
-        refused["state"]
-            .as_str()
-            .unwrap()
-            .starts_with("Unsupported"),
-        "{refused}"
-    );
-    let memory = get(&client, &base, "/api/memory").await;
-    assert!(memory["queries"].as_array().unwrap().len() >= 4, "{memory}");
+    // The status counts the kept queries and the reads memory answered.
+    let metrics = get(&client, &base, "/api/metrics").await;
+    assert!(metrics["engine"]["running"].as_bool().unwrap(), "{metrics}");
+    assert!(metrics["engine"]["queries"].as_u64().unwrap() >= 4, "{metrics}");
+    assert!(metrics["engine"]["memory_hits"].as_u64().unwrap() > 0, "{metrics}");
     let organizations = get(&client, &base, "/api/organizations").await;
     assert_eq!(organizations.as_array().unwrap().len(), 3);
 
@@ -234,8 +220,7 @@ async fn the_desk_over_http() {
             pool_size: 2,
             writer_rate: 0,
             max_bytes: 0,
-            max_lag_ms: 2000,
-            seed: false,
+                seed: false,
             init: false,
         },
     )

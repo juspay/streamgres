@@ -60,7 +60,13 @@
 //! 10. Batching of one write's narrowed reads, parser `JOIN` syntax,
 //!     table sharding of the engine across threads
 
-pub mod cache;
+mod cache;
+pub use cache::{
+    Column, Config, Error, LoadAndSync, Op, Param, Row, Rows, Served, SessionError, Sql, Status,
+    Streamgres, Trace, Ttl, WithTrace,
+};
+#[doc(hidden)]
+pub use cache::block_on;
 #[cfg(feature = "server")]
 pub mod client;
 mod compose;

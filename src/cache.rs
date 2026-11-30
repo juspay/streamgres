@@ -1,14 +1,14 @@
 //! The engine inside an application: reads answered from rows the engine
 //! keeps current, by SQL and bind parameters.
 //!
-//! [`Streamgres`] is the library's one handle. [`Streamgres::load_and_sync`]
+//! [`Streamgres`] is the library's one handle, started from a [`Config`]. [`Streamgres::load_and_sync`]
 //! answers a statement from memory when the engine keeps its query, and
 //! otherwise registers the query and serves this read from the fallback;
 //! from then on the engine keeps the rows current from the change feed, and
 //! later reads of the same query are answered from memory, until the query
 //! has gone unread for its ttl ([`Ttl`]). A statement the engine cannot
 //! answer exactly, or a read while the engine is down or behind, is
-//! answered by the fallback ([`Fallback`]): Postgres itself, or an error.
+//! answered by the fallback: Postgres itself.
 //!
 //! The cache talks to the engine through a private trait
 //! ([`engine::Engine`]); the Postgres engine behind it is
@@ -34,16 +34,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub use crate::sync::pg::connections::{Bind, SessionError};
-pub use api::{
-    Builder, Error, Fallback, Inspecting, LoadAndSync, OnUnsupported, Op, Param, Sql, Streamgres,
-    block_on,
-};
+pub(crate) use crate::sync::pg::connections::Bind;
+pub use crate::sync::pg::connections::SessionError;
+pub use api::{Config, Error, LoadAndSync, Op, Param, Sql, Streamgres, WithTrace, block_on};
 pub(crate) use config::CacheConfig;
 pub use config::Ttl;
 pub(crate) use engine::{Engine, EngineError, Instance, SendFuture, Serve, TypeOid};
-pub use inspect::{Caller, EngineState, Inspect, KeptQuery, QueryId, QueryState, Served, Trace};
-pub use metrics::Metrics;
+pub use inspect::{Served, Trace};
+pub use metrics::Status;
 pub(crate) use reader::{CatalogVersion, Reader, ReaderCheck};
 pub(crate) use rows::CachedRows;
 pub use rows::{Column, Row, Rows};
@@ -668,128 +666,16 @@ impl Cache {
         Ok(())
     }
 
-    /// Where `sql` with `binds` stands in the cache, read as `reader`
-    /// would read it: nothing is registered or touched.
-    pub fn describe(&self, sql: &str, binds: &[Bind], reader: Option<&Reader>) -> Described {
-        let shared = &self.shared;
-        let config = &shared.config;
-        let state = shared.read();
-        let now = shared.now();
-        let not_kept = |state: QueryState| Described {
-            state,
-            rows: 0,
-            bytes: 0,
-            ttl: None,
-            last_read: None,
-            expires_in: None,
-        };
-        if let Err(refusal) = state.readiness(config) {
-            return not_kept(QueryState::NotReady(refusal.to_string()));
-        }
-        let Ok(catalog) = state.catalog() else {
-            return not_kept(QueryState::NotReady("the engine is not running".to_owned()));
-        };
-        if self.oversized_binds(binds) {
-            return not_kept(match self.admit_oversized(sql, binds, &catalog, reader) {
-                Ok(()) => QueryState::Refused(Self::bind_budget_refusal().to_string()),
-                Err(refusal) => QueryState::Unsupported(refusal.to_string()),
-            });
-        }
-        let version = CatalogVersion::of(&catalog);
-        let select = match shared.parsed.get_or_parse(sql, binds, &version, &catalog) {
-            Ok(select) => select,
-            Err(reason) => return not_kept(QueryState::Unsupported(reason.to_string())),
-        };
-        if let Err(refusal) = self.admit(&select, &catalog, reader) {
-            return not_kept(QueryState::Unsupported(refusal.to_string()));
-        }
-        if let Some(reason) = state.refused(&select.query, config.refusal_ttl) {
-            return not_kept(QueryState::Refused(reason.to_string()));
-        }
-        let Some(entry) = state
-            .entry_of(&select.query)
-            .and_then(|id| state.entries.get(&id))
-        else {
-            return not_kept(QueryState::NotKept);
-        };
-        let ttl = entry.ttl();
-        let idle = Duration::from_millis(entry.idle(now));
-        Described {
-            state: self
-                .failures
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .find(|failure| {
-                    failure.sql == sql
-                        && failure.binds == binds
-                        && failure.version == version
-                        && failure.stamp
-                            == (
-                                state.entry_of(&select.query).unwrap_or(u64::MAX),
-                                entry.generation,
-                            )
-                        && failure.at.elapsed() < config.refusal_ttl
-                })
-                .map_or_else(
-                    || entry_state(entry),
-                    |failure| QueryState::Refused(failure.reason.clone()),
-                ),
-            rows: entry.rows(),
-            bytes: entry.bytes(),
-            ttl: Some(ttl),
-            last_read: Some(idle),
-            expires_in: match ttl {
-                Ttl::Forever => None,
-                ttl => Some(Duration::from_millis(ttl.millis()).saturating_sub(idle)),
-            },
-        }
-    }
-
-    /// Every query kept now, the least recently read last.
-    pub fn kept(&self) -> Vec<KeptQuery> {
-        let now = self.shared.now();
-        let state = self.shared.read();
-        let mut kept: Vec<KeptQuery> = state
-            .entries
-            .values()
-            .map(|entry| KeptQuery {
-                sql: entry.sql.to_string(),
-                state: entry_state(entry),
-                rows: entry.rows(),
-                bytes: entry.bytes(),
-                ttl: entry.ttl(),
-                last_read: Duration::from_millis(entry.idle(now)),
-            })
-            .collect();
-        kept.sort_by_key(|query| query.last_read);
-        kept
-    }
-
-    /// The engine as a whole, its position written as the engine writes it.
-    pub fn engine_state(&self) -> EngineState {
+    /// The engine's health and what it holds now ([`Status`]).
+    pub fn status(&self) -> Status {
         let state = self.shared.read();
         let running = matches!(state.phase, Phase::Running(_));
-        let (queries, bytes) = state.held();
-        EngineState {
-            running,
-            instance: match &state.phase {
-                Phase::Running(running) => Some(running.name.clone()),
-                _ => None,
-            },
-            position: running.then(|| self.shared.engine.position_text(state.position)),
-            lag: (running && state.heard_once()).then(|| state.lag()),
-            queries,
-            bytes,
-        }
-    }
-
-    /// What the cache has done since it started and what it holds now.
-    pub fn metrics(&self) -> Metrics {
-        let state = self.shared.read();
-        let running = matches!(state.phase, Phase::Running(_));
+        let slot = match &state.phase {
+            Phase::Running(running) => Some(running.name.clone()),
+            _ => None,
+        };
         let lag = (running && state.heard_once()).then(|| state.lag());
-        Metrics::of(&self.shared.counters, running, state.held(), lag)
+        Status::of(&self.shared.counters, running, slot, state.held(), lag)
     }
 
     /// Stops the engine, lets it clean up and waits for its threads.
@@ -804,25 +690,6 @@ impl Cache {
         if let Some(thread) = supervisor.take() {
             let _ = thread.join();
         }
-    }
-}
-
-/// Where a statement's query stands in the cache ([`Cache::describe`]).
-pub(crate) struct Described {
-    pub state: QueryState,
-    pub rows: usize,
-    pub bytes: usize,
-    pub ttl: Option<Ttl>,
-    pub last_read: Option<Duration>,
-    pub expires_in: Option<Duration>,
-}
-
-/// An entry's fill as inspection reports it.
-fn entry_state(entry: &state::Entry) -> QueryState {
-    match &entry.fill {
-        Fill::Pending(since) => QueryState::Loading(since.elapsed()),
-        Fill::Ready => QueryState::Ready,
-        Fill::Settling(since) => QueryState::Settling(since.elapsed()),
     }
 }
 

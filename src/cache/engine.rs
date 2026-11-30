@@ -103,10 +103,6 @@ pub(crate) trait Engine: Send + Sync + 'static {
         permit: tokio::sync::OwnedSemaphorePermit,
     ) -> SendFuture<'a, Result<Rows, SessionError>>;
 
-    /// `position` as the source writes its own positions (a WAL location
-    /// as `X/Y` for Postgres), for logs and inspection.
-    fn position_text(&self, position: Position) -> String;
-
     /// Catalog admission must not depend on an engine instance being ready.
     fn origin_catalog(&self) -> SendFuture<'_, Result<Arc<crate::model::Catalog>, String>> {
         Box::pin(async { Err("origin catalog discovery is not available".to_owned()) })
@@ -404,10 +400,6 @@ pub(super) mod tests {
 
         fn origin_types(&self, _timeout: Duration) -> SendFuture<'_, Result<Vec<TypeOid>, String>> {
             Box::pin(async { Err("no origin".to_owned()) })
-        }
-
-        fn position_text(&self, position: Position) -> String {
-            position.to_string()
         }
     }
 

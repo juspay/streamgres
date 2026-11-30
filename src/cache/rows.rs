@@ -145,6 +145,7 @@ impl Rows {
 
     /// The buffer every cell is a range of, and each row's cells: what an
     /// adapter hands its driver without copying.
+    #[doc(hidden)]
     pub fn raw(&self) -> (&[u8], &[Option<Range<usize>>]) {
         (&self.buffer, &self.cells)
     }
@@ -170,6 +171,7 @@ impl<'a> Row<'a> {
     }
 
     /// The cells of this row, as ranges of [`Rows::raw`]'s buffer.
+    #[doc(hidden)]
     pub fn cells(&self) -> &'a [Option<Range<usize>>] {
         let width = self.rows.columns.len();
         let start = self.index * width;

@@ -12,12 +12,12 @@ use diesel::QueryResult;
 use diesel_async::pooled_connection::AsyncDieselConnectionManager;
 use diesel_async::pooled_connection::bb8::{self, PooledConnection};
 use diesel_async::{AsyncPgConnection, SimpleAsyncConnection};
-use streamgres_diesel::{Builder, Streamgres};
+use streamgres_diesel::{Config, Streamgres};
 
 use crate::seed;
 
-/// The publication Streamgres streams.
-pub const PUBLICATION: &str = "demo_pub";
+/// The publication Streamgres streams; its name is fixed.
+pub const PUBLICATION: &str = "streamgres";
 
 /// A pool of Postgres connections.
 pub type Pool = bb8::Pool<AsyncPgConnection>;
@@ -27,21 +27,17 @@ pub type Conn<'a> = PooledConnection<'a, AsyncPgConnection>;
 /// How Streamgres is set up for the desk.
 #[derive(Debug, Clone)]
 pub struct Settings {
-    pub cache_budget: usize,
-    pub max_lag: Duration,
-    /// Reads recorded per query for inspection.
-    pub debug_history: usize,
+    /// What the kept queries' rows may weigh, in bytes.
+    pub max_memory: usize,
     /// Connections in Streamgres's own pool.
-    pub pool_size: usize,
+    pub max_connections: usize,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            cache_budget: 256 << 20,
-            max_lag: Duration::from_secs(2),
-            debug_history: 32,
-            pool_size: 8,
+            max_memory: 256 << 20,
+            max_connections: 8,
         }
     }
 }
@@ -86,20 +82,12 @@ pub async fn install(conn: &mut AsyncPgConnection, reseed: bool) -> QueryResult<
     .await
 }
 
-/// Streamgres for the desk, before it starts.
-fn builder(database_url: &str, settings: &Settings) -> Builder {
-    Streamgres::connect(database_url)
-        .publication(PUBLICATION)
-        .cache_budget(settings.cache_budget)
-        .max_lag(settings.max_lag)
-        .debug_history(settings.debug_history)
-        .pool_size(settings.pool_size)
-}
-
 /// Starts Streamgres on `database_url`, with its own pool.
 pub async fn start(database_url: &str, settings: &Settings) -> Result<Streamgres, String> {
-    builder(database_url, settings)
-        .start()
+    let config = Config::new(database_url)
+        .max_memory(settings.max_memory)
+        .max_connections(settings.max_connections);
+    Streamgres::start(config)
         .await
         .map_err(|error| format!("Streamgres: {error}"))
 }

@@ -108,16 +108,6 @@ impl Entry {
             .map_or(0, |rows| crate::compose::ordered_bytes(rows))
             .saturating_add(self.ordered_by.as_ref().map_or(0, super::parse::plan_bytes))
     }
-    /// What its rows weigh, as the budget counts them.
-    pub fn bytes(&self) -> usize {
-        self.bytes
-    }
-
-    /// How many rows it keeps, across its tables.
-    pub fn rows(&self) -> usize {
-        self.parts.values().map(HashMap::len).sum()
-    }
-
     /// Its ttl.
     pub fn ttl(&self) -> Ttl {
         self.usage.ttl()

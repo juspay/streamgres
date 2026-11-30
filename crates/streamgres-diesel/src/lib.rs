@@ -9,7 +9,7 @@
 //! let configs: Vec<MerchantConfig> = merchant_config::table
 //!     .filter(merchant_config::merchant_id.eq(&merchant_id))
 //!     .select(MerchantConfig::as_select())
-//!     .load_and_sync(&lib)
+//!     .load_and_sync(&sg)
 //!     .ttl(Duration::from_secs(300))
 //!     .await?;
 //! ```
@@ -22,7 +22,7 @@
 //! the same call serves Diesel and `diesel-async` code alike.
 //!
 //! Synchronous Diesel code ends the same read with [`Load::wait`]
-//! instead of `.await`: `query.load_and_sync(&lib).wait()`. The thread
+//! instead of `.await`: `query.load_and_sync(&sg).wait()`. The thread
 //! sleeps while Postgres answers, as it would on `libpq`.
 //!
 //! What stays on Diesel: every write, every read inside a transaction
@@ -37,9 +37,8 @@
 //! downcast to [`StreamgresError`].
 
 pub use ::diesel;
-pub use streamgres::cache::{
-    Builder, Caller, EngineState, Error as StreamgresError, Fallback, Inspect, KeptQuery, Metrics,
-    OnUnsupported, Op, QueryState, Served, SessionError, Streamgres, Trace, Ttl,
+pub use streamgres::{
+    Config, Error as StreamgresError, Op, Served, SessionError, Status, Streamgres, Trace, Ttl,
 };
 
 mod row;
@@ -60,7 +59,7 @@ use diesel::query_builder::bind_collector::RawBytesBindCollector;
 use diesel::query_builder::{AsQuery, QueryBuilder, QueryFragment, QueryId};
 use diesel::query_dsl::CompatibleType;
 use diesel::result::{DatabaseErrorKind, Error, QueryResult};
-use streamgres::cache::{Rows, Sql, block_on};
+use streamgres::{Rows, Sql, block_on};
 
 use crate::row::CachedRow;
 
@@ -87,16 +86,6 @@ pub trait LoadAndSync: AsQuery + Sized {
             types: PhantomData,
         }
     }
-
-    /// Where this query stands in Streamgres now ([`Streamgres::inspect`]):
-    /// kept or not and why, its rows, its ttl, and who reads it. It asks
-    /// the database nothing and changes nothing.
-    fn inspect(self, lib: &Streamgres) -> QueryResult<Inspect>
-    where
-        Self::Query: QueryFragment<Pg> + QueryId,
-    {
-        Ok(lib.inspect(&rendered(&self.as_query(), lib)?))
-    }
 }
 
 impl<T: AsQuery> LoadAndSync for T {}
@@ -120,11 +109,9 @@ impl<'a, ST, U> Load<'a, ST, U> {
         self
     }
 
-    /// The read with its [`Trace`]: who answered it, why Streamgres did
-    /// not if it did not, how long it took and where it was made. The
-    /// trace comes back whether the read succeeded or not.
-    pub fn inspect(self) -> LoadInspecting<'a, ST, U> {
-        LoadInspecting(self)
+    /// The read with its [`Trace`]: who answered it, why memory did not if it did not, and how long it took; the trace comes back whether the read succeeded or not.
+    pub fn with_trace(self) -> LoadWithTrace<'a, ST, U> {
+        LoadWithTrace(self)
     }
 
     /// The read for synchronous code: the rows, this thread blocked until
@@ -155,7 +142,7 @@ impl<'a, ST, U> Load<'a, ST, U> {
         sql: Sql,
         ttl: Option<Ttl>,
         at: &'static Location<'static>,
-    ) -> streamgres::cache::LoadAndSync<'a> {
+    ) -> streamgres::LoadAndSync<'a> {
         let read = lib.load_and_sync(sql).called_at(at);
         match ttl {
             Some(ttl) => read.ttl(ttl),
@@ -185,12 +172,11 @@ where
     }
 }
 
-/// A read with its trace ([`Load::inspect`]): await it, or
-/// [`LoadInspecting::wait`], for both.
+/// A read with its trace ([`Load::with_trace`]): await it, or [`LoadWithTrace::wait`], for both.
 #[must_use = "a read does nothing until it is awaited"]
-pub struct LoadInspecting<'a, ST, U>(Load<'a, ST, U>);
+pub struct LoadWithTrace<'a, ST, U>(Load<'a, ST, U>);
 
-impl<'a, ST, U> LoadInspecting<'a, ST, U>
+impl<'a, ST, U> LoadWithTrace<'a, ST, U>
 where
     ST: CompatibleType<U, Pg>,
     U: FromSqlRow<<ST as CompatibleType<U, Pg>>::SqlType, Pg>,
@@ -205,7 +191,7 @@ where
             Ok(sql) => sql,
             Err(error) => return (Err(error), None),
         };
-        let (rows, trace) = Load::<ST, U>::core(lib, sql, ttl, at).inspect().wait();
+        let (rows, trace) = Load::<ST, U>::core(lib, sql, ttl, at).with_trace().wait();
         let rows = rows
             .map_err(streamgres_error)
             .and_then(|rows| decode::<<ST as CompatibleType<U, Pg>>::SqlType, U>(&rows));
@@ -213,7 +199,7 @@ where
     }
 }
 
-impl<'a, ST, U> IntoFuture for LoadInspecting<'a, ST, U>
+impl<'a, ST, U> IntoFuture for LoadWithTrace<'a, ST, U>
 where
     ST: CompatibleType<U, Pg> + 'a,
     U: FromSqlRow<<ST as CompatibleType<U, Pg>>::SqlType, Pg> + Send + 'a,
@@ -230,7 +216,7 @@ where
                 Ok(sql) => sql,
                 Err(error) => return (Err(error), None),
             };
-            let (rows, trace) = Load::<ST, U>::core(lib, sql, ttl, at).inspect().await;
+            let (rows, trace) = Load::<ST, U>::core(lib, sql, ttl, at).with_trace().await;
             let rows = rows
                 .map_err(streamgres_error)
                 .and_then(|rows| decode::<<ST as CompatibleType<U, Pg>>::SqlType, U>(&rows));
