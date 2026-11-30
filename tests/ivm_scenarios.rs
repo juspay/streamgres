@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use std::rc::Rc;
-use streamgres::ivm::{Delta, SingleTableIVM, SubId};
+use streamgres::ivm::{Delta, PageSpec, SingleTableIVM, SubId};
 use streamgres::model::*;
 use streamgres::sync::{Local, MemoryStorage};
 
@@ -1722,5 +1722,273 @@ fn an_update_missing_a_column_keeps_the_held_value() {
         added.data.get(&ColumnName::from("priority")),
         Some(&Value::from("HIGH")),
         "the columns the feed carried are the new ones"
+    );
+}
+
+// ── Donor sharing (Phase 1) ────────────────────────────────────────────────
+
+/// A `SingleTableReadQuery` on `table` ordered by `id` ASC with the given
+/// `limit` and an empty filter — the base for donor-sharing tests that
+/// need an exact limit rather than the standard 100.
+fn windowed_query(table: &DbTable, limit: u32) -> SingleTableReadQuery {
+    SingleTableReadQuery::new(
+        table.name.clone(),
+        Where::AND(vec![]),
+        OrderBy::new("id", Order::ASC),
+        limit,
+    )
+}
+
+/// Build `(key, row)` pairs for `land_fetch` from the given ids.
+fn fetch_rows(table: &DbTable, ids: std::ops::RangeInclusive<i64>) -> Vec<(DataFrameKey, DataFrameRow)> {
+    ids.map(|id| {
+        let w = insert(table, id, &[("points", (id * 10).into())]);
+        (w.pkey_value().clone(), w.new_row_image().unwrap().clone())
+    })
+    .collect()
+}
+
+/// A donor with `LIMIT 50` and a child with `LIMIT 20`, same shape: the
+/// child's snapshot comes from the donor's held rows — zero storage
+/// reads and one `snapshots_shared`.
+#[test]
+fn donor_serves_smaller_limit_without_a_storage_read() {
+    let tickets = table("tickets");
+    let storage = Rc::new(MemoryStorage::new());
+    let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+    let names = Names::default();
+
+    for id in 1..=40 {
+        storage.apply(&insert(&tickets, id, &[("points", (id * 10).into())]));
+    }
+
+    // Donor: LIMIT 50 — reads 2×50 = 100, gets all 40; storage exhausted.
+    names.register(&mut ivm, "donor", windowed_query(&tickets, 50));
+    let reads_after_donor = ivm.engine().stats().storage_reads;
+    assert_eq!(reads_after_donor, 1, "donor issued one snapshot read");
+
+    // Child: LIMIT 20 — same shape, smaller limit → served from donor.
+    let snapshot = names.register(&mut ivm, "child", windowed_query(&tickets, 20));
+    assert_eq!(
+        ivm.engine().stats().snapshots_shared,
+        1,
+        "child shared the donor's snapshot"
+    );
+    assert_eq!(
+        ivm.engine().stats().storage_reads,
+        reads_after_donor,
+        "child issued no storage read of its own"
+    );
+    assert_eq!(snapshot.len(), 20, "the client sees its limit, not the buffer");
+    let held = ivm.engine().rows_for(names.id("child")).unwrap();
+    assert_eq!(held.len(), 20, "rows_for returns the visible prefix (the limit)");
+}
+
+/// An unbounded donor (`LIMIT u32::MAX`) has no window and holds every
+/// matching row: a finite child of the same shape is always served
+/// without a storage read.
+#[test]
+fn unbounded_donor_serves_finite_child() {
+    let tickets = table("tickets");
+    let storage = Rc::new(MemoryStorage::new());
+    let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+    let names = Names::default();
+
+    for id in 1..=30 {
+        storage.apply(&insert(&tickets, id, &[("points", (id * 10).into())]));
+    }
+
+    let unbounded = SingleTableReadQuery {
+        table: tickets.name.clone(),
+        filter: Where::AND(vec![]),
+        order_by: vec![OrderBy::new("id", Order::ASC)],
+        limit: u32::MAX,
+    };
+    names.register(&mut ivm, "unbounded", unbounded);
+    let reads = ivm.engine().stats().storage_reads;
+
+    let snapshot = names.register(&mut ivm, "child", windowed_query(&tickets, 5));
+    assert_eq!(ivm.engine().stats().snapshots_shared, 1);
+    assert_eq!(ivm.engine().stats().storage_reads, reads, "no extra read");
+    assert_eq!(snapshot.len(), 5);
+}
+
+/// A child that arrives before any donor issues its own snapshot read.
+/// A donor arriving later does not retroactively eliminate that read.
+#[test]
+fn child_before_donor_issues_its_own_read() {
+    let tickets = table("tickets");
+    let storage = Rc::new(MemoryStorage::new());
+    let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+    let names = Names::default();
+
+    for id in 1..=30 {
+        storage.apply(&insert(&tickets, id, &[("points", (id * 10).into())]));
+    }
+
+    let snapshot = names.register(&mut ivm, "child", windowed_query(&tickets, 20));
+    assert_eq!(snapshot.len(), 20);
+    let reads_after_child = ivm.engine().stats().storage_reads;
+    assert_eq!(reads_after_child, 1, "child read on its own");
+
+    names.register(&mut ivm, "donor", windowed_query(&tickets, 50));
+    assert_eq!(
+        ivm.engine().stats().storage_reads,
+        reads_after_child + 1,
+        "donor reads independently; child's read was not avoided"
+    );
+}
+
+/// A donor whose snapshot read is still in flight is not eligible:
+/// the child falls back to its own snapshot read rather than inheriting
+/// a cleared frontier.
+#[test]
+fn pending_donor_falls_back_to_own_read() {
+    let tickets = table("tickets");
+    let mut engine = SingleTableIVM::new();
+
+    let donor_q = windowed_query(&tickets, 50);
+    let (donor, _) = engine.register_query(donor_q);
+    assert!(engine.is_pending(donor), "donor's read is still out");
+
+    // The donor is mid-read → child cannot use it as a donor.
+    let (child, _) = engine.register_query(windowed_query(&tickets, 20));
+    assert!(
+        engine.is_pending(child),
+        "child issued its own read (no eligible donor)"
+    );
+    assert_eq!(
+        engine.stats().snapshots_shared,
+        0,
+        "no sharing when the donor is mid-read"
+    );
+    let requests = engine.take_requests();
+    assert_eq!(requests.len(), 2, "one read per registration");
+}
+
+/// A donor whose full read set the frontier but covers fewer rows than
+/// `2 × child_limit` is not eligible: the child falls back to its own
+/// snapshot read rather than trusting a short buffer.
+#[test]
+fn under_covering_donor_falls_back_to_own_read() {
+    let tickets = table("tickets");
+    let mut engine = SingleTableIVM::new();
+
+    // Donor LIMIT 2 → read limit 2×2 = 4.  Land exactly 4 rows (full
+    // read) so the frontier is set; only 3 rows sit strictly inside it,
+    // far short of 2×20 = 40.
+    let (donor, _) = engine.register_query(windowed_query(&tickets, 2));
+    let requests = engine.take_requests();
+    assert_eq!(requests.len(), 1);
+    engine.land_fetch(&requests[0], &fetch_rows(&tickets, 1..=4));
+    assert!(!engine.is_pending(donor), "donor read landed");
+
+    // Child LIMIT 20 needs 2×20 = 40 covered rows; donor has ~3.
+    let (child, _) = engine.register_query(windowed_query(&tickets, 20));
+    assert!(
+        engine.is_pending(child),
+        "child fell back: donor covers only a few rows, needs 40"
+    );
+    assert_eq!(engine.stats().snapshots_shared, 0, "no donor sharing");
+}
+
+/// A donor that unregisters removes its shape entry: a new child of the
+/// same shape has no donor and issues its own read. A previously shared
+/// child keeps its rows and window.
+#[test]
+fn donor_unregister_frees_the_shape_entry() {
+    let tickets = table("tickets");
+    let storage = Rc::new(MemoryStorage::new());
+    let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+    let names = Names::default();
+
+    for id in 1..=40 {
+        storage.apply(&insert(&tickets, id, &[("points", (id * 10).into())]));
+    }
+
+    names.register(&mut ivm, "donor", windowed_query(&tickets, 50));
+    let snapshot = names.register(&mut ivm, "child", windowed_query(&tickets, 20));
+    assert_eq!(snapshot.len(), 20);
+    assert_eq!(ivm.engine().stats().snapshots_shared, 1);
+
+    ivm.unregister_query(names.id("donor"));
+    assert!(
+        ivm.engine().rows_for(names.id("child")).is_some(),
+        "child keeps its rows after the donor leaves"
+    );
+
+    // New query same shape as donor (limit 30).  The remaining "child"
+    // has limit 20 and cannot donate to a larger limit; no twin either.
+    let late = windowed_query(&tickets, 30);
+    let reads_before = ivm.engine().stats().storage_reads;
+    names.register(&mut ivm, "late", late);
+    assert_eq!(
+        ivm.engine().stats().storage_reads,
+        reads_before + 1,
+        "no donor available: late child reads on its own"
+    );
+    assert_eq!(
+        ivm.engine().stats().snapshots_shared,
+        1,
+        "no additional sharing"
+    );
+}
+
+/// Identical limits use the twin path (`identical_subscription`), not the
+/// donor path: `snapshots_shared` is 1 and no extra read is issued.
+#[test]
+fn identical_limits_use_the_twin_path() {
+    let tickets = table("tickets");
+    let storage = Rc::new(MemoryStorage::new());
+    let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+    let names = Names::default();
+
+    for id in 1..=30 {
+        storage.apply(&insert(&tickets, id, &[("points", (id * 10).into())]));
+    }
+
+    names.register(&mut ivm, "a", windowed_query(&tickets, 20));
+    let reads = ivm.engine().stats().storage_reads;
+
+    let snapshot = names.register(&mut ivm, "b", windowed_query(&tickets, 20));
+    assert_eq!(ivm.engine().stats().snapshots_shared, 1, "twin sharing");
+    assert_eq!(ivm.engine().stats().storage_reads, reads);
+    assert_eq!(snapshot.len(), 20);
+}
+
+/// A page is never a donor: page admission accounting differs from a
+/// plain window, so the child falls back to its own read even when the
+/// page's limit is large enough.
+#[test]
+fn page_is_never_a_donor() {
+    let tickets = table("tickets");
+    let storage = Rc::new(MemoryStorage::new());
+    let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+    let names = Names::default();
+
+    for id in 1..=40 {
+        storage.apply(&insert(&tickets, id, &[("points", (id * 10).into())]));
+    }
+
+    // A page read whole IS in the shape index (shares=true) but
+    // find_donor must still skip it via `is_page()`.
+    let page_q = windowed_query(&tickets, 50);
+    let (_page_sub, _) = ivm.engine_mut().register_page(page_q, PageSpec::new(true, 50));
+    // Drain the page's read through Local.
+    let _ = ivm.pump();
+    let reads_after_page = ivm.engine().stats().storage_reads;
+    assert!(reads_after_page >= 1, "page issued at least one read");
+
+    // A plain child of the same shape: the page is in by_shape but
+    // find_donor skips it (is_page), so the child reads on its own.
+    names.register(&mut ivm, "child", windowed_query(&tickets, 20));
+    assert_eq!(
+        ivm.engine().stats().snapshots_shared,
+        0,
+        "pages are not donors"
+    );
+    assert!(
+        ivm.engine().stats().storage_reads > reads_after_page,
+        "child issued its own read"
     );
 }

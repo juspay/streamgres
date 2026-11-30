@@ -36,6 +36,29 @@ pub struct SingleTableReadQuery {
     pub limit: u32,
 }
 
+/// The shape of a read query: everything that identifies *which rows* it
+/// wants, excluding the `LIMIT` cap.  Two queries with the same shape
+/// select the same rows in the same order; only how many are kept differs.
+///
+/// Used to find a donor subscription that can serve a smaller-limit
+/// registration without a storage read.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct QueryShape {
+    pub table: TableName,
+    pub filter: Where,
+    pub order_by: Vec<OrderBy>,
+}
+
+impl SingleTableReadQuery {
+    pub fn shape(&self) -> QueryShape {
+        QueryShape {
+            table: self.table.clone(),
+            filter: self.filter.clone(),
+            order_by: self.order_by.clone(),
+        }
+    }
+}
+
 /// The engine's handle for one registered subscription: a `u64` handed out
 /// by `register_query`, unique for the life of the engine and never reused.
 /// The layer above the engine (the transport) maps a client's own

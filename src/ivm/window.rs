@@ -844,7 +844,7 @@ impl Window {
     /// held row whose value worsened in place past the frontier keeps its
     /// slot but is not among them: storage may hold better rows that were
     /// never fetched.
-    fn covers(&self, wanted: usize) -> bool {
+    pub(super) fn covers(&self, wanted: usize) -> bool {
         let Some(frontier) = &self.frontier else {
             return self.settled() >= wanted;
         };
