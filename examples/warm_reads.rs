@@ -10,7 +10,7 @@
 //! reports throughput, p50 and p99 latency, and the share of reads memory
 //! answered: below 100% means the run did not measure warm reads alone.
 //! Each caller stops at its own deadline. The database needs
-//! `wal_level = logical`; the schema and trigger stack are dropped after.
+//! `wal_level = logical`; the schema is added to the `streamgres` publication and dropped after.
 
 use std::time::{Duration, Instant};
 

@@ -230,7 +230,33 @@ STREAMGRES_PG_DSN=postgresql://postgres@localhost:5432/streamgres cargo test --t
   against the built image.
 - `load-protocol.mjs` and `load-smoke.mjs` are load generators.
 
-### Using the engine as a library
+### Embedding Streamgres in an application
+
+An administrator sets the database up once: logical replication, a role with
+replication rights, and the publication over the schemas the application reads.
+
+```sql
+CREATE PUBLICATION streamgres FOR TABLES IN SCHEMA public;
+```
+
+The application starts Streamgres and reads through it:
+
+```rust
+use streamgres::{Config, Sql, Streamgres};
+
+let sg = Streamgres::start(Config::new(database_url).schemas(["public"])).await?;
+let rows = sg
+    .load_and_sync(Sql::new("SELECT id, status FROM tickets WHERE org_id = $1").bind(7i64))
+    .await?;
+```
+
+The first read of a query goes to Postgres while Streamgres loads it; later
+reads come from memory and stay current from the change feed. `.with_trace()`
+on a read says who answered and why, `sg.status()` reports the engine's health,
+and `streamgres-diesel` makes the same call on a Diesel query. See
+[docs/library-decisions.md](docs/library-decisions.md).
+
+### Using the engine directly
 
 ```rust
 use std::rc::Rc;
