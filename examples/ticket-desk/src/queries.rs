@@ -19,7 +19,8 @@ use diesel_async::RunQueryDsl;
 use diesel_async::methods::LoadQuery;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use streamgres_diesel::{LoadAndSync, Served, Streamgres, Trace};
+use streamgres::diesel::LoadAndSync;
+use streamgres::{Served, Streamgres, Trace};
 
 use crate::db::{Conn, Pool};
 use crate::models::{

@@ -4,7 +4,7 @@
 //! Every experiment pauses the writer, records a timeline of what it
 //! observed, and restores the writer however it ends. The fault
 //! experiments act only on this process's own replication slot, which
-//! Streamgres names ([`streamgres_diesel::EngineState::instance`]).
+//! Streamgres reports in its status ([`streamgres::Status::slot`]).
 
 use std::time::{Duration, Instant};
 

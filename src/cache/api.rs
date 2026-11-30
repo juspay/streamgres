@@ -103,10 +103,10 @@ impl Sql {
         self
     }
 
-    /// Binds the next parameter to `bytes` already in Postgres's binary format for type `type_oid`; for adapters only.
-    #[doc(hidden)]
+    /// Binds the next parameter to `bytes` already in Postgres's binary format for type `type_oid`; for the Diesel adapter.
+    #[cfg_attr(not(feature = "diesel"), allow(dead_code))]
     #[must_use]
-    pub fn bind_raw(mut self, type_oid: u32, bytes: Option<Vec<u8>>) -> Self {
+    pub(crate) fn bind_raw(mut self, type_oid: u32, bytes: Option<Vec<u8>>) -> Self {
         self.binds.push(Bind { type_oid, bytes });
         self
     }
@@ -349,9 +349,9 @@ impl Streamgres {
         }
     }
 
-    /// The OIDs of a database type and of its array type, as Streamgres last read them; for adapters only.
-    #[doc(hidden)]
-    pub fn type_oids(&self, name: &str, schema: Option<&str>) -> Option<(u32, u32)> {
+    /// The OIDs of a database type and of its array type, as Streamgres last read them; for the Diesel adapter.
+    #[cfg_attr(not(feature = "diesel"), allow(dead_code))]
+    pub(crate) fn type_oids(&self, name: &str, schema: Option<&str>) -> Option<(u32, u32)> {
         let types = self
             .inner
             .types
@@ -366,9 +366,9 @@ impl Streamgres {
         }
     }
 
-    /// Reads the database's types again, when an adapter meets a type created since; for adapters only.
-    #[doc(hidden)]
-    pub fn refresh_types(&self) -> Op<'static, Result<(), Error>> {
+    /// Reads the database's types again, when the Diesel adapter meets a type created since.
+    #[cfg_attr(not(feature = "diesel"), allow(dead_code))]
+    pub(crate) fn refresh_types(&self) -> Op<'static, Result<(), Error>> {
         let lib = self.clone();
         Op::new(async move {
             let runtime = lib.inner.io.handle().clone();
@@ -704,9 +704,9 @@ impl<'a> LoadAndSync<'a> {
         self
     }
 
-    /// The place in the application the read is made from, passed on by an adapter from its own caller; for adapters only.
-    #[doc(hidden)]
-    pub fn called_at(mut self, at: &'static Location<'static>) -> Self {
+    /// The place in the application the read is made from, passed on by the Diesel adapter from its own caller.
+    #[cfg_attr(not(feature = "diesel"), allow(dead_code))]
+    pub(crate) fn called_at(mut self, at: &'static Location<'static>) -> Self {
         self.at = at;
         self
     }
@@ -828,8 +828,7 @@ impl<T> Future for Op<'_, T> {
 /// so they are not held up. That move is impossible inside a `LocalSet` on
 /// a multi-thread runtime, where its tasks are pinned to this thread, so
 /// Tokio panics there: async code awaits instead of calling this.
-#[doc(hidden)]
-pub fn block_on<F: Future>(work: F) -> F::Output {
+pub(crate) fn block_on<F: Future>(work: F) -> F::Output {
     let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut context = std::task::Context::from_waker(&waker);
     let mut work = std::pin::pin!(work);

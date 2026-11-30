@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use streamgres_diesel::Streamgres;
+use streamgres::Streamgres;
 use tokio::task::JoinSet;
 
 use crate::db::Pool;

@@ -5,8 +5,8 @@
 use std::num::NonZeroU32;
 use std::ops::Range;
 
-use diesel::pg::{Pg, PgValue};
-use diesel::row::{Field, PartialRow, Row, RowIndex, RowSealed};
+use ::diesel::pg::{Pg, PgValue};
+use ::diesel::row::{Field, PartialRow, Row, RowIndex, RowSealed};
 
 /// One row: its columns' names and types, and each cell's bytes as their
 /// range in a buffer the answer's rows share.

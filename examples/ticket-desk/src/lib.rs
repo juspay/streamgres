@@ -12,7 +12,7 @@
 //! - [`schema`], [`models`], [`seed`], [`db`]: the tables, their rows, the
 //!   dataset and the connections.
 //!
-//! [`Streamgres`]: streamgres_diesel::Streamgres
+//! [`Streamgres`]: streamgres::Streamgres
 
 pub mod bench;
 pub mod db;
