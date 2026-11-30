@@ -1,13 +1,6 @@
 //! Schema changes, one of each kind the engine treats differently.
 //!
-//! The engine hears of a migration through the schema-change trigger,
-//! in the WAL, at the position of the change. A column added with a
-//! constant default it absorbs: held rows are widened and nothing
-//! restarts (`widen`). A new enum type and a column of it it absorbs
-//! too, and learns the type the first time a read binds it
-//! (`new-type`). A column dropped it cannot follow: the engine stops,
-//! and restarted serves the schema as it is (`drop`, which also undoes
-//! the other two).
+//! The engine notices a migration at the next write to the changed table, then restarts and loads its kept queries again.
 
 use diesel::QueryResult;
 use diesel_async::{AsyncPgConnection, SimpleAsyncConnection};
@@ -15,10 +8,9 @@ use diesel_async::{AsyncPgConnection, SimpleAsyncConnection};
 /// One migration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    /// `tags text NOT NULL DEFAULT ''` on tickets: absorbed.
+    /// `tags text NOT NULL DEFAULT ''` on tickets: the engine restarts.
     Widen,
-    /// The enum `ticket_kind` and `kind ticket_kind` on tickets, filled
-    /// in: absorbed; reads of the column go to Postgres until a restart.
+    /// The enum `ticket_kind` and `kind ticket_kind` on tickets, filled in: the engine restarts and then knows the type.
     NewType,
     /// Drops both columns and the type: the engine stops.
     Drop,
@@ -57,19 +49,21 @@ impl Step {
     pub fn expectation(self) -> &'static str {
         match self {
             Step::Widen => {
-                "the engine absorbs the column; cached reads keep working and keep being served from rows"
+                "the engine restarts on the next write to tickets and loads its kept queries again; reads go to Postgres meanwhile"
             }
             Step::NewType => {
-                "the engine absorbs the column; until it restarts it does not know the column's type, so `of_kind` is refused as unsupported"
+                "the engine restarts on the next write to tickets, reads the new type and loads its kept queries again; reads go to Postgres meanwhile"
             }
             Step::Drop => {
-                "the engine cannot follow a dropped column: it stops, and restarted serves the schema as it is; reads go to Postgres meanwhile"
+                "the engine restarts on the next write to tickets and serves the schema as it is; reads go to Postgres meanwhile"
             }
         }
     }
 
-    /// Runs the step.
+    /// Runs the step, then writes one ticket so the change feed describes the changed table at once.
     pub async fn run(self, conn: &mut AsyncPgConnection) -> QueryResult<()> {
-        conn.batch_execute(self.sql()).await
+        conn.batch_execute(self.sql()).await?;
+        conn.batch_execute("UPDATE tickets SET id = id WHERE id = (SELECT min(id) FROM tickets)")
+            .await
     }
 }

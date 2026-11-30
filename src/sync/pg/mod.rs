@@ -82,7 +82,7 @@ use crate::model::{
 };
 use replication::ReplicationConnection;
 
-pub use catalog::load_catalog;
+pub use catalog::{Shapes, load_catalog, load_shapes};
 pub use lsn::Lsn;
 pub use stream::{Batch, Feed, PgStream, Transport};
 pub use threads::{Settings, Started};

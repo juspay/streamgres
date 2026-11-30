@@ -331,7 +331,7 @@ async fn experiment(
                 "Schema change committed in Postgres.",
                 json!({"expectation": step.expectation()}),
             );
-            let answer = recover(app, (step == Step::Drop).then_some(restarts), None).await?;
+            let answer = recover(app, Some(restarts), None).await?;
             timeline.note(
                 "The desk's cards are answered from memory again.",
                 json!({"answered_by": answer.answered_by, "restarts": app.lib.metrics().restarts}),

@@ -3,7 +3,7 @@
 //! engine cannot answer, and cleans up on shutdown.
 //!
 //! Set `STREAMGRES_PG_DSN` (a database with `wal_level = logical` and a
-//! user that may create publications, slots and event triggers); without
+//! user that may create publications and slots); without
 //! it every test here is skipped.
 
 use std::time::{Duration, Instant};
@@ -29,20 +29,12 @@ async fn admin(dsn: &str) -> tokio_postgres::Client {
     client
 }
 
-/// A fresh schema `schema` with its publication and the trigger stack of
-/// app `app`, set up as an administrator would.
-/// Setups and cleanups run one at a time: each one's DDL fires every
-/// installed DDL trigger, and concurrent ones can deadlock on their locks.
+/// Setups and cleanups run one at a time, so concurrent DDL cannot deadlock on its locks.
 static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn prepare(dsn: &str, schema: &str, app: &str, tables: &str) {
+async fn prepare(dsn: &str, schema: &str, tables: &str) {
     let _setup = SETUP.lock().await;
     let client = admin(dsn).await;
-    let setup = Streamgres::connect(dsn)
-        .publication(format!("{schema}_pub"))
-        .schemas([schema])
-        .app(app, 0)
-        .setup_sql();
     client
         .batch_execute(&format!(
             "DROP PUBLICATION IF EXISTS {schema}_pub;
@@ -53,26 +45,21 @@ async fn prepare(dsn: &str, schema: &str, app: &str, tables: &str) {
         ))
         .await
         .expect("prepare");
-    client.batch_execute(&setup).await.expect("trigger stack");
 }
 
-/// Removes `schema`, its publication and `app`'s trigger stack, whose DDL
-/// triggers would otherwise fire for every later test on the server.
-/// Runs schema changes under the same lock as [`prepare`] and [`clean`]:
-/// each test's DDL fires every other test's DDL triggers.
+/// Runs schema changes under the same lock as [`prepare`] and [`clean`].
 async fn ddl(dsn: &str, sql: &str) {
     let _setup = SETUP.lock().await;
     admin(dsn).await.batch_execute(sql).await.expect(sql);
 }
 
-async fn clean(dsn: &str, schema: &str, app: &str) {
+async fn clean(dsn: &str, schema: &str) {
     let _setup = SETUP.lock().await;
     admin(dsn)
         .await
         .batch_execute(&format!(
             "DROP PUBLICATION IF EXISTS {schema}_pub;
-             DROP SCHEMA IF EXISTS {schema} CASCADE;
-             DROP SCHEMA IF EXISTS {app}_0 CASCADE;"
+             DROP SCHEMA IF EXISTS {schema} CASCADE;"
         ))
         .await
         .expect("clean up");
@@ -126,7 +113,6 @@ async fn a_query_is_loaded_kept_current_and_answered_from_memory() {
     prepare(
         &dsn,
         "lib_live",
-        "liblive",
         "CREATE TABLE lib_live.merchants (id int8 PRIMARY KEY, name text NOT NULL, region text);
          CREATE TABLE lib_live.payments (id int8 PRIMARY KEY, merchant_id int8 NOT NULL,
              status text NOT NULL, amount numeric(12, 2) NOT NULL);
@@ -138,7 +124,6 @@ async fn a_query_is_loaded_kept_current_and_answered_from_memory() {
     let lib = Streamgres::connect(&dsn)
         .publication("lib_live_pub")
         .schemas(["lib_live"])
-        .app("liblive", 0)
         .max_lag(Duration::from_secs(5))
         .start()
         .await
@@ -230,7 +215,64 @@ async fn a_query_is_loaded_kept_current_and_answered_from_memory() {
     assert_eq!(slots().await, 1, "the engine streams from one slot");
     lib.shutdown().await;
     assert_eq!(slots().await, 0, "shutting down drops it");
-    clean(&dsn, "lib_live", "liblive").await;
+    clean(&dsn, "lib_live").await;
+}
+
+/// A changed table restarts the engine at its next write, and its kept queries load again unread unless the new schema cannot answer them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schema_change_restarts_the_engine_and_loads_its_queries_again() {
+    let Some(dsn) = dsn() else { return };
+    prepare(
+        &dsn,
+        "lib_schema",
+        "CREATE TABLE lib_schema.t (id bigint PRIMARY KEY, name text NOT NULL, note text);
+         INSERT INTO lib_schema.t VALUES (1, 'a', 'x'), (2, 'b', 'y');",
+    )
+    .await;
+    let lib = Streamgres::connect(&dsn)
+        .publication("lib_schema_pub")
+        .schemas(["lib_schema"])
+        .max_lag(Duration::from_secs(5))
+        .start()
+        .await
+        .expect("start");
+    let names = Sql::new("SELECT id, name FROM lib_schema.t ORDER BY id");
+    let notes = Sql::new("SELECT id, note FROM lib_schema.t ORDER BY id");
+    until_memory(&lib, &names).await;
+    until_memory(&lib, &notes).await;
+    let restarts = lib.metrics().restarts;
+    ddl(
+        &dsn,
+        "ALTER TABLE lib_schema.t ADD COLUMN tags text NOT NULL DEFAULT '';
+         ALTER TABLE lib_schema.t DROP COLUMN note;
+         INSERT INTO lib_schema.t (id, name) VALUES (3, 'c');",
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while lib.metrics().restarts == restarts {
+        assert!(Instant::now() < deadline, "the engine never restarted");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    while lib.inspect(&names).state != QueryState::Ready {
+        assert!(
+            Instant::now() < deadline,
+            "the kept query was not loaded again: {:?}",
+            lib.inspect(&names).state
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (rows, trace) = lib.load_and_sync(names.clone()).inspect().await;
+    assert_eq!(trace.served, Served::Memory, "{trace}");
+    let rows = rows.expect("names");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(text(&rows, 2, 1).as_deref(), Some("c"));
+    assert!(
+        matches!(lib.inspect(&notes).state, QueryState::Unsupported(_)),
+        "{:?}",
+        lib.inspect(&notes).state
+    );
+    lib.shutdown().await;
+    clean(&dsn, "lib_schema").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -239,7 +281,6 @@ async fn an_immediate_ttl_frees_the_query_and_error_fallback_refuses() {
     prepare(
         &dsn,
         "lib_ttl",
-        "libttl",
         "CREATE TABLE lib_ttl.flags (id int8 PRIMARY KEY, name text NOT NULL, rate numeric);
          INSERT INTO lib_ttl.flags VALUES (1, 'beta', 0.5);",
     )
@@ -247,7 +288,6 @@ async fn an_immediate_ttl_frees_the_query_and_error_fallback_refuses() {
     let lib = Streamgres::connect(&dsn)
         .publication("lib_ttl_pub")
         .schemas(["lib_ttl"])
-        .app("libttl", 0)
         .max_lag(Duration::from_secs(5))
         .fallback(Fallback::Error)
         .start()
@@ -283,7 +323,7 @@ async fn an_immediate_ttl_frees_the_query_and_error_fallback_refuses() {
         Err(Error::Refused(_))
     ));
     lib.shutdown().await;
-    clean(&dsn, "lib_ttl", "libttl").await;
+    clean(&dsn, "lib_ttl").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -292,7 +332,6 @@ async fn reads_are_traced_and_queries_inspected() {
     prepare(
         &dsn,
         "lib_inspect",
-        "libinspect",
         "CREATE TABLE lib_inspect.rates (id int8 PRIMARY KEY, code text NOT NULL, rate numeric);
          INSERT INTO lib_inspect.rates VALUES (1, 'inr', 1.0), (2, 'usd', 83.1);",
     )
@@ -300,7 +339,6 @@ async fn reads_are_traced_and_queries_inspected() {
     let lib = Streamgres::connect(&dsn)
         .publication("lib_inspect_pub")
         .schemas(["lib_inspect"])
-        .app("libinspect", 0)
         .max_lag(Duration::from_secs(5))
         .debug_history(8)
         .start()
@@ -388,7 +426,7 @@ async fn reads_are_traced_and_queries_inspected() {
     );
     assert!(matches!(lib.inspect(&rates).state, QueryState::Refused(_)));
     lib.shutdown().await;
-    clean(&dsn, "lib_inspect", "libinspect").await;
+    clean(&dsn, "lib_inspect").await;
 }
 
 /// One subscription can share rows across orderings without sharing the
@@ -399,7 +437,6 @@ async fn output_order_and_local_retention_follow_each_read() {
     prepare(
         &dsn,
         "lib_reuse",
-        "libreuse",
         "CREATE TABLE lib_reuse.parents (id bigint PRIMARY KEY);
          CREATE TABLE lib_reuse.children (id bigint PRIMARY KEY, parent_id bigint);
          INSERT INTO lib_reuse.parents VALUES (1), (2);
@@ -409,7 +446,6 @@ async fn output_order_and_local_retention_follow_each_read() {
     let lib = Streamgres::connect(&dsn)
         .publication("lib_reuse_pub")
         .schemas(["lib_reuse"])
-        .app("libreuse", 0)
         .max_lag(Duration::from_secs(5))
         .start()
         .await
@@ -459,7 +495,7 @@ async fn output_order_and_local_retention_follow_each_read() {
         );
     }
     lib.shutdown().await;
-    clean(&dsn, "lib_reuse", "libreuse").await;
+    clean(&dsn, "lib_reuse").await;
 }
 
 /// With `OnUnsupported::Fallback`, a statement Streamgres can never answer
@@ -470,7 +506,6 @@ async fn unsupported_statements_can_fall_back_when_asked() {
     prepare(
         &dsn,
         "lib_unsup",
-        "libunsup",
         "CREATE TABLE lib_unsup.parents (id bigint PRIMARY KEY, tags text[]);
          INSERT INTO lib_unsup.parents VALUES (1, '{a}'), (2, '{b,c}');",
     )
@@ -478,7 +513,6 @@ async fn unsupported_statements_can_fall_back_when_asked() {
     let lib = Streamgres::connect(&dsn)
         .publication("lib_unsup_pub")
         .schemas(["lib_unsup"])
-        .app("libunsup", 0)
         .max_lag(Duration::from_secs(5))
         .on_unsupported(OnUnsupported::Fallback)
         .start()
@@ -500,7 +534,7 @@ async fn unsupported_statements_can_fall_back_when_asked() {
         assert_eq!(rows.expect("fallback read").len(), 2);
     }
     lib.shutdown().await;
-    clean(&dsn, "lib_unsup", "libunsup").await;
+    clean(&dsn, "lib_unsup").await;
 }
 
 /// Dropping the caller cannot release a turn while its origin task is
@@ -511,14 +545,12 @@ async fn cancelled_fallback_keeps_its_concurrency_permit() {
     prepare(
         &dsn,
         "lib_cancel",
-        "libcancel",
         "CREATE TABLE lib_cancel.t (id bigint PRIMARY KEY);",
     )
     .await;
     let lib = Streamgres::connect(&dsn)
         .publication("lib_cancel_pub")
         .schemas(["lib_cancel"])
-        .app("libcancel", 0)
         // `pg_sleep` is not a statement Streamgres answers: let it fall
         // back, to hold a fallback turn.
         .on_unsupported(OnUnsupported::Fallback)
@@ -554,7 +586,7 @@ async fn cancelled_fallback_keeps_its_concurrency_permit() {
         1
     );
     lib.shutdown().await;
-    clean(&dsn, "lib_cancel", "libcancel").await;
+    clean(&dsn, "lib_cancel").await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -563,14 +595,12 @@ async fn dropping_last_handle_cleans_up_its_slot_in_background() {
     prepare(
         &dsn,
         "lib_drop",
-        "libdrop",
         "CREATE TABLE lib_drop.flags (id int8 PRIMARY KEY);",
     )
     .await;
     let lib = Streamgres::connect(&dsn)
         .publication("lib_drop_pub")
         .schemas(["lib_drop"])
-        .app("libdrop", 0)
         .start()
         .await
         .expect("start");
@@ -595,18 +625,17 @@ async fn dropping_last_handle_cleans_up_its_slot_in_background() {
     })
     .await
     .expect("background cleanup drops slot");
-    clean(&dsn, "lib_drop", "libdrop").await;
+    clean(&dsn, "lib_drop").await;
 }
 
 /// RLS changes admission even when the table shape stays unchanged.
 #[tokio::test(flavor = "multi_thread")]
 async fn row_security_is_excluded_and_enabling_it_invalidates_memory() {
     let Some(dsn) = dsn() else { return };
-    prepare(&dsn, "lib_rls", "librls", "CREATE TABLE lib_rls.t (id bigint PRIMARY KEY, tenant bigint); INSERT INTO lib_rls.t VALUES (1,1);").await;
+    prepare(&dsn, "lib_rls", "CREATE TABLE lib_rls.t (id bigint PRIMARY KEY, tenant bigint); INSERT INTO lib_rls.t VALUES (1,1);").await;
     let lib = Streamgres::connect(&dsn)
         .schemas(["lib_rls"])
         .publication("lib_rls_pub")
-        .app("librls", 0)
         .start()
         .await
         .unwrap();
@@ -634,7 +663,6 @@ async fn row_security_is_excluded_and_enabling_it_invalidates_memory() {
     let lib = Streamgres::connect(&dsn)
         .schemas(["lib_rls"])
         .publication("lib_rls_pub")
-        .app("librls", 0)
         .start()
         .await
         .unwrap();
@@ -643,7 +671,7 @@ async fn row_security_is_excluded_and_enabling_it_invalidates_memory() {
         Err(Error::Unsupported(_))
     ));
     lib.shutdown().await;
-    clean(&dsn, "lib_rls", "librls").await;
+    clean(&dsn, "lib_rls").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -652,14 +680,12 @@ async fn unsupported_policy_does_not_depend_on_engine_readiness() {
     prepare(
         &dsn,
         "lib_unready",
-        "libunready",
         "CREATE TABLE lib_unready.t (id bigint PRIMARY KEY);",
     )
     .await;
     let lib = Streamgres::connect(&dsn)
         .schemas(["lib_unready"])
         .publication("lib_unready_pub")
-        .app("libunready", 0)
         .start_timeout(Duration::ZERO)
         .allow_degraded_start()
         .start()
@@ -673,16 +699,15 @@ async fn unsupported_policy_does_not_depend_on_engine_readiness() {
     assert_eq!(trace.served, Served::Unsupported);
     assert_eq!(lib.metrics().fallbacks, 0);
     lib.shutdown().await;
-    clean(&dsn, "lib_unready", "libunready").await;
+    clean(&dsn, "lib_unready").await;
 }
 
-/// A missing DDL trigger fails `start()` whether or not a degraded start
-/// is allowed; an engine not ready in time fails it unless allowed.
+/// A missing or partial publication fails `start()` with the SQL to fix it, degraded or not; an unready engine fails it unless allowed.
 #[tokio::test(flavor = "multi_thread")]
-async fn startup_refuses_a_missing_trigger_and_requires_readiness() {
+async fn startup_refuses_a_missing_publication_and_requires_readiness() {
     let Some(dsn) = dsn() else { return };
     for degraded in [false, true] {
-        let builder = Streamgres::connect(&dsn).app("lib_no_trigger", 0);
+        let builder = Streamgres::connect(&dsn).publication("lib_no_such_pub");
         let builder = if degraded {
             builder.allow_degraded_start()
         } else {
@@ -690,7 +715,7 @@ async fn startup_refuses_a_missing_trigger_and_requires_readiness() {
         };
         let started = builder.start().await;
         assert!(
-            matches!(started, Err(Error::Setup(_))),
+            matches!(&started, Err(Error::Setup(reason)) if reason.contains("CREATE PUBLICATION")),
             "degraded {degraded}: {:?}",
             started.err()
         );
@@ -699,14 +724,29 @@ async fn startup_refuses_a_missing_trigger_and_requires_readiness() {
     prepare(
         &dsn,
         "lib_ready",
-        "libready",
         "CREATE TABLE lib_ready.t (id bigint PRIMARY KEY);",
     )
     .await;
+    ddl(
+        &dsn,
+        "CREATE TABLE lib_ready.extra (id bigint PRIMARY KEY);
+         CREATE PUBLICATION lib_ready_partial_pub FOR TABLE lib_ready.t;",
+    )
+    .await;
+    let partial = Streamgres::connect(&dsn)
+        .schemas(["lib_ready"])
+        .publication("lib_ready_partial_pub")
+        .start()
+        .await;
+    assert!(
+        matches!(&partial, Err(Error::Setup(reason)) if reason.contains("lib_ready.extra") && reason.contains("ALTER PUBLICATION")),
+        "{:?}",
+        partial.err()
+    );
+    ddl(&dsn, "DROP PUBLICATION lib_ready_partial_pub;").await;
     let builder = Streamgres::connect(&dsn)
         .schemas(["lib_ready"])
-        .publication("lib_ready_pub")
-        .app("libready", 0);
+        .publication("lib_ready_pub");
     let started = builder.clone().start_timeout(Duration::ZERO).start().await;
     assert!(
         matches!(started, Err(Error::NotReady(_))),
@@ -719,7 +759,7 @@ async fn startup_refuses_a_missing_trigger_and_requires_readiness() {
         .expect("ready within the default timeout");
     assert!(lib.engine().running);
     lib.shutdown().await;
-    clean(&dsn, "lib_ready", "libready").await;
+    clean(&dsn, "lib_ready").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -728,14 +768,12 @@ async fn cancelled_queued_fallback_never_executes() {
     prepare(
         &dsn,
         "lib_queue",
-        "libqueue",
         "CREATE TABLE lib_queue.t (id bigint PRIMARY KEY);",
     )
     .await;
     let lib = Streamgres::connect(&dsn)
         .schemas(["lib_queue"])
         .publication("lib_queue_pub")
-        .app("libqueue", 0)
         .on_unsupported(OnUnsupported::Fallback)
         .fallback(Fallback::Postgres {
             max_concurrent: 1,
@@ -785,17 +823,16 @@ async fn cancelled_queued_fallback_never_executes() {
     let active:i64=client.query_one("SELECT count(*) FROM pg_stat_activity WHERE query='SELECT pg_sleep(1) /* cancelled_queue */' AND state='active'",&[]).await.unwrap().get(0);
     assert_eq!(active, 0);
     lib.shutdown().await;
-    clean(&dsn, "lib_queue", "libqueue").await;
+    clean(&dsn, "lib_queue").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn encoding_refusal_is_plan_scoped_and_never_counted_as_memory() {
     let Some(dsn) = dsn() else { return };
-    prepare(&dsn,"lib_encode","libencode","CREATE TABLE lib_encode.t (id bigint PRIMARY KEY, amount numeric); INSERT INTO lib_encode.t VALUES (1,1.234567890123456789);").await;
+    prepare(&dsn, "lib_encode","CREATE TABLE lib_encode.t (id bigint PRIMARY KEY, amount numeric); INSERT INTO lib_encode.t VALUES (1,1.234567890123456789);").await;
     let lib = Streamgres::connect(&dsn)
         .schemas(["lib_encode"])
         .publication("lib_encode_pub")
-        .app("libencode", 0)
         .start()
         .await
         .unwrap();
@@ -828,13 +865,13 @@ async fn encoding_refusal_is_plan_scoped_and_never_counted_as_memory() {
         "an old encoding refusal survived a row generation change"
     );
     lib.shutdown().await;
-    clean(&dsn, "lib_encode", "libencode").await;
+    clean(&dsn, "lib_encode").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unqualified_type_metadata_follows_session_visibility() {
     let Some(dsn) = dsn() else { return };
-    prepare(&dsn,"lib_typepath","libtypepath","CREATE TYPE lib_typepath.shadow_type AS ENUM ('a'); CREATE TYPE lib_typepath.hidden_type AS ENUM ('b'); CREATE SCHEMA lib_typehidden; CREATE TYPE lib_typehidden.shadow_type AS ENUM ('b'); CREATE TABLE lib_typepath.t (id bigint PRIMARY KEY);").await;
+    prepare(&dsn, "lib_typepath","CREATE TYPE lib_typepath.shadow_type AS ENUM ('a'); CREATE TYPE lib_typepath.hidden_type AS ENUM ('b'); CREATE SCHEMA lib_typehidden; CREATE TYPE lib_typehidden.shadow_type AS ENUM ('b'); CREATE TABLE lib_typepath.t (id bigint PRIMARY KEY);").await;
     // Streamgres's own connections take the search path from the DSN.
     let separator = if dsn.contains('?') { '&' } else { '?' };
     let with_path =
@@ -842,7 +879,6 @@ async fn unqualified_type_metadata_follows_session_visibility() {
     let lib = Streamgres::connect(&with_path)
         .schemas(["lib_typepath"])
         .publication("lib_typepath_pub")
-        .app("libtypepath", 0)
         .start()
         .await
         .unwrap();
@@ -867,7 +903,7 @@ async fn unqualified_type_metadata_follows_session_visibility() {
     );
     lib.shutdown().await;
     ddl(&dsn, "DROP SCHEMA lib_typehidden CASCADE").await;
-    clean(&dsn, "lib_typepath", "libtypepath").await;
+    clean(&dsn, "lib_typepath").await;
 }
 
 /// Every I/O of Streamgres's runs on its own runtime, so waiting on it
@@ -878,14 +914,12 @@ async fn blocking_operations_work_on_a_current_thread_runtime() {
     prepare(
         &dsn,
         "lib_block",
-        "libblock",
         "CREATE TABLE lib_block.t (id bigint PRIMARY KEY); INSERT INTO lib_block.t VALUES (1);",
     )
     .await;
     let lib = Streamgres::connect(&dsn)
         .schemas(["lib_block"])
         .publication("lib_block_pub")
-        .app("libblock", 0)
         .on_unsupported(OnUnsupported::Fallback)
         .start()
         .wait()
@@ -899,7 +933,7 @@ async fn blocking_operations_work_on_a_current_thread_runtime() {
     assert_eq!(rows.len(), 1);
     lib.refresh_types().wait().unwrap();
     lib.shutdown().wait();
-    clean(&dsn, "lib_block", "libblock").await;
+    clean(&dsn, "lib_block").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -908,19 +942,14 @@ async fn the_first_catalog_observation_refreshes_custom_types() {
     prepare(
         &dsn,
         "lib_firsttype",
-        "libfirsttype",
         "CREATE TABLE lib_firsttype.t (id bigint PRIMARY KEY);",
     )
     .await;
-    // Connected before start, so the type is made within one round trip of
-    // it: well before the watcher's first look, 250 ms later. CREATE TYPE
-    // fires no DDL trigger, so it need not wait on the setup lock, which
-    // other tests' setups can hold past that first look.
+    // Connected before start, so the type exists well before the watcher's first look and skips the setup lock.
     let client = admin(&dsn).await;
     let lib = Streamgres::connect(&dsn)
         .schemas(["lib_firsttype"])
         .publication("lib_firsttype_pub")
-        .app("libfirsttype", 0)
         .start()
         .await
         .unwrap();
@@ -939,7 +968,7 @@ async fn the_first_catalog_observation_refreshes_custom_types() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     lib.shutdown().await;
-    clean(&dsn, "lib_firsttype", "libfirsttype").await;
+    clean(&dsn, "lib_firsttype").await;
 }
 
 /// Bind values too large for the cache's budget never decide whether a
@@ -951,14 +980,12 @@ async fn oversized_binds_do_not_bypass_the_unsupported_policy() {
     prepare(
         &dsn,
         "lib_budget",
-        "libbudget",
         "CREATE TABLE lib_budget.t (id bigint PRIMARY KEY, name text); INSERT INTO lib_budget.t VALUES (1, 'a');",
     )
     .await;
     let lib = Streamgres::connect(&dsn)
         .schemas(["lib_budget"])
         .publication("lib_budget_pub")
-        .app("libbudget", 0)
         .start()
         .await
         .unwrap();
@@ -997,7 +1024,7 @@ async fn oversized_binds_do_not_bypass_the_unsupported_policy() {
     assert_eq!(trace.served, Served::Postgres);
 
     lib.shutdown().await;
-    clean(&dsn, "lib_budget", "libbudget").await;
+    clean(&dsn, "lib_budget").await;
 }
 
 /// A custom type's bind keeps its own OID on Streamgres's pool: an
@@ -1009,7 +1036,6 @@ async fn custom_type_binds_keep_their_oid_on_the_default_pool() {
     prepare(
         &dsn,
         "lib_oid",
-        "liboid",
         "CREATE TYPE lib_oid.state AS ENUM ('open', 'closed');
          CREATE TABLE lib_oid.t (id bigint PRIMARY KEY, state lib_oid.state NOT NULL);
          INSERT INTO lib_oid.t VALUES (1, 'open'), (2, 'closed');",
@@ -1018,7 +1044,6 @@ async fn custom_type_binds_keep_their_oid_on_the_default_pool() {
     let lib = Streamgres::connect(&dsn)
         .schemas(["lib_oid"])
         .publication("lib_oid_pub")
-        .app("liboid", 0)
         .on_unsupported(OnUnsupported::Fallback)
         .start()
         .await
@@ -1035,7 +1060,7 @@ async fn custom_type_binds_keep_their_oid_on_the_default_pool() {
     assert_eq!((rows.len(), int8(&rows, 0, 0)), (1, Some(1)));
 
     lib.shutdown().await;
-    clean(&dsn, "lib_oid", "liboid").await;
+    clean(&dsn, "lib_oid").await;
 }
 
 /// A driver connection reports Postgres's SQLSTATE and a statement
@@ -1062,10 +1087,9 @@ async fn session_errors_keep_their_sqlstate_and_timeouts() {
     assert!(matches!(error, SessionError::Timeout(_)), "{error:?}");
 }
 
-/// A trigger check that never completes does not hold `start()` past
-/// its start timeout.
+/// A setup check that never completes does not hold `start()` past its start timeout.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hung_trigger_check_is_bounded_by_the_start_timeout() {
+async fn a_hung_setup_check_is_bounded_by_the_start_timeout() {
     let Some(dsn) = dsn() else { return };
     let _ = dsn;
     // TEST-NET-1: connections there hang until their own timeout.
@@ -1073,7 +1097,6 @@ async fn a_hung_trigger_check_is_bounded_by_the_start_timeout() {
     let started = tokio::time::timeout(
         Duration::from_secs(5),
         Streamgres::connect(unreachable)
-            .app("lib_hung_check", 0)
             .start_timeout(Duration::from_millis(300))
             .start(),
     )
@@ -1122,14 +1145,12 @@ async fn fallback_failures_are_structured_in_the_public_error() {
     prepare(
         &dsn,
         "lib_origin",
-        "liborigin",
         "CREATE TABLE lib_origin.t (id bigint PRIMARY KEY);",
     )
     .await;
     let lib = Streamgres::connect(&dsn)
         .schemas(["lib_origin"])
         .publication("lib_origin_pub")
-        .app("liborigin", 0)
         .on_unsupported(OnUnsupported::Fallback)
         .fallback(Fallback::Postgres {
             max_concurrent: 2,
@@ -1150,5 +1171,5 @@ async fn fallback_failures_are_structured_in_the_public_error() {
         "{read:?}"
     );
     lib.shutdown().await;
-    clean(&dsn, "lib_origin", "liborigin").await;
+    clean(&dsn, "lib_origin").await;
 }

@@ -61,12 +61,11 @@ fn admin(dsn: &str, sql: &str) {
     .expect("admin thread");
 }
 
-/// A fresh schema with one row, its publication and `app`'s trigger stack.
-fn prepare(dsn: &str, schema: &str, app: &str) -> streamgres::cache::Builder {
+/// A fresh schema with one row and its publication.
+fn prepare(dsn: &str, schema: &str) -> streamgres::cache::Builder {
     let builder = Streamgres::connect(dsn)
         .publication(format!("{schema}_pub"))
         .schemas([schema])
-        .app(app, 0)
         // The slow miss is a shape the engine does not answer.
         .on_unsupported(OnUnsupported::Fallback);
     admin(
@@ -77,21 +76,18 @@ fn prepare(dsn: &str, schema: &str, app: &str) -> streamgres::cache::Builder {
              CREATE SCHEMA {schema};
              CREATE TABLE {schema}.t (id bigint PRIMARY KEY);
              INSERT INTO {schema}.t VALUES (1);
-             CREATE PUBLICATION {schema}_pub FOR TABLES IN SCHEMA {schema};
-             {}",
-            builder.setup_sql()
+             CREATE PUBLICATION {schema}_pub FOR TABLES IN SCHEMA {schema};"
         ),
     );
     builder
 }
 
-fn clean(dsn: &str, schema: &str, app: &str) {
+fn clean(dsn: &str, schema: &str) {
     admin(
         dsn,
         &format!(
             "DROP PUBLICATION IF EXISTS {schema}_pub;
-             DROP SCHEMA IF EXISTS {schema} CASCADE;
-             DROP SCHEMA IF EXISTS {app}_0 CASCADE;"
+             DROP SCHEMA IF EXISTS {schema} CASCADE;"
         ),
     );
 }
@@ -231,8 +227,8 @@ fn own_executor<F: Future>(future: F) -> F::Output {
 #[test]
 fn a_plain_thread_sleeps_until_woken() {
     let Some(dsn) = dsn() else { return };
-    let (schema, app) = ("lib_wait_plain", "libwaitplain");
-    let builder = prepare(&dsn, schema, app);
+    let schema = "lib_wait_plain";
+    let builder = prepare(&dsn, schema);
     assert!(tokio::runtime::Handle::try_current().is_err(), "no runtime here");
     let lib = builder.start().wait().expect("start");
 
@@ -248,7 +244,7 @@ fn a_plain_thread_sleeps_until_woken() {
     assert!(started.elapsed() >= SLEEP);
 
     lib.shutdown().wait();
-    clean(&dsn, schema, app);
+    clean(&dsn, schema);
 }
 
 /// `.wait()` on the only thread of a current-thread runtime: it neither
@@ -257,8 +253,8 @@ fn a_plain_thread_sleeps_until_woken() {
 #[tokio::test(flavor = "current_thread")]
 async fn wait_on_a_current_thread_runtime_sleeps_and_blocks_only_it() {
     let Some(dsn) = dsn() else { return };
-    let (schema, app) = ("lib_wait_current", "libwaitcurrent");
-    let builder = prepare(&dsn, schema, app);
+    let schema = "lib_wait_current";
+    let builder = prepare(&dsn, schema);
     let lib = builder.start().wait().expect("start");
 
     let ticks = ticker();
@@ -274,7 +270,7 @@ async fn wait_on_a_current_thread_runtime_sleeps_and_blocks_only_it() {
     assert_hits(".wait() on a current-thread runtime", &lib, &kept(schema), Drive::Wait);
 
     lib.shutdown().wait();
-    clean(&dsn, schema, app);
+    clean(&dsn, schema);
 }
 
 /// `.wait()` on the only worker of a multi-thread runtime: the worker's
@@ -282,8 +278,8 @@ async fn wait_on_a_current_thread_runtime_sleeps_and_blocks_only_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn wait_on_a_multi_thread_worker_lets_other_tasks_run() {
     let Some(dsn) = dsn() else { return };
-    let (schema, app) = ("lib_wait_worker", "libwaitworker");
-    let builder = prepare(&dsn, schema, app);
+    let schema = "lib_wait_worker";
+    let builder = prepare(&dsn, schema);
     let lib = builder.start().await.expect("start");
 
     let ticks = ticker();
@@ -309,7 +305,7 @@ async fn wait_on_a_multi_thread_worker_lets_other_tasks_run() {
     .expect("hit task");
 
     lib.shutdown().await;
-    clean(&dsn, schema, app);
+    clean(&dsn, schema);
 }
 
 /// `.await` on Tokio: the task is polled on wakes only, and its thread is
@@ -317,8 +313,8 @@ async fn wait_on_a_multi_thread_worker_lets_other_tasks_run() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn await_on_tokio_frees_the_thread() {
     let Some(dsn) = dsn() else { return };
-    let (schema, app) = ("lib_wait_await", "libwaitawait");
-    let builder = prepare(&dsn, schema, app);
+    let schema = "lib_wait_await";
+    let builder = prepare(&dsn, schema);
     let lib = builder.start().await.expect("start");
 
     let ticks = ticker();
@@ -369,7 +365,7 @@ async fn await_on_tokio_frees_the_thread() {
     assert_hit(".await on Tokio", &hit.expect("an attempt"));
 
     lib.shutdown().await;
-    clean(&dsn, schema, app);
+    clean(&dsn, schema);
 }
 
 /// A task on the current runtime counting every 10 ms.
@@ -391,8 +387,8 @@ fn ticker() -> Arc<AtomicUsize> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_warm_hit_waits_inside_a_local_set() {
     let Some(dsn) = dsn() else { return };
-    let (schema, app) = ("lib_wait_local", "libwaitlocal");
-    let builder = prepare(&dsn, schema, app);
+    let schema = "lib_wait_local";
+    let builder = prepare(&dsn, schema);
     let lib = builder.start().await.expect("start");
     let sql = kept(schema);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -407,7 +403,7 @@ async fn a_warm_hit_waits_inside_a_local_set() {
     assert_eq!(rows.expect("warm read").len(), 1);
     assert_eq!(trace.served, Served::Memory, "{trace}");
     lib.shutdown().await;
-    clean(&dsn, schema, app);
+    clean(&dsn, schema);
 }
 
 /// `.wait()` on a miss from the thread that runs a multi-thread runtime's
@@ -415,13 +411,13 @@ async fn a_warm_hit_waits_inside_a_local_set() {
 #[tokio::test(flavor = "multi_thread")]
 async fn wait_on_a_multi_thread_runtime_s_own_thread() {
     let Some(dsn) = dsn() else { return };
-    let (schema, app) = ("lib_wait_main", "libwaitmain");
-    let builder = prepare(&dsn, schema, app);
+    let schema = "lib_wait_main";
+    let builder = prepare(&dsn, schema);
     let lib = builder.start().await.expect("start");
     assert_slept(
         ".wait() on the runtime's own thread",
         &waited(&lib, slow(), Drive::Wait),
     );
     lib.shutdown().await;
-    clean(&dsn, schema, app);
+    clean(&dsn, schema);
 }

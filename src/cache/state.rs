@@ -24,7 +24,7 @@ use crate::ivm::{Delta, QueryPart};
 use crate::model::{
     Catalog, DataFrameKey, DataFrameOperation, DataFrameRow, MultiTableReadQuery, Position, SubId,
 };
-use crate::parser::{Projection, ResultPlan};
+use crate::parser::{Bind, Projection, ResultPlan};
 use crate::shutdown::Shutdown;
 use crate::sync::{CatalogHandle, Command, Event};
 
@@ -77,8 +77,10 @@ impl Kept {
 /// One query kept current.
 pub(super) struct Entry {
     pub query: MultiTableReadQuery,
-    /// The statement that first loaded it, for inspection.
+    /// The statement that first loaded it, for inspection and to load it again after a restart.
     pub sql: Arc<str>,
+    /// That statement's bind values.
+    pub binds: Arc<[Bind]>,
     pub sub: Option<SubId>,
     pub fill: Fill,
     /// The rows of each part of the query's tree.
@@ -126,6 +128,13 @@ impl Entry {
     pub fn touch(&self, now: u64, ttl: Ttl) {
         self.usage.touch(now, ttl);
     }
+}
+
+/// A query kept by an engine that stopped: its statement, and its last read and ttl, which carry over.
+pub(super) struct Carried {
+    pub sql: Arc<str>,
+    pub binds: Arc<[Bind]>,
+    pub usage: Arc<Usage>,
 }
 
 /// Retention shared with thread-local answers. A hit updates the same
@@ -471,6 +480,7 @@ impl State {
         now: u64,
         ttl: Ttl,
         sql: Arc<str>,
+        binds: Arc<[Bind]>,
     ) -> (u64, Vec<SubId>) {
         let mut evicted = Vec::new();
         if self.entries.len() >= max_entries.max(1) {
@@ -487,6 +497,7 @@ impl State {
             Entry {
                 query,
                 sql,
+                binds,
                 sub: None,
                 fill: Fill::Pending(Instant::now()),
                 parts: HashMap::new(),
@@ -630,6 +641,23 @@ impl State {
             .sum();
         gone.into_iter()
             .filter_map(|id| self.remove_entry(id))
+            .collect()
+    }
+
+    /// The statements of every query kept and not yet expired at `now`, to load again on the next engine.
+    pub fn carry(&self, now: u64) -> Vec<Carried> {
+        self.entries
+            .values()
+            .filter(|entry| match entry.ttl() {
+                Ttl::Immediate => false,
+                Ttl::Forever => true,
+                Ttl::After(ttl) => u128::from(entry.idle(now)) < ttl.as_millis(),
+            })
+            .map(|entry| Carried {
+                sql: entry.sql.clone(),
+                binds: entry.binds.clone(),
+                usage: entry.usage.clone(),
+            })
             .collect()
     }
 
@@ -960,13 +988,34 @@ mod tests {
         assert!(state.readiness(&config).is_ok());
     }
 
+    /// A restart carries every query still within its ttl, with its statement, binds and last read; an expired or immediate one is left behind.
+    #[test]
+    fn a_restart_carries_the_queries_still_within_their_ttl() {
+        let shared = Shared::new(CacheConfig::default(), scripted());
+        let mut state = shared.write();
+        let binds: Arc<[Bind]> = Arc::from(vec![Bind { type_oid: 20, bytes: Some(1i64.to_be_bytes().to_vec()) }]);
+        let minute = Ttl::After(Duration::from_secs(60));
+        state.add_entry(query(1), 8, 0, Ttl::Forever, "forever".into(), binds.clone());
+        state.add_entry(query(2), 8, 0, minute, "fresh".into(), Arc::from([]));
+        state.add_entry(query(3), 8, 0, minute, "stale".into(), Arc::from([]));
+        state.add_entry(query(4), 8, 0, Ttl::Immediate, "immediate".into(), Arc::from([]));
+        let fresh = state.entries.values().find(|entry| &*entry.sql == "fresh").unwrap();
+        fresh.touch(50_000, minute);
+        let mut carried: Vec<String> = state.carry(70_000).iter().map(|kept| kept.sql.to_string()).collect();
+        carried.sort();
+        assert_eq!(carried, ["forever", "fresh"]);
+        let forever = state.carry(70_000).into_iter().find(|kept| &*kept.sql == "forever").unwrap();
+        assert_eq!(forever.binds, binds);
+        assert_eq!(forever.usage.ttl(), Ttl::Forever);
+    }
+
     #[test]
     fn refused_queries_have_a_hard_count_bound() {
         let config = CacheConfig::default();
         let shared = Shared::new(config, scripted());
         let mut state = shared.write();
         for n in 0..100 {
-            let (id, _) = state.add_entry(query(n), 8, 0, Ttl::Forever, "".into());
+            let (id, _) = state.add_entry(query(n), 8, 0, Ttl::Forever, "".into(), Arc::from([]));
             let sub = SubId(id);
             state.entries.get_mut(&id).unwrap().sub = Some(sub);
             state.by_sub.insert(sub, id);
@@ -984,7 +1033,7 @@ mod tests {
         };
         let shared = Shared::new(config.clone(), scripted());
         let mut state = shared.write();
-        let (id, _) = state.add_entry(query(1), 8, 0, Ttl::Forever, "".into());
+        let (id, _) = state.add_entry(query(1), 8, 0, Ttl::Forever, "".into(), Arc::from([]));
         let sub = SubId(id);
         state.entries.get_mut(&id).unwrap().sub = Some(sub);
         state.by_sub.insert(sub, id);

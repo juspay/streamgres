@@ -18,8 +18,6 @@ use crate::seed;
 
 /// The publication Streamgres streams.
 pub const PUBLICATION: &str = "demo_pub";
-/// The app id the schema-change trigger stack is installed for.
-pub const APP: &str = "demo";
 
 /// A pool of Postgres connections.
 pub type Pool = bb8::Pool<AsyncPgConnection>;
@@ -74,9 +72,7 @@ pub async fn pool(database_url: &str, size: u32) -> Result<Pool, String> {
         .map_err(|error| format!("the connection pool: {error}"))
 }
 
-/// The schema, the data when there is none (or always, with `reseed`),
-/// the publication and the trigger stack: what an administrator does
-/// once per database. Safe to run again.
+/// The schema, the data when missing (or always with `reseed`) and the publication; safe to run again.
 pub async fn install(conn: &mut AsyncPgConnection, reseed: bool) -> QueryResult<()> {
     conn.batch_execute(seed::SCHEMA).await?;
     if reseed || !seed::present(conn).await? {
@@ -87,16 +83,13 @@ pub async fn install(conn: &mut AsyncPgConnection, reseed: bool) -> QueryResult<
             CREATE PUBLICATION {PUBLICATION} FOR ALL TABLES;
          EXCEPTION WHEN duplicate_object THEN NULL; END $$;"
     ))
-    .await?;
-    conn.batch_execute(&builder("", &Settings::default()).setup_sql())
-        .await
+    .await
 }
 
 /// Streamgres for the desk, before it starts.
 fn builder(database_url: &str, settings: &Settings) -> Builder {
     Streamgres::connect(database_url)
         .publication(PUBLICATION)
-        .app(APP, 0)
         .cache_budget(settings.cache_budget)
         .max_lag(settings.max_lag)
         .debug_history(settings.debug_history)

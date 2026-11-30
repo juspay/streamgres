@@ -78,12 +78,12 @@ const scenarios = [
   [
     "widen",
     "What if we add a column?",
-    "Add a text column with a default. The engine can absorb it while keeping existing queries current.",
+    "Add a text column with a default. The engine restarts and loads its kept queries again.",
   ],
   [
     "new-type",
     "What if a new type appears?",
-    "Add an enum column and query it through Diesel. Until a restart, its reads go to Postgres.",
+    "Add an enum column and query it through Diesel. The engine restarts and then serves it.",
   ],
   [
     "drop",

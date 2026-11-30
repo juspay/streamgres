@@ -99,9 +99,7 @@ async fn library_join_plans_match_postgres_and_follow_writes() {
     let builder = Streamgres::connect(&dsn)
         .schemas(["lib_joins"])
         .publication("lib_joins_pub")
-        .app("libjoins", 0)
         .max_lag(Duration::from_secs(5));
-    client.batch_execute(&builder.setup_sql()).await.unwrap();
     let lib = builder.start().await.unwrap();
     let cases = [
         "SELECT p.id,d.name FROM lib_joins.people AS p JOIN lib_joins.departments AS d ON p.dept=d.id ORDER BY p.id",
@@ -199,7 +197,6 @@ async fn library_join_plans_match_postgres_and_follow_writes() {
     let lib = Streamgres::connect(&dsn)
         .schemas(["lib_joins"])
         .publication("lib_joins_pub")
-        .app("libjoins", 0)
         .max_query_size(32 << 20, 2)
         .start()
         .await
@@ -226,12 +223,8 @@ async fn library_join_plans_match_postgres_and_follow_writes() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     lib.shutdown().await;
-    // The trigger stack's DDL triggers would fire for every later test.
     client
-        .batch_execute(
-            "DROP PUBLICATION lib_joins_pub; DROP SCHEMA lib_joins CASCADE;
-             DROP SCHEMA libjoins_0 CASCADE;",
-        )
+        .batch_execute("DROP PUBLICATION lib_joins_pub; DROP SCHEMA lib_joins CASCADE;")
         .await
         .unwrap();
 }

@@ -8,8 +8,7 @@ frontend server.
 ## Run locally
 
 Use PostgreSQL with `wal_level=logical`, free replication slots, and an
-administrative account for the first install of the publication and trigger
-stack. Use a dedicated demo database: the writer changes its data and lab mode
+administrative account for the first install of the publication. Use a dedicated demo database: the writer changes its data and lab mode
 alters its schema.
 
 ```sh
@@ -18,7 +17,7 @@ cargo run --release --manifest-path examples/ticket-desk/Cargo.toml -- serve --i
 ```
 
 Open <http://127.0.0.1:8080>. `--init` creates and seeds a missing fixture and
-installs the publication and trigger stack; it keeps an existing dataset.
+installs the publication; it keeps an existing dataset.
 `--seed` replaces the demo's rows. `DEMO_SCALE` multiplies the fixture's 180
 tickets across three organizations. Add `--lab` to enable the schema and fault
 experiments. They require a loopback connection or authentication.
@@ -27,7 +26,7 @@ Other commands:
 
 | Command | What it does |
 |---|---|
-| `demo seed` | Installs the schema, publication and trigger stack, and reloads the data. |
+| `demo seed` | Installs the schema and publication, and reloads the data. |
 | `demo verify --for 60` | Compares every supported shape through Streamgres and Postgres under the writer; exits 1 on a mismatch or a wrong verdict (memory, Postgres or unsupported). |
 | `demo bench --lookup queue_cards` | Times one shape on each route. |
 | `demo migrate widen\|new-type\|drop` | Runs one schema change. |

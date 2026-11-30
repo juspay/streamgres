@@ -29,7 +29,6 @@ async fn a_saturated_pool_leaves_warm_queries_in_memory() {
     let builder = Streamgres::connect(&dsn)
         .schemas(["lib_sample"])
         .publication("lib_sample_pub")
-        .app("libsample", 0)
         .pool_size(1)
         .max_lag(Duration::from_secs(1))
         .on_unsupported(OnUnsupported::Fallback);
@@ -45,10 +44,6 @@ async fn a_saturated_pool_leaves_warm_queries_in_memory() {
         )
         .await
         .expect("prepare");
-    client
-        .batch_execute(&builder.setup_sql())
-        .await
-        .expect("trigger stack");
     let lib = builder.start().await.unwrap();
 
     let warm = Sql::new("SELECT id FROM lib_sample.t");
@@ -77,8 +72,7 @@ async fn a_saturated_pool_leaves_warm_queries_in_memory() {
     client
         .batch_execute(
             "DROP PUBLICATION lib_sample_pub;
-             DROP SCHEMA lib_sample CASCADE;
-             DROP SCHEMA libsample_0 CASCADE;",
+             DROP SCHEMA lib_sample CASCADE;",
         )
         .await
         .expect("clean up");

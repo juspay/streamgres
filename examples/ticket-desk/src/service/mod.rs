@@ -58,7 +58,7 @@ pub struct Options {
     /// Replaces the demo's data before serving. Use only a demo database.
     #[arg(long)]
     pub seed: bool,
-    /// Creates a missing demo schema, data, publication and trigger stack
+    /// Creates a missing demo schema, data and publication
     /// without replacing existing data.
     #[arg(long)]
     pub init: bool,

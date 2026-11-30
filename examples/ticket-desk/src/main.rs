@@ -1,8 +1,8 @@
 //! `demo serve | seed | verify | bench | migrate`.
 //!
 //! `DATABASE_URL` names the Postgres Streamgres follows (`wal_level =
-//! logical`; `seed` and `serve --init` install the publication and the
-//! trigger stack, so they need a superuser). `DEMO_SCALE` multiplies the
+//! logical`; `seed` and `serve --init` install the publication, so they
+//! need a user that may create one). `DEMO_SCALE` multiplies the
 //! seed's rows.
 
 use std::sync::Arc;
@@ -29,8 +29,7 @@ struct Cli {
 enum Command {
     /// Runs the ticket desk, its comparisons and its lab.
     Serve(streamgres_demo::service::Options),
-    /// Creates the schema, the publication and the trigger stack, and
-    /// (re)loads the dataset.
+    /// Creates the schema and the publication, and (re)loads the dataset.
     Seed,
     /// Compares every lookup through Streamgres and through Postgres
     /// while the writer runs; exits 1 on any problem.

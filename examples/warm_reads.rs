@@ -38,21 +38,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let run = uuid::Uuid::new_v4().simple();
     let schema = format!("bench_warm_{run}");
-    let app = format!("benchwarm{run}");
 
     let (mut admin, connection) = tokio_postgres::connect(&dsn, tokio_postgres::NoTls).await?;
     tokio::spawn(connection);
     let builder = Streamgres::connect(&dsn)
         .schemas([schema.as_str()])
-        .publication(format!("{schema}_pub"))
-        .app(&app, 0);
-    // Reserve both schema names in the same transaction as setup. A name
+        .publication(format!("{schema}_pub"));
+    // Reserve the schema name in the same transaction as setup. A name
     // conflict rolls back setup before this run owns any fixtures.
     let setup = admin.transaction().await?;
     setup
         .batch_execute(&format!(
             "CREATE SCHEMA {schema};
-             CREATE SCHEMA {app}_0;
              CREATE TABLE {schema}.t (id bigint PRIMARY KEY, grp bigint NOT NULL, name text NOT NULL);
              INSERT INTO {schema}.t
                SELECT n, n % {GROUPS}, 'row ' || n FROM generate_series(1, {}) AS n;
@@ -60,7 +57,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             GROUPS * ROWS_PER_GROUP
         ))
         .await?;
-    setup.batch_execute(&builder.setup_sql()).await?;
     setup.commit().await?;
 
     let result = async {
@@ -79,7 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await;
     let cleanup = admin
         .batch_execute(&format!(
-            "DROP PUBLICATION {schema}_pub; DROP SCHEMA {schema} CASCADE; DROP SCHEMA {app}_0 CASCADE;"
+            "DROP PUBLICATION {schema}_pub; DROP SCHEMA {schema} CASCADE;"
         ))
         .await;
     if let Err(error) = &cleanup

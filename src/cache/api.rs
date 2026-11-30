@@ -80,8 +80,7 @@ pub enum Error {
     /// The engine did not become ready within the start timeout, and
     /// [`Builder::allow_degraded_start`] was not set.
     NotReady(String),
-    /// The database is not set up for Streamgres: run
-    /// [`Builder::setup_sql`] as an administrator.
+    /// The publication is missing or does not cover the schemas; the message names the SQL to run.
     Setup(String),
     /// Streamgres could not start, or has stopped.
     Stopped(String),
@@ -259,17 +258,9 @@ impl Builder {
         self
     }
 
-    /// The application id and shard that name the schema-change trigger
-    /// stack (default `streamgres`, 0).
-    pub fn app(mut self, app: impl Into<String>, shard: u32) -> Self {
-        self.pg.app = app.into();
-        self.pg.shard = shard;
-        self
-    }
-
     /// Replication slots this engine names, left inactive this long, are
     /// dropped when an engine starts (PostgreSQL 17 and later; default:
-    /// never).
+    /// 10 minutes; zero keeps them).
     pub fn slot_cleanup_age(mut self, age: Duration) -> Self {
         self.pg.slot_cleanup_age = age;
         self
@@ -323,7 +314,7 @@ impl Builder {
     /// Lets [`Builder::start`] succeed before the engine is ready: reads go
     /// to the fallback while it comes up. Without it, an engine not ready
     /// within the start timeout is [`Error::NotReady`]. Either way, a setup
-    /// that cannot work (the DDL trigger missing) is [`Error::Setup`], and
+    /// that cannot work (the publication missing) is [`Error::Setup`], and
     /// [`Builder::fallback`] still decides what answers after startup.
     pub fn allow_degraded_start(mut self) -> Self {
         self.degraded_start = true;
@@ -346,14 +337,8 @@ impl Builder {
         self
     }
 
-    /// The SQL that installs the schema-change trigger stack the engine
-    /// needs, for an administrator to run once on the database.
-    pub fn setup_sql(&self) -> String {
-        self.pg.setup_sql()
-    }
-
     /// Starts the engine and waits up to the start timeout for it to be
-    /// ready: [`Error::Setup`] when the DDL trigger is missing, and
+    /// ready: [`Error::Setup`] when the publication is missing or partial, and
     /// [`Error::NotReady`] when the engine is not ready by then, unless
     /// [`Builder::allow_degraded_start`] lets reads fall back while it comes
     /// up. Await it, or call [`Op::wait`] from synchronous code.

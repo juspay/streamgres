@@ -25,13 +25,13 @@ async fn degraded_start_stops_waiting_at_its_deadline() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn missing_trigger_is_a_setup_error_even_with_a_degraded_start() {
+async fn a_missing_publication_is_a_setup_error_even_with_a_degraded_start() {
     let Ok(dsn) = std::env::var("STREAMGRES_PG_DSN") else {
         eprintln!("STREAMGRES_PG_DSN not set: setup scenario skipped");
         return;
     };
     let started = Streamgres::connect(dsn)
-        .app("review_missing_trigger", 0)
+        .publication("review_missing_pub")
         .start_timeout(Duration::from_secs(3))
         .allow_degraded_start()
         .start()

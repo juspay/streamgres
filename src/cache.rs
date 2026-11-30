@@ -543,7 +543,7 @@ impl Cache {
                     ));
                 }
                 Found::Absent => {
-                    self.subscribe(&select, ttl, sql)?;
+                    self.subscribe(&select, ttl, sql, binds)?;
                     subscribed = true;
                     Counters::bump(&shared.counters.filled);
                 }
@@ -625,7 +625,7 @@ impl Cache {
 
     /// Has the engine keep `select`'s query current, for `ttl` after its
     /// last read.
-    fn subscribe(&self, select: &Select, ttl: Ttl, sql: &str) -> Result<(), Refusal> {
+    fn subscribe(&self, select: &Select, ttl: Ttl, sql: &str, binds: &[Bind]) -> Result<(), Refusal> {
         let shared = &self.shared;
         let config = &shared.config;
         if state::entry_metadata_bytes(&select.query) > config.max_entry_bytes.min(config.max_bytes)
@@ -648,6 +648,7 @@ impl Cache {
             shared.now(),
             ttl,
             sql.into(),
+            binds.into(),
         );
         for sub in evicted
             .into_iter()
@@ -869,6 +870,7 @@ mod lifecycle_tests {
             0,
             Ttl::Immediate,
             "SELECT id FROM t".into(),
+            Arc::from([]),
         );
         assert!(matches!(
             cache.look(&state, &select, &version, Ttl::Forever, None).unwrap(),

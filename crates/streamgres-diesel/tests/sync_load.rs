@@ -79,10 +79,7 @@ fn sync_diesel_reads_need_no_runtime() {
     let builder = Streamgres::connect(&dsn)
         .publication("desk_sync_pub")
         .schemas(["desk_sync"])
-        .app("desksync", 0)
         .max_lag(Duration::from_secs(5));
-    conn.batch_execute(&builder.setup_sql())
-        .expect("trigger stack");
     let lib = builder.start().wait().expect("start");
 
     let team = || {
@@ -172,8 +169,7 @@ fn sync_diesel_reads_need_no_runtime() {
     drop(lib);
     conn.batch_execute(
         "DROP PUBLICATION desk_sync_pub;
-         DROP SCHEMA desk_sync CASCADE;
-         DROP SCHEMA desksync_0 CASCADE;",
+         DROP SCHEMA desk_sync CASCADE;",
     )
     .expect("clean up");
 }

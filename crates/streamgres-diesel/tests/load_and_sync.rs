@@ -125,7 +125,6 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
     let builder = Streamgres::connect(&dsn)
         .publication("desk_live_pub")
         .schemas(["desk_live"])
-        .app("desklive", 0)
         .max_lag(Duration::from_secs(5))
         // The bind-type refresh below runs a statement Streamgres does not
         // support (no FROM) through the fallback.
@@ -149,10 +148,6 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
         )
         .await
         .expect("prepare");
-    client
-        .batch_execute(&builder.setup_sql())
-        .await
-        .expect("trigger stack");
     let lib = builder.start().await.expect("start");
 
     assert!(lib.type_oids("fresh_state", Some("desk_live")).is_none());
@@ -282,8 +277,7 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
     // The trigger stack's DDL triggers would fire for every later test.
     client
         .batch_execute(
-            "DROP PUBLICATION desk_live_pub; DROP SCHEMA desk_live CASCADE;
-             DROP SCHEMA desklive_0 CASCADE;",
+            "DROP PUBLICATION desk_live_pub; DROP SCHEMA desk_live CASCADE;",
         )
         .await
         .expect("clean up");

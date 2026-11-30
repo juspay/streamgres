@@ -163,6 +163,14 @@ pub struct Decoder {
     decode: Duration,
     admission: Option<Arc<crate::sync::CatalogHandle>>,
     ddl_seen: bool,
+    /// The table shapes the engine started with, when a changed shape stops the feed instead of a DDL trigger.
+    shape_watch: Option<ShapeWatch>,
+}
+
+/// The shapes a library feed compares each announced table against, and the schemas they cover.
+struct ShapeWatch {
+    shapes: Arc<super::Shapes>,
+    schemas: Vec<String>,
 }
 
 impl Decoder {
@@ -177,6 +185,15 @@ impl Decoder {
             decode: Duration::ZERO,
             admission: None,
             ddl_seen: false,
+            shape_watch: None,
+        }
+    }
+
+    /// A decoder over `catalog` that stops with an error when a table of `schemas` is announced with a shape other than `shapes`.
+    pub fn watching(catalog: Arc<Catalog>, shapes: Arc<super::Shapes>, schemas: Vec<String>) -> Self {
+        Decoder {
+            shape_watch: Some(ShapeWatch { shapes, schemas }),
+            ..Self::new(catalog)
         }
     }
 
@@ -318,6 +335,9 @@ impl Decoder {
             return Ok(());
         };
         if let BaseEvent::Relation(relation) = &event {
+            if let Some(watch) = &self.shape_watch {
+                watch.check(&relation.relation_namespace, &relation.name, relation.columns.iter().map(|column| (column.name.as_str(), column.oid)))?;
+            }
             let qualified = format!("{}.{}", relation.relation_namespace, relation.name);
             let declared = self.catalog.table(&qualified).or_else(|| {
                 (relation.relation_namespace == "public")
@@ -555,7 +575,7 @@ impl Transport {
             .get(0);
         if version < 170_000 {
             return Err(StorageError(format!(
-                "STREAMGRES_SLOT_CLEANUP_AGE_MS requires PostgreSQL 17 or later (server is {version}); PostgreSQL 16 has no inactive_since timestamp, so safe age-bounded cleanup is impossible"
+                "cleaning up inactive slots requires PostgreSQL 17 or later (server is {version}); earlier versions have no inactive_since timestamp, so safe age-bounded cleanup is impossible"
             )));
         }
         let age_ms = i64::try_from(age.as_millis()).unwrap_or(i64::MAX);
@@ -909,7 +929,43 @@ fn heard() {
     }
 }
 
+impl ShapeWatch {
+    /// An error when table `schema.name` of a watched schema is announced with columns other than the ones it started with.
+    fn check<'c>(
+        &'c self,
+        schema: &str,
+        name: &str,
+        columns: impl Iterator<Item = (&'c str, i32)>,
+    ) -> Result<(), StorageError> {
+        if !self.schemas.iter().any(|watched| watched == schema) {
+            return Ok(());
+        }
+        let started = self.shapes.get(&(schema.to_owned(), name.to_owned()));
+        let same = started.is_some_and(|started| {
+            started
+                .iter()
+                .map(|(column, oid)| (column.as_str(), *oid))
+                .eq(columns)
+        });
+        if same {
+            Ok(())
+        } else {
+            Err(StorageError(format!(
+                "the schema of {schema}.{name} changed since the engine started; restarting to load it again"
+            )))
+        }
+    }
+}
+
 impl Feed {
+    /// A feed whose decoder stops when a watched table's shape changes ([`Decoder::watching`]).
+    pub fn watching(catalog: Arc<Catalog>, shapes: Arc<super::Shapes>, schemas: Vec<String>) -> Self {
+        Feed {
+            decoder: Decoder::watching(catalog, shapes, schemas),
+            progress: Position(0),
+        }
+    }
+
     /// A decoder for `catalog`, at position zero until the first event,
     /// hearing of no schema change.
     pub fn new(catalog: Arc<Catalog>) -> Self {
@@ -1570,6 +1626,43 @@ mod tests {
             feed.progress(),
             crate::sync::pg::lsn::parse("0/2A8").unwrap()
         );
+    }
+
+    /// A watching decoder accepts a table announced as it started, ignores schemas it does not watch, and stops on a changed or new table.
+    #[test]
+    fn a_watching_decoder_stops_on_a_changed_table_shape() {
+        let catalog = Arc::new(Catalog::new(vec![DbTable::new(
+            "docs",
+            ["id"],
+            vec![DbColumn::new("id", ValueType::Int)],
+        )]));
+        let shapes: crate::sync::pg::Shapes = [(
+            ("public".to_owned(), "docs".to_owned()),
+            vec![("id".to_owned(), 20), ("body".to_owned(), 25)],
+        )]
+        .into_iter()
+        .collect();
+        let watching = |schemas: &[&str]| {
+            Decoder::watching(
+                catalog.clone(),
+                Arc::new(shapes.clone()),
+                schemas.iter().map(|schema| (*schema).to_owned()).collect(),
+            )
+        };
+        let mut decoder = watching(&["public"]);
+        assert!(decoder.absorb(begin()).is_ok());
+        assert!(decoder.absorb(relation(7, "docs", &[("id", 20), ("body", 25)])).is_ok());
+        let added = decoder.absorb(relation(7, "docs", &[("id", 20), ("body", 25), ("tags", 25)]));
+        assert!(
+            added.as_ref().is_err_and(|error| error.0.contains("public.docs changed")),
+            "{added:?}"
+        );
+        let retyped = watching(&["public"]).absorb(relation(7, "docs", &[("id", 20), ("body", 1043)]));
+        assert!(retyped.is_err(), "a changed column type stops the feed");
+        let new_table = watching(&["public"]).absorb(relation(8, "notes", &[("id", 20)]));
+        assert!(new_table.is_err(), "a table created after start stops the feed");
+        let elsewhere = watching(&["other"]).absorb(relation(8, "notes", &[("id", 20)]));
+        assert!(elsewhere.is_ok(), "a schema not watched is ignored");
     }
 
     /// A JSON cell is decoded into the standard form whichever kind of
