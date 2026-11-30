@@ -318,8 +318,13 @@ DECLARE
   schema_specs JSON;
   message TEXT;
 BEGIN
-  SELECT current FROM @SCHEMA@."publishedSchema" INTO prev_schema_specs;
-  SELECT @SCHEMA@.schema_specs() INTO schema_specs;
+  BEGIN
+    SELECT current FROM @SCHEMA@."publishedSchema" INTO prev_schema_specs;
+    SELECT @SCHEMA@.schema_specs() INTO schema_specs;
+  EXCEPTION
+    WHEN undefined_table OR undefined_function THEN
+      RETURN;
+  END;
 
   IF prev_schema_specs::text != schema_specs::text THEN
     UPDATE @SCHEMA@."publishedSchema" SET current = schema_specs;

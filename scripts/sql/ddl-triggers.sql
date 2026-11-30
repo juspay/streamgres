@@ -209,8 +209,13 @@ DECLARE
   schema_specs JSON;
   message TEXT;
 BEGIN
-  SELECT current FROM "xyne_0"."publishedSchema" INTO prev_schema_specs;
-  SELECT "xyne_0".schema_specs() INTO schema_specs;
+  BEGIN
+    SELECT current FROM "xyne_0"."publishedSchema" INTO prev_schema_specs;
+    SELECT "xyne_0".schema_specs() INTO schema_specs;
+  EXCEPTION
+    WHEN undefined_table OR undefined_function THEN
+      RETURN;
+  END;
 
   IF prev_schema_specs::text != schema_specs::text THEN
     UPDATE "xyne_0"."publishedSchema" SET current = schema_specs;
