@@ -161,6 +161,10 @@ name = "diesel_sync_load"
 required-features = ["diesel"]
 
 [[test]]
+name = "diesel_stress"
+required-features = ["diesel"]
+
+[[test]]
 name = "plan_sizes"
 required-features = ["server"]
 
