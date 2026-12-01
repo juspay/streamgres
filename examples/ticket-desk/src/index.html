@@ -1,159 +1,110 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ticket desk · Streamgres</title>
 <style>
-  :root { --bg: #f6f7f9; --card: #fff; --ink: #1d2330; --muted: #6b7385; --line: #e3e6ec; --memory: #0f8a5f; --postgres: #2f6fdb; --bad: #c2412d; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); }
-  header { display: flex; gap: 16px; align-items: center; padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--line); }
-  header h1 { font-size: 16px; margin: 0; }
-  main { display: grid; grid-template-columns: 340px 1fr 320px; gap: 16px; padding: 16px 20px; }
-  section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px; min-width: 0; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; display: flex; justify-content: space-between; align-items: center; }
-  select, input, textarea, button { font: inherit; }
-  select, input, textarea { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; }
-  button { border: 1px solid var(--line); background: var(--card); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
-  button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
-  .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
-  .list { list-style: none; margin: 0; padding: 0; max-height: 62vh; overflow: auto; }
-  .list li { padding: 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 8px; }
-  .list li:hover, .list li.picked { background: var(--bg); }
-  .pri { font-size: 11px; color: var(--muted); width: 28px; flex: none; }
-  .trace { font-size: 12px; color: var(--muted); margin-top: 8px; }
-  .served { display: inline-block; padding: 1px 7px; border-radius: 10px; color: #fff; font-weight: 600; font-size: 11px; }
-  .served.memory { background: var(--memory); } .served.postgres { background: var(--postgres); } .served.unsupported, .served.failed { background: var(--bad); }
-  .comment { border-top: 1px solid var(--line); padding: 8px 0; }
-  .comment b { font-weight: 600; }
-  .row { display: flex; gap: 8px; margin-top: 8px; }
-  .error { color: var(--bad); white-space: pre-wrap; }
-  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
-  dt { color: var(--muted); } dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  table { border-collapse: collapse; width: 100%; font-size: 12px; margin-top: 8px; }
-  th, td { border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left; }
-  .wide { grid-column: 1 / -1; }
-  .note { color: var(--muted); font-size: 12px; }
+:root{--bg:#fff;--alt:#f5f5f3;--ink:#1c1e1f;--muted:#606c74;--line:#e5e6e4;--brand:#ff4f4f;--mem:#b83b37;--mem-s:#fff0ee;--pg:#536575;--pg-s:#eef2f5;--bad:#b02b42;--bad-s:#fdecef;--mono:ui-monospace,"SF Mono",Menlo,monospace;color-scheme:light dark;font:14px/1.5 system-ui,-apple-system,sans-serif;color:var(--ink);background:var(--bg)}
+@media (prefers-color-scheme:dark){:root{--bg:#161819;--alt:#272b2d;--ink:#f2f2ef;--muted:#adb6bc;--line:#383d3f;--brand:#ff6b68;--mem:#ff8a85;--mem-s:#3a2321;--pg:#a9bccb;--pg-s:#232c33;--bad:#ff7a8e;--bad-s:#3a1f25}}
+*{box-sizing:border-box}body{margin:0}
+header{display:flex;gap:14px;align-items:center;padding:12px 24px;border-bottom:1px solid var(--line)}
+header b{font-size:17px}header b span{color:var(--brand)}#art{width:44px;image-rendering:pixelated}
+main{display:grid;grid-template-columns:330px 1fr 300px;gap:16px;padding:16px 24px}
+section{border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0}.wide{grid-column:1/-1}
+h2{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 10px;display:flex;justify-content:space-between;gap:8px}
+input,select,textarea,button{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 9px}
+input,textarea{width:100%}textarea{font-family:var(--mono)}button{cursor:pointer}button:hover{border-color:var(--brand)}
+button.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}ul{list-style:none;margin:0;padding:0;max-height:60vh;overflow:auto}
+li{padding:8px;border-radius:8px;cursor:pointer;display:flex;gap:8px}li:hover,li.on{background:var(--alt)}
+.p{font:12px var(--mono);color:var(--muted)}.note,.t{color:var(--muted);font-size:12px}.t{margin-top:6px}
+.b{display:inline-block;padding:1px 8px;border-radius:99px;font:600 11px var(--mono)}
+.memory{color:var(--mem);background:var(--mem-s)}.postgres{color:var(--pg);background:var(--pg-s)}.unsupported,.failed{color:var(--bad);background:var(--bad-s)}
+.c{border-top:1px solid var(--line);padding:8px 0}.err{color:var(--bad);white-space:pre-wrap}
+dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0}dt{color:var(--muted)}dd{margin:0;text-align:right;font-family:var(--mono);overflow-wrap:anywhere}
+table{border-collapse:collapse;width:100%;font:12px var(--mono);margin-top:8px}td,th{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left}
 </style>
 </head>
 <body>
-<header>
-  <h1>Ticket desk</h1>
-  <select id="org" style="width:auto"></select>
-  <span class="note">Every read goes through Streamgres; the badge says who answered it.</span>
-</header>
+<header><svg id="art"></svg><b>Ticket desk <span>· Streamgres</span></b><select id="org"></select><span class="note">Every read goes through Streamgres; the badge says who answered.</span></header>
 <main>
-  <section>
-    <h2>Queue <span id="queue-trace"></span></h2>
-    <div class="tabs" id="tabs"></div>
-    <ul class="list" id="queue"></ul>
-    <div class="row"><input id="new-title" placeholder="New ticket title"><button id="create">Add</button></div>
-  </section>
-  <section>
-    <h2>Ticket</h2>
-    <div id="ticket" class="note">Pick a ticket.</div>
-  </section>
-  <section>
-    <h2>Streamgres status <button id="writer">Writer off</button></h2>
-    <dl id="status"></dl>
-  </section>
-  <section class="wide">
-    <h2>Raw SQL</h2>
-    <textarea id="sql" rows="2">SELECT id, title, status, priority FROM tickets WHERE org_id = $1 AND priority = $2 ORDER BY id LIMIT 10</textarea>
-    <div class="row"><input id="params" value="[1, 3]" style="max-width:220px" title="Parameters as a JSON list"><button id="run">Run</button><button id="run-twice">Run twice</button></div>
-    <div id="sql-out"></div>
-  </section>
+<section><h2>Queue <span id="qt"></span></h2><div class="row" id="tabs" style="margin:0 0 10px"></div><ul id="queue"></ul>
+<div class="row"><input id="title" placeholder="New ticket title" style="flex:1"><button id="add">Add</button></div></section>
+<section><h2>Ticket</h2><div id="ticket" class="note">Pick a ticket.</div></section>
+<section><h2>Streamgres status <button id="writer">Writer off</button></h2><dl id="status"></dl></section>
+<section class="wide"><h2>Raw SQL</h2><textarea id="sql" rows="2">SELECT id, title, status, priority FROM tickets WHERE org_id = $1 AND priority = $2 ORDER BY id LIMIT 10</textarea>
+<div class="row"><input id="params" value="[1, 3]" style="width:160px" title="Parameters as a JSON list"><button id="run">Run</button><button id="again">Run until memory</button></div><div id="out"></div></section>
 </main>
 <script>
-const $ = (id) => document.getElementById(id);
-const state = { org: 1, status: 'open', ticket: null };
-const esc = (text) => String(text ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const $ = (id) => document.getElementById(id), S = { org: 1, status: 'open', ticket: null };
+const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+const api = async (path, body) => {
+  const r = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const json = await r.json();
+  return r.ok ? json : Promise.reject(json);
+};
+// A pixel-art ticket: each character of the grid is one pixel of the palette.
+const ART = ['..XXXXXXXXXX..', '.XWWWWWWWWWWX.', 'XWWRRWWWWWWWWX', 'XWWRRWWKKKKWWX', '.XWWWWWWWWWWX.', '.XWWWWWWKKWWX.', 'XWWRRWWWWWWWWX', 'XWWRRWWKKKWWWX', '.XWWWWWWWWWWX.', '..XXXXXXXXXX..'];
+const INK = { X: 'var(--ink)', W: 'var(--bg)', R: 'var(--brand)', K: 'var(--muted)' };
+$('art').setAttribute('viewBox', `0 0 ${ART[0].length} ${ART.length}`);
+$('art').innerHTML = ART.flatMap((line, y) => [...line].map((p, x) => INK[p] ? `<rect x="${x}" y="${y}" width="1" height="1" fill="${INK[p]}"/>` : '')).join('');
+// Who answered a read, how long it took and, when not memory, why.
+const badge = (t) => !t ? '' : `<span class="b ${t.served}">${t.served}</span> ${t.took_us < 1000 ? t.took_us + ' µs' : (t.took_us / 1000).toFixed(1) + ' ms'}${t.reason ? ' · ' + esc(t.reason) : ''}`;
+const on = (sel, root, fn) => root.querySelectorAll(sel).forEach((el) => el.onclick = () => fn(el.dataset));
 
-async function api(path, body) {
-  const response = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  const json = await response.json();
-  return response.ok ? json : Promise.reject(json);
+async function queue() {
+  const [q, n] = await Promise.all([api(`/api/orgs/${S.org}/queue?status=${S.status}`), api(`/api/orgs/${S.org}/counts`)]);
+  $('tabs').innerHTML = n.data.map(([s, c]) => `<button data-s="${s}" class="${s === S.status ? 'on' : ''}">${s} ${c}</button>`).join('');
+  on('button', $('tabs'), (d) => { S.status = d.s; queue(); });
+  $('queue').innerHTML = q.data.map((t) => `<li data-id="${t.id}" class="${t.id === S.ticket ? 'on' : ''}"><span class="p">P${t.priority}</span>${esc(t.title)}</li>`).join('') || '<li class="note">Nothing here.</li>';
+  on('li[data-id]', $('queue'), (d) => { S.ticket = +d.id; queue(); ticket(); });
+  $('qt').innerHTML = badge(q.trace);
 }
 
-// One badge for a read: who answered, how long it took and, when not memory, why.
-function badge(trace) {
-  if (!trace) return '';
-  const took = trace.took_us < 1000 ? `${trace.took_us} µs` : `${(trace.took_us / 1000).toFixed(1)} ms`;
-  const why = trace.reason ? ` · ${esc(trace.reason)}` : '';
-  return `<span class="served ${trace.served}">${trace.served}</span> ${took}${why}`;
+async function ticket(note = '') {
+  if (!S.ticket) return;
+  const [t, c] = await Promise.all([api(`/api/tickets/${S.ticket}`), api(`/api/tickets/${S.ticket}/comments`)]);
+  if (!t.data) return $('ticket').innerHTML = '<span class="note">Gone.</span>';
+  const [k, agent] = t.data;
+  $('ticket').innerHTML = `<div style="font-size:16px;font-weight:600">#${k.id} ${esc(k.title)}</div><div class="note">P${k.priority} · ${esc(agent ?? 'unassigned')}</div><div class="t">${badge(t.trace)}</div>
+    <div class="row">${['open', 'pending', 'closed'].map((s) => `<button data-s="${s}" class="${s === k.status ? 'on' : ''}">${s}</button>`).join('')}</div><div class="t">${note}</div>
+    <h2 style="margin-top:16px">Comments <span>${badge(c.trace)}</span></h2>${c.data.map(([m, a]) => `<div class="c"><b>${esc(a ?? 'Customer')}</b> ${esc(m.body)}</div>`).join('') || '<div class="note">No comments.</div>'}
+    <div class="row"><input id="comment" placeholder="Add a comment" style="flex:1"><button id="send">Send</button></div>`;
+  // The write goes to Postgres; the answer says how long memory took to show it.
+  on('button[data-s]', $('ticket'), async (d) => {
+    const { visible_in_memory_ms: ms } = await api(`/api/tickets/${S.ticket}/status`, { status: d.s });
+    queue(); ticket(ms == null ? 'Memory did not show it within 5 s.' : `Written to Postgres; memory showed it ${ms.toFixed(1)} ms later.`);
+  });
+  $('send').onclick = async () => { await api(`/api/tickets/${S.ticket}/comments`, { body: $('comment').value || 'Thanks!' }); ticket(); };
 }
 
-async function loadOrgs() {
-  const { data } = await api('/api/orgs');
-  $('org').innerHTML = data.map((org) => `<option value="${org.id}">${esc(org.name)}</option>`).join('');
-  $('org').onchange = () => { state.org = Number($('org').value); state.ticket = null; refresh(); };
-}
-
-async function loadQueue() {
-  const [queue, counts] = await Promise.all([api(`/api/orgs/${state.org}/queue?status=${state.status}`), api(`/api/orgs/${state.org}/counts`)]);
-  $('tabs').innerHTML = counts.data.map(([status, count]) => `<button data-status="${status}" class="${status === state.status ? 'on' : ''}">${status} ${count}</button>`).join('');
-  $('tabs').querySelectorAll('button').forEach((button) => button.onclick = () => { state.status = button.dataset.status; loadQueue(); });
-  $('queue').innerHTML = queue.data.map((t) => `<li data-id="${t.id}" class="${t.id === state.ticket ? 'picked' : ''}"><span class="pri">P${t.priority}</span>${esc(t.title)}</li>`).join('') || '<li class="note">Nothing here.</li>';
-  $('queue').querySelectorAll('li[data-id]').forEach((li) => li.onclick = () => { state.ticket = Number(li.dataset.id); loadQueue(); loadTicket(); });
-  $('queue-trace').innerHTML = badge(queue.trace);
-}
-
-async function loadTicket() {
-  if (!state.ticket) return;
-  const [ticket, comments] = await Promise.all([api(`/api/tickets/${state.ticket}`), api(`/api/tickets/${state.ticket}/comments`)]);
-  if (!ticket.data) { $('ticket').innerHTML = '<span class="note">Gone.</span>'; return; }
-  const [t, agent] = ticket.data;
-  $('ticket').innerHTML = `
-    <div style="font-size:16px;font-weight:600">#${t.id} ${esc(t.title)}</div>
-    <div class="note">P${t.priority} · ${esc(agent ?? 'unassigned')}</div>
-    <div class="trace">${badge(ticket.trace)}</div>
-    <div class="row">${['open', 'pending', 'closed'].map((s) => `<button data-set="${s}" class="${s === t.status ? 'on' : ''}">${s}</button>`).join('')}</div>
-    <div class="trace" id="visible"></div>
-    <h2 style="margin-top:16px">Comments <span>${badge(comments.trace)}</span></h2>
-    ${comments.data.map(([c, author]) => `<div class="comment"><b>${esc(author ?? 'Customer')}</b> ${esc(c.body)}</div>`).join('') || '<div class="note">No comments.</div>'}
-    <div class="row"><input id="comment" placeholder="Add a comment"><button id="send">Send</button></div>`;
-  $('ticket').querySelectorAll('button[data-set]').forEach((button) => button.onclick = () => setStatus(button.dataset.set));
-  $('send').onclick = async () => { await api(`/api/tickets/${state.ticket}/comments`, { body: $('comment').value || 'Thanks!' }); loadTicket(); };
-}
-
-// The write goes to Postgres; the answer says how long memory took to show it.
-async function setStatus(status) {
-  const { visible_in_memory_ms: ms } = await api(`/api/tickets/${state.ticket}/status`, { status });
-  await Promise.all([loadQueue(), loadTicket()]);
-  $('visible').textContent = ms == null ? 'Memory did not show it within 5 s.' : `Written to Postgres; memory showed it ${ms.toFixed(1)} ms later.`;
-}
-
-async function loadStatus() {
+async function status() {
   const s = await api('/api/status');
-  const facts = { running: s.running, slot: s.slot, lag: s.lag_ms == null ? '—' : `${s.lag_ms.toFixed(0)} ms`, 'kept queries': s.queries, memory: `${(s.memory_bytes / 1024).toFixed(1)} KiB`, 'memory hits': s.memory_hits, fallbacks: s.fallbacks, 'fallback errors': s.fallback_errors, unsupported: s.unsupported, evicted: s.evicted, restarts: s.restarts, 'writer writes': s.writer.writes };
+  const facts = { running: s.running, slot: s.slot, lag: s.lag_ms == null ? '—' : s.lag_ms.toFixed(0) + ' ms', 'kept queries': s.queries, memory: (s.memory_bytes / 1024).toFixed(1) + ' KiB', 'memory hits': s.memory_hits, fallbacks: s.fallbacks, 'fallback errors': s.fallback_errors, unsupported: s.unsupported, evicted: s.evicted, restarts: s.restarts, 'writer writes': s.writer.writes };
   $('status').innerHTML = Object.entries(facts).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
   $('writer').textContent = s.writer.on ? 'Writer on' : 'Writer off';
   $('writer').className = s.writer.on ? 'on' : '';
 }
 
-async function runSql() {
+async function run() {
   let params;
-  try { params = JSON.parse($('params').value || '[]'); } catch { $('sql-out').innerHTML = '<div class="error">Parameters must be a JSON list.</div>'; return; }
+  try { params = JSON.parse($('params').value || '[]'); } catch { return $('out').innerHTML = '<div class="err">Parameters must be a JSON list.</div>'; }
   try {
-    const { data, trace } = await api('/api/sql', { sql: $('sql').value, params });
-    $('sql-out').innerHTML = `<div class="trace">${badge(trace)} · ${data.count} rows</div><table><tr>${data.columns.map((c) => `<th>${esc(c.name)}</th>`).join('')}</tr>${data.rows.map((r) => `<tr>${r.map((v) => `<td>${esc(v === null ? 'NULL' : v)}</td>`).join('')}</tr>`).join('')}</table>`;
-  } catch (failure) {
-    $('sql-out').innerHTML = `<div class="trace">${badge(failure.trace)}</div><div class="error">${esc(failure.kind)}: ${esc(failure.message)}</div>`;
-  }
+    const { data: d, trace } = await api('/api/sql', { sql: $('sql').value, params });
+    $('out').innerHTML = `<div class="t">${badge(trace)} · ${d.count} rows</div><table><tr>${d.columns.map((c) => `<th>${esc(c.name)}</th>`).join('')}</tr>${d.rows.map((r) => `<tr>${r.map((v) => `<td>${esc(v ?? 'NULL')}</td>`).join('')}</tr>`).join('')}</table>`;
+    return trace.served === 'memory';
+  } catch (f) { $('out').innerHTML = `<div class="t">${badge(f.trace)}</div><div class="err">${esc(f.kind)}: ${esc(f.message)}</div>`; return true; }
 }
 
-function refresh() { loadQueue(); loadTicket(); }
-
-$('run').onclick = runSql;
-$('run-twice').onclick = async () => { await runSql(); await runSql(); };
-$('create').onclick = async () => { await api('/api/tickets', { org: state.org, title: $('new-title').value || 'New ticket', priority: 3 }); $('new-title').value = ''; loadQueue(); };
-$('writer').onclick = async () => { await api('/api/writer', { on: !$('writer').classList.contains('on') }); loadStatus(); };
-
-loadOrgs().then(refresh);
-loadStatus();
-setInterval(loadStatus, 1000);
-setInterval(() => { if ($('writer').classList.contains('on')) refresh(); }, 1500);
+$('org').onchange = () => { S.org = +$('org').value; S.ticket = null; $('ticket').innerHTML = '<span class="note">Pick a ticket.</span>'; queue(); };
+$('run').onclick = run;
+// A new query loads for a moment; read it again until memory answers.
+$('again').onclick = async () => { for (let i = 0; i < 10 && !(await run()); i++) await new Promise((r) => setTimeout(r, 200)); };
+$('add').onclick = async () => { await api('/api/tickets', { org: S.org, title: $('title').value || 'New ticket', priority: 3 }); $('title').value = ''; queue(); };
+$('writer').onclick = async () => { await api('/api/writer', { on: !$('writer').classList.contains('on') }); status(); };
+api('/api/orgs').then(({ data }) => { $('org').innerHTML = data.map((o) => `<option value="${o.id}">${esc(o.name)}</option>`).join(''); queue(); });
+status(); setInterval(status, 1000);
+setInterval(() => { if ($('writer').classList.contains('on')) { queue(); ticket(); } }, 1500);
 </script>
 </body>
 </html>

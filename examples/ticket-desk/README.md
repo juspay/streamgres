@@ -30,7 +30,7 @@ nix develop -c cargo run --release
 - Open a queue twice: the first read is answered by Postgres while the query loads, the next ones by memory. Every read shows its badge and time.
 - Change a ticket's status: the page says how long memory took to show the write.
 - Turn the writer on and watch the queues and the status panel follow Postgres.
-- Run raw SQL with parameters, such as `SELECT id, title FROM tickets WHERE org_id = $1` with `[1]`. Run it twice to see memory answer. A statement Streamgres cannot answer, such as one with `GROUP BY`, comes back as an `unsupported` error.
+- Run raw SQL with parameters, such as `SELECT id, title FROM tickets WHERE org_id = $1` with `[1]`. Press "Run until memory" to read it again until memory answers, which takes about half a second for a new query. A statement Streamgres cannot answer, such as one with `GROUP BY`, comes back as an `unsupported` error.
 
 ## What it uses
 
