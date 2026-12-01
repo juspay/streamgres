@@ -19,7 +19,7 @@ include = [
     "README.md",
     "LICENSE",
     "scripts/sql/ddl-triggers.sql",
-    "tests/streamgres_queries/catalog.rs",
+    "tests/conformance/catalog.rs",
 ]
 
 [package.metadata.docs.rs]
@@ -159,24 +159,62 @@ required-features = ["server"]
 name = "load"
 required-features = ["server"]
 
+# tests/unit, tests/scenarios and tests/conformance are found by Cargo (a folder with main.rs).
+# tests/live: one binary per file, needing Postgres (`STREAMGRES_PG_DSN`); separate so their setups never race.
+
 [[test]]
-name = "diesel_load_and_sync"
+name = "live_pg"
+path = "tests/live/pg.rs"
+
+[[test]]
+name = "live_library"
+path = "tests/live/library.rs"
+
+[[test]]
+name = "live_library_stress"
+path = "tests/live/library_stress.rs"
+
+[[test]]
+name = "live_library_joins"
+path = "tests/live/library_joins.rs"
+
+[[test]]
+name = "live_library_authorization"
+path = "tests/live/library_authorization.rs"
+
+[[test]]
+name = "live_library_sampling"
+path = "tests/live/library_sampling.rs"
+
+[[test]]
+name = "live_library_startup"
+path = "tests/live/library_startup.rs"
+
+[[test]]
+name = "live_diesel_load_and_sync"
+path = "tests/live/diesel_load_and_sync.rs"
 required-features = ["diesel"]
 
 [[test]]
-name = "diesel_sync_load"
+name = "live_diesel_sync_load"
+path = "tests/live/diesel_sync_load.rs"
 required-features = ["diesel"]
 
 [[test]]
-name = "diesel_stress"
+name = "live_diesel_stress"
+path = "tests/live/diesel_stress.rs"
 required-features = ["diesel"]
 
+# tests/perf: timings printed by ignored tests, run with `-- --ignored --nocapture`.
+
 [[test]]
-name = "plan_sizes"
+name = "perf_engine_cost"
+path = "tests/perf/engine_cost.rs"
 required-features = ["server"]
 
 [[test]]
-name = "engine_cost"
+name = "perf_plan_sizes"
+path = "tests/perf/plan_sizes.rs"
 required-features = ["server"]
 
 [profile.release]

@@ -8,7 +8,7 @@
 //! time yet be polled only a few times: the caller slept until
 //! Streamgres's runtime woke it, instead of polling in a loop.
 //!
-//! Set `STREAMGRES_PG_DSN` (as for `tests/library_live.rs`); without it every test
+//! Set `STREAMGRES_PG_DSN` (as for `tests/live/library.rs`); without it every test
 //! here is skipped. It lives in the crate because it drives reads with the crate's own `block_on`.
 
 use std::future::{Future, IntoFuture};

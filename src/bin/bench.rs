@@ -79,7 +79,7 @@ use streamgres::sync::pg::{PgStorage, PgStream};
 use streamgres::sync::{Local, Position, Runtime, Snapshot, Storage, StorageError};
 
 /// The production-app catalog shared with the query scenario tests.
-#[path = "../../tests/streamgres_queries/catalog.rs"]
+#[path = "../../tests/conformance/catalog.rs"]
 #[allow(dead_code)]
 mod workload;
 
