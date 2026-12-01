@@ -7,6 +7,7 @@ use std::time::Duration;
 
 /// How long a query is kept after its last read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum Ttl {
     /// Freed at the first sweep after its last read.
     Immediate,

@@ -26,6 +26,7 @@ impl std::fmt::Display for QueryId {
 
 /// Who answered a read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Served {
     /// Memory: the query was kept and its rows ready.
     Memory,
