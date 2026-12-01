@@ -253,7 +253,7 @@ let rows = sg
 The first read of a query goes to Postgres while Streamgres loads it; later
 reads come from memory and stay current from the change feed. `.with_trace()`
 on a read says who answered and why, `sg.status()` reports the engine's health,
-and `streamgres-diesel` makes the same call on a Diesel query. See
+and with the `diesel` feature, `streamgres::diesel::LoadAndSync` makes the same call on a Diesel query. See
 [docs/library-decisions.md](docs/library-decisions.md).
 
 ### Using the engine directly

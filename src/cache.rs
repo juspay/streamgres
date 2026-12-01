@@ -36,7 +36,9 @@ use std::time::{Duration, Instant};
 
 pub(crate) use crate::sync::pg::connections::Bind;
 pub use crate::sync::pg::connections::SessionError;
-pub use api::{Config, Error, LoadAndSync, Op, Param, Sql, Streamgres, WithTrace, block_on};
+#[cfg(any(feature = "diesel", test))]
+pub(crate) use api::block_on;
+pub use api::{Config, Error, LoadAndSync, Op, Param, Sql, Streamgres, WithTrace};
 pub(crate) use config::CacheConfig;
 pub use config::Ttl;
 pub(crate) use engine::{Engine, EngineError, Instance, SendFuture, Serve, TypeOid};
@@ -700,6 +702,11 @@ impl Drop for Cache {
         self.shared.stop();
     }
 }
+
+#[cfg(test)]
+mod live_types;
+#[cfg(test)]
+mod live_wait;
 
 #[cfg(test)]
 mod lifecycle_tests {

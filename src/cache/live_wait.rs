@@ -8,8 +8,8 @@
 //! time yet be polled only a few times: the caller slept until
 //! Streamgres's runtime woke it, instead of polling in a loop.
 //!
-//! Set `STREAMGRES_PG_DSN` (as for `library_live`); without it every test
-//! here is skipped.
+//! Set `STREAMGRES_PG_DSN` (as for `tests/library_live.rs`); without it every test
+//! here is skipped. It lives in the crate because it drives reads with the crate's own `block_on`.
 
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
@@ -18,7 +18,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use streamgres::{Config, Rows, Served, Sql, Streamgres, Trace, block_on};
+use crate::cache::block_on;
+use crate::{Config, Rows, Served, Sql, Streamgres, Trace};
 
 /// How long the slow miss waits in Postgres.
 const SLEEP: Duration = Duration::from_millis(500);

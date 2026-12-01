@@ -28,7 +28,8 @@ use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use streamgres_diesel::{LoadAndSync, Streamgres};
+use streamgres::Streamgres;
+use streamgres::diesel::LoadAndSync;
 use telemetry::{Telemetry, lock};
 use tokio::sync::Semaphore;
 
@@ -445,7 +446,7 @@ async fn named_query(
 }
 
 /// Streamgres's status as JSON.
-fn status_json(status: &streamgres_diesel::Status) -> Value {
+fn status_json(status: &streamgres::Status) -> Value {
     json!({
         "running": status.running,
         "instance": status.slot,
@@ -531,7 +532,7 @@ async fn organizations(State(app): State<Arc<App>>) -> Result<Json<Vec<Organizat
             .select(Organization::as_select())
             .order(schema::organizations::id)
             .load_and_sync(&app.lib)
-            .ttl(streamgres_diesel::Ttl::Forever)
+            .ttl(streamgres::Ttl::Forever)
             .await?,
     ))
 }

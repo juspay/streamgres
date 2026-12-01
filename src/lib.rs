@@ -65,8 +65,8 @@ pub use cache::{
     Column, Config, Error, LoadAndSync, Op, Param, Row, Rows, Served, SessionError, Sql, Status,
     Streamgres, Trace, Ttl, WithTrace,
 };
-#[doc(hidden)]
-pub use cache::block_on;
+#[cfg(feature = "diesel")]
+pub mod diesel;
 #[cfg(feature = "server")]
 pub mod client;
 mod compose;

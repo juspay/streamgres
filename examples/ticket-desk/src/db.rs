@@ -12,7 +12,7 @@ use diesel::QueryResult;
 use diesel_async::pooled_connection::AsyncDieselConnectionManager;
 use diesel_async::pooled_connection::bb8::{self, PooledConnection};
 use diesel_async::{AsyncPgConnection, SimpleAsyncConnection};
-use streamgres_diesel::{Config, Streamgres};
+use streamgres::{Config, Streamgres};
 
 use crate::seed;
 

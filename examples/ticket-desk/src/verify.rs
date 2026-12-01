@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use streamgres_diesel::Streamgres;
+use streamgres::Streamgres;
 
 use crate::db::Pool;
 use crate::queries::{self, Answer, Expected, Lookup, Route};

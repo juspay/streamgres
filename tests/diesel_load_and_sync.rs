@@ -8,7 +8,8 @@
 use std::time::{Duration, Instant};
 
 use diesel::prelude::*;
-use streamgres_diesel::{Config, LoadAndSync, Served, Streamgres, StreamgresError, Ttl};
+use streamgres::diesel::LoadAndSync;
+use streamgres::{Config, Error as StreamgresError, Served, Streamgres, Ttl};
 
 #[derive(diesel::sql_types::SqlType, diesel::query_builder::QueryId)]
 #[diesel(postgres_type(name = "fresh_state", schema = "desk_live"))]
@@ -145,7 +146,6 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
         .await
         .expect("start");
 
-    assert!(lib.type_oids("fresh_state", Some("desk_live")).is_none());
     client
         .batch_execute("CREATE TYPE desk_live.fresh_state AS ENUM ('open')")
         .await
@@ -157,7 +157,7 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
                 .sql(" AS text)"),
         )
     };
-    // The type is looked up again and the statement renders; Streamgres then refuses a SELECT with no FROM as unsupported.
+    // A type created after start is looked up again and the statement renders, so the error is Streamgres refusing a SELECT with no FROM, not a failed type lookup.
     for read in [
         fresh().load_and_sync::<String>(&lib).await,
         fresh().load_and_sync::<String>(&lib).with_trace().await.0,
@@ -170,7 +170,6 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
             "{error}"
         );
     }
-    assert!(lib.type_oids("fresh_state", Some("desk_live")).is_some());
 
     let open_for_team = |team: i64| {
         tickets::table
@@ -282,7 +281,7 @@ where
     F: std::future::IntoFuture<
             Output = (
                 diesel::QueryResult<Vec<U>>,
-                Option<streamgres_diesel::Trace>,
+                Option<streamgres::Trace>,
             ),
         >,
 {

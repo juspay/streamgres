@@ -1,10 +1,10 @@
-//! Diesel queries answered by an embedded [`Streamgres`].
+//! Diesel queries answered by an embedded [`Streamgres`], behind the `diesel` feature.
 //!
 //! [`LoadAndSync::load_and_sync`] goes where `.load(&mut conn)` would on a
 //! query an application wants kept in memory:
 //!
 //! ```ignore
-//! use streamgres_diesel::LoadAndSync;
+//! use streamgres::diesel::LoadAndSync;
 //!
 //! let configs: Vec<MerchantConfig> = merchant_config::table
 //!     .filter(merchant_config::merchant_id.eq(&merchant_id))
@@ -34,12 +34,7 @@
 //! known SQLSTATE values to Diesel's corresponding database error kinds.
 //! Other Streamgres failures, including timeouts and cancellations, are
 //! boxed in `diesel::result::Error::QueryBuilderError` and can be
-//! downcast to [`StreamgresError`].
-
-pub use ::diesel;
-pub use streamgres::{
-    Config, Error as StreamgresError, Op, Served, SessionError, Status, Streamgres, Trace, Ttl,
-};
+//! downcast to [`crate::Error`].
 
 mod row;
 
@@ -50,18 +45,19 @@ use std::num::NonZeroU32;
 use std::panic::Location;
 use std::pin::Pin;
 
-use diesel::deserialize::FromSqlRow;
-use diesel::pg::{
+use ::diesel::deserialize::FromSqlRow;
+use ::diesel::pg::{
     FailedToLookupTypeError, Pg, PgMetadataCacheKey, PgMetadataLookup, PgQueryBuilder,
     PgTypeMetadata,
 };
-use diesel::query_builder::bind_collector::RawBytesBindCollector;
-use diesel::query_builder::{AsQuery, QueryBuilder, QueryFragment, QueryId};
-use diesel::query_dsl::CompatibleType;
-use diesel::result::{DatabaseErrorKind, Error, QueryResult};
-use streamgres::{Rows, Sql, block_on};
+use ::diesel::query_builder::bind_collector::RawBytesBindCollector;
+use ::diesel::query_builder::{AsQuery, QueryBuilder, QueryFragment, QueryId};
+use ::diesel::query_dsl::CompatibleType;
+use ::diesel::result::{DatabaseErrorKind, Error, QueryResult};
 
-use crate::row::CachedRow;
+use crate::cache::block_on;
+use crate::{Error as StreamgresError, Rows, SessionError, Sql, Streamgres, Trace, Ttl};
+use row::CachedRow;
 
 /// Reading a Diesel query through Streamgres.
 pub trait LoadAndSync: AsQuery + Sized {
@@ -142,7 +138,7 @@ impl<'a, ST, U> Load<'a, ST, U> {
         sql: Sql,
         ttl: Option<Ttl>,
         at: &'static Location<'static>,
-    ) -> streamgres::LoadAndSync<'a> {
+    ) -> crate::LoadAndSync<'a> {
         let read = lib.load_and_sync(sql).called_at(at);
         match ttl {
             Some(ttl) => read.ttl(ttl),

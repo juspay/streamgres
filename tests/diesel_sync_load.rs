@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
-use streamgres_diesel::{Config, LoadAndSync, Served, Streamgres, Ttl};
+use streamgres::diesel::LoadAndSync;
+use streamgres::{Config, Served, Streamgres, Ttl};
 
 diesel::table! {
     desk_sync.tickets (id) {

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/streamgres-diesel", "examples/ticket-desk"]
+members = ["examples/ticket-desk"]
 
 [package]
 name = "streamgres"
@@ -25,7 +25,9 @@ include = [
 # with no HTTP stack, no WebSocket server, no profiler, no allocator of its own.
 # The `server` feature adds the Zero sync protocol over WebSockets, telemetry
 # export, continuous profiling, and the `server`, `bench` and `load` binaries.
+# The `diesel` feature adds `streamgres::diesel`: `.load_and_sync(&sg)` on a Diesel query.
 default = []
+diesel = ["dep:diesel"]
 server = [
     "dep:axum",
     "dep:libc",
@@ -125,6 +127,13 @@ jemalloc_pprof = { version = "0.9", optional = true }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"], optional = true }
 log = "0.4"
 
+# The Diesel adapter (`src/diesel.rs`): a cached row implements Diesel's `Row`, which needs the third-party backend interface, so the version is pinned exactly.
+diesel = { version = "=2.3.14", default-features = false, features = ["postgres_backend", "i-implement-a-third-party-backend-and-opt-into-breaking-changes"], optional = true }
+
+[dev-dependencies]
+# The synchronous Diesel test writes through `diesel::PgConnection`, which links libpq.
+diesel = { version = "=2.3.14", features = ["postgres"] }
+
 # Limited debug info in the release binary, so a profile's frames name
 # the functions inlined into their callers by their full paths
 # (`ivm::multi::MultiTableIVM::incremental_update`): line
@@ -142,6 +151,14 @@ required-features = ["server"]
 [[bin]]
 name = "load"
 required-features = ["server"]
+
+[[test]]
+name = "diesel_load_and_sync"
+required-features = ["diesel"]
+
+[[test]]
+name = "diesel_sync_load"
+required-features = ["diesel"]
 
 [[test]]
 name = "plan_sizes"

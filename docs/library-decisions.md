@@ -1,6 +1,6 @@
 # Streamgres library: implementation decisions
 
-The library is one call, `load_and_sync`, in the core crate and in the Diesel adapter. This file records how that call behaves, what is set in `Config`, how queries are kept and evicted, which connections it uses, what the engine answers exactly, and how a read is traced. Each decision says what it is, why, and what it costs. The questions still open are listed at the end.
+The library is one call, `load_and_sync`, on SQL and, with the `diesel` feature, on a Diesel query. This file records how that call behaves, what is set in `Config`, how queries are kept and evicted, which connections it uses, what the engine answers exactly, and how a read is traced. Each decision says what it is, why, and what it costs. The questions still open are listed at the end.
 
 ## 1. Shape
 
@@ -8,19 +8,20 @@ The library is one call, `load_and_sync`, in the core crate and in the Diesel ad
 |---|---|---|
 | `Config`, `Streamgres`, `Sql`, `Param`, `LoadAndSync`, `WithTrace`, `Op`, `Rows`, `Row`, `Column`, `Ttl`, `Error`, `SessionError`, `Status` | `src/cache/api.rs`, `config.rs`, `rows.rs`, `metrics.rs`, `src/sync/pg/connections.rs` | Public, at the crate root (`streamgres::…`); the `cache` module is private |
 | `Trace`, `Served` | `src/cache/inspect.rs` | Public |
-| `Sql::bind_raw`, `LoadAndSync::called_at`, `Streamgres::type_oids`, `Streamgres::refresh_types`, `Rows::raw`, `Row::cells`, `block_on` | `src/cache/api.rs`, `rows.rs` | `#[doc(hidden)]`: for the Diesel adapter only, until it moves into this crate |
+| `Sql::bind_raw`, `LoadAndSync::called_at`, `Streamgres::type_oids`, `Streamgres::refresh_types`, `Rows::raw`, `Row::cells`, `block_on` | `src/cache/api.rs`, `rows.rs` | `pub(crate)`: for the Diesel adapter |
 | Streamgres's own pool and connections: `Session`, `Lease`, `OwnPool` | `src/sync/pg/connections.rs` | Private to the library API |
 | The query cache: kept queries, ttl, budgets, reuse, admission, encoding | `src/cache.rs`, `src/cache/state.rs`, `rows.rs`, `parse.rs`, `local.rs`, `reader.rs` | Private |
 | Result composition: joins, post-filters, ordering, projection, paging | `src/compose.rs` | Private |
 | The seam to the engine: `trait Engine`, `Instance`, the supervisor | `src/cache/engine.rs` | `pub(crate)` |
 | The Postgres engine behind the seam: start, feed, slot, sampling, origin reads | `src/sync/embed.rs` (`PgEngine`) | Private |
-| Diesel adapter: `q.load_and_sync(&sg)` (`.await` it, or `.wait()`), `.with_trace()` | `crates/streamgres-diesel` | Public crate |
+| Diesel adapter: `q.load_and_sync(&sg)` (`.await` it, or `.wait()`), `.with_trace()` | `src/diesel.rs`, `src/diesel/row.rs` | Public as `streamgres::diesel`, behind the `diesel` feature |
 | Ticket desk: the adapter's showcase and test bed | `examples/ticket-desk` | Example |
 
 - The cache reaches the engine only through `trait Engine`. It imports nothing from the engine's threads, feed or storage.
 - The cache uses two pure Postgres helpers: the binary codec (`sync::pg::binary`, for encoding rows) and SQL quoting (`sync::pg::sql`, for the reader check).
 - `compose` has no cache, Postgres or client dependency. It uses the engine's values, query plan and comparison rules, and takes its budgets from the caller. A future client can reuse it without copying the join algorithm. There is no public composer trait.
-- The adapter uses only the public API. Rows reach it as Postgres binary bytes, and Diesel's own `FromSql` decodes them.
+- The adapter uses the public API plus the crate-private items above. Rows reach it as Postgres binary bytes, and Diesel's own `FromSql` decodes them.
+- The `diesel` feature pins Diesel exactly (`=2.3.14`), because a cached row implements Diesel's third-party backend interface, which Diesel may change in any release. An application that turns it on uses that Diesel version.
 - `trait Engine` is private. It is not the public `Storage` / `Replication` / `Client` traits planned for the engine refactor, and does not commit to their shape.
 
 ## 2. The call
@@ -200,7 +201,7 @@ let cfg: Vec<MerchantConfig> = merchant_config::table
 | `Timeout` | Postgres cancelled it for `statement_timeout`, or a Streamgres deadline (the fallback's 10 s) passed | Streamgres's own deadlines always. Postgres's: told from a cancel request by its message, best effort for an untranslated server. |
 | `Cancelled` | Postgres cancelled it on request (`pg_cancel_backend`, a client cancel) | As for `Timeout`: both share SQLSTATE 57014. |
 | `Other` | The connection, protocol, pool or task | This category does not determine whether retrying will help. |
-Diesel reads continue to return `QueryResult`. Known SQLSTATE values map to the corresponding Diesel database error kinds. Other Streamgres failures, including timeouts and cancellations, are boxed inside `QueryBuilderError` as a downcastable `StreamgresError`.
+Diesel reads continue to return `QueryResult`. Known SQLSTATE values map to the corresponding Diesel database error kinds. Other Streamgres failures, including timeouts and cancellations, are boxed inside `QueryBuilderError` as a downcastable `streamgres::Error`.
 
 ## 7. Fallback
 
