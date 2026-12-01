@@ -64,8 +64,10 @@ pub trait LoadAndSync: AsQuery + Sized {
     /// The rows `.load(conn)` would return. When Streamgres keeps the
     /// query they come from memory; when it does not yet, it loads the
     /// query, answers from its rows and keeps them current from then on,
-    /// until the query has gone unread for its ttl ([`Load::ttl`]). A
-    /// query Streamgres cannot answer goes to its fallback.
+    /// until the query has gone unread for its ttl ([`Load::ttl`]). A query
+    /// Streamgres can never answer is an error, `QueryBuilderError` with
+    /// [`Error::Unsupported`](crate::Error::Unsupported) inside, and never
+    /// reaches Postgres.
     #[track_caller]
     fn load_and_sync<'a, U>(self, lib: &'a Streamgres) -> Load<'a, Self::SqlType, U>
     where
@@ -99,7 +101,7 @@ pub struct Load<'a, ST, U> {
 
 impl<'a, ST, U> Load<'a, ST, U> {
     /// Keeps the query this long after its last read, overriding the
-    /// table's ttl and the default.
+    /// default ttl.
     pub fn ttl(mut self, ttl: impl Into<Ttl>) -> Self {
         self.ttl = Some(ttl.into());
         self

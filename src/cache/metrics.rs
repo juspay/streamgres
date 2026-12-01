@@ -51,6 +51,15 @@ impl Counters {
 }
 
 /// Streamgres's health in one call ([`super::Streamgres::status`]): counters since it started, and its state now.
+///
+/// ```no_run
+/// # fn report(sg: &streamgres::Streamgres) {
+/// let status = sg.status();
+/// if !status.running || status.lag.is_some_and(|lag| lag.as_secs() > 2) {
+///     eprintln!("reads are going to Postgres: {status:?}");
+/// }
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Status {

@@ -71,6 +71,15 @@ impl std::error::Error for Error {
 
 /// A statement and its bind values, each sent in Postgres's binary
 /// format with its type.
+///
+/// ```
+/// use streamgres::Sql;
+///
+/// let sql = Sql::new("SELECT id, title FROM tickets WHERE org_id = $1 AND status = $2")
+///     .bind(7i64)
+///     .bind("open");
+/// assert_eq!(sql.text(), "SELECT id, title FROM tickets WHERE org_id = $1 AND status = $2");
+/// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct Sql {
     text: String,
@@ -122,7 +131,10 @@ impl Sql {
 }
 
 /// A value [`Sql::bind`] takes: its type's OID and its binary form.
+///
+/// Implemented for `i16`, `i32`, `i64`, `f32`, `f64`, `bool`, `&str` and `String`.
 pub trait Param {
+    /// The OID of the value's Postgres type, and the value in that type's binary format; `None` is `NULL`.
     fn encode(self) -> (u32, Option<Vec<u8>>);
 }
 
@@ -175,6 +187,20 @@ const TYPES_EVERY: Duration = Duration::from_millis(250);
 const TYPES_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Streamgres's settings: plain values, nothing connects until [`Streamgres::start`].
+///
+/// Only the database URL is required; every other setting has a default.
+///
+/// ```
+/// use std::time::Duration;
+/// use streamgres::Config;
+///
+/// let config = Config::new("postgres://app@localhost/app")
+///     .schemas(["public", "billing"])
+///     .max_connections(8)
+///     .max_memory(256 << 20)
+///     .default_ttl(Duration::from_secs(300))
+///     .start_timeout(Duration::from_secs(30));
+/// ```
 #[derive(Clone)]
 #[must_use]
 pub struct Config {
@@ -237,6 +263,18 @@ impl Config {
 /// asked for current from Postgres's change feed, and the reads answered
 /// from them. Cheap to clone; every clone shares one engine. Dropping the last handle
 /// requests shutdown without waiting. Call [`Self::shutdown`] to await cleanup.
+///
+/// ```no_run
+/// use streamgres::{Config, Sql, Streamgres};
+///
+/// # async fn run() -> Result<(), streamgres::Error> {
+/// let sg = Streamgres::start(Config::new("postgres://app@localhost/app")).await?;
+/// let rows = sg.load_and_sync(Sql::new("SELECT id FROM tickets WHERE org_id = $1").bind(7i64)).await?;
+/// println!("{} tickets", rows.len());
+/// sg.shutdown().await;
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct Streamgres {
     inner: Arc<Inner>,
@@ -341,8 +379,10 @@ impl Streamgres {
     /// goes to the fallback, as does every read until the query has
     /// loaded; from then on the engine keeps its rows current and reads
     /// come from memory, until the query has gone unread for its ttl
-    /// ([`LoadAndSync::ttl`]). A statement the engine cannot answer, or a
-    /// read while it is not ready, goes to the fallback.
+    /// ([`LoadAndSync::ttl`]). A read while the engine is not ready goes to
+    /// the fallback; a statement Streamgres can never answer, such as one
+    /// with `GROUP BY` or a function, is [`Error::Unsupported`] and never
+    /// reaches Postgres.
     #[track_caller]
     pub fn load_and_sync(&self, sql: Sql) -> LoadAndSync<'_> {
         LoadAndSync {
@@ -690,7 +730,7 @@ impl Streamgres {
     }
 }
 
-/// A read of [`Streamgres::load_and_sync`]: await it for the rows.
+/// A read of [`Streamgres::load_and_sync`]: await it for the rows, or [`LoadAndSync::wait`] for them in synchronous code.
 #[must_use = "a read does nothing until it is awaited"]
 pub struct LoadAndSync<'a> {
     lib: &'a Streamgres,
@@ -716,6 +756,18 @@ impl<'a> LoadAndSync<'a> {
     }
 
     /// The read with its [`Trace`]: who answered it, why memory did not if it did not, and how long it took; the trace comes back whether the read succeeded or not.
+    ///
+    /// ```no_run
+    /// # async fn run(sg: streamgres::Streamgres) {
+    /// use streamgres::{Served, Sql};
+    ///
+    /// let (rows, trace) = sg.load_and_sync(Sql::new("SELECT id FROM tickets")).with_trace().await;
+    /// if trace.served != Served::Memory {
+    ///     println!("{trace}");
+    /// }
+    /// # let _ = rows;
+    /// # }
+    /// ```
     pub fn with_trace(self) -> WithTrace<'a> {
         WithTrace(self)
     }
@@ -727,6 +779,18 @@ impl<'a> LoadAndSync<'a> {
     /// For synchronous code only: in async code, a `LocalSet` included, use
     /// `.await`. Tokio panics when a read that must wait blocks inside a
     /// `LocalSet` on a multi-thread runtime.
+    ///
+    /// ```no_run
+    /// use streamgres::{Config, Sql, Streamgres};
+    ///
+    /// # fn run() -> Result<(), streamgres::Error> {
+    /// let sg = Streamgres::start(Config::new("postgres://app@localhost/app")).wait()?;
+    /// let rows = sg.load_and_sync(Sql::new("SELECT id FROM tickets")).wait()?;
+    /// # let _ = rows;
+    /// sg.shutdown().wait();
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn wait(self) -> Result<Rows, Error> {
         block_on(self.into_future())
     }

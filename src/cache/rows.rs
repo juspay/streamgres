@@ -93,6 +93,17 @@ impl Column {
 /// The rows a read returns, each value in Postgres's binary format for
 /// its column's type: the same bytes Postgres sends for the statement,
 /// whether the rows came from memory or from Postgres.
+///
+/// ```no_run
+/// # fn decode(rows: streamgres::Rows) {
+/// // `SELECT id, title FROM tickets`: an `int8` and a `text` column.
+/// for row in rows.iter() {
+///     let id = row.bytes(0).map(|bytes| i64::from_be_bytes(bytes.try_into().unwrap()));
+///     let title = row.bytes(1).map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+///     println!("{id:?} {title:?}");
+/// }
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rows {
     columns: Arc<[Column]>,
