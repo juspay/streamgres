@@ -2231,7 +2231,7 @@ mod tests {
         if let Some(result) = result {
             columns.push((
                 ColumnName::from("result"),
-                Value::Json(JsonText::standard_only(result.to_owned())),
+                Value::json(JsonText::standard_only(result.to_owned())),
             ));
         }
         (

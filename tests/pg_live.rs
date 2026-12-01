@@ -1052,7 +1052,7 @@ fn a_json_column_is_filtered_by_value() {
                 Where::condition(
                     column,
                     ComparisonOperator::EQ,
-                    streamgres::model::Value::Json(streamgres::model::JsonText::standard_only(
+                    streamgres::model::Value::json(streamgres::model::JsonText::standard_only(
                         streamgres::sync::pg::text::jsonb_text(&literal),
                     )),
                 ),
@@ -1088,7 +1088,7 @@ fn a_json_column_is_filtered_by_value() {
                 assert_eq!(storage.count(&alone, 10).await.expect("count"), 1);
                 assert_eq!(
                     read.rows[0].1.data.get(&ColumnName::from(column)),
-                    Some(&Value::Json(JsonText::standard_only(
+                    Some(&Value::json(JsonText::standard_only(
                         streamgres::sync::pg::text::jsonb_text(&literal)
                     ))),
                     "the {column} cell a read brings back is the text the literal was given"
@@ -1111,7 +1111,7 @@ fn a_json_column_is_filtered_by_value() {
             .cloned();
         assert_eq!(
             cell,
-            Some(Value::Json(JsonText::standard_only(
+            Some(Value::json(JsonText::standard_only(
                 "{\"a\": \"x\", \"b\": [1, 2]}".to_owned()
             ))),
             "the cell a read brings back is the text the literal was given"
@@ -1977,12 +1977,12 @@ fn every_type_reads_the_same_from_a_snapshot_and_the_feed() {
         );
         assert_eq!(
             cell("j"),
-            Value::Json(JsonText::standard_only("{\"a\": 2, \"b\": 1.5}".to_owned()))
+            Value::json(JsonText::standard_only("{\"a\": 2, \"b\": 1.5}".to_owned()))
         );
         assert!(matches!(cell("j"), Value::Json(json) if json.text() == "{ \"b\":1.50, \"a\":2 }"));
         assert_eq!(
             cell("jb"),
-            Value::Json(JsonText::standard_only("{\"a\": 1.5}".to_owned()))
+            Value::json(JsonText::standard_only("{\"a\": 1.5}".to_owned()))
         );
         assert!(matches!(cell("jb"), Value::Json(json) if json.text() == "{\"a\": 1.50}"));
         let micros = |text: &str| {

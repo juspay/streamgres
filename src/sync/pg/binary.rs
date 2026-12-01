@@ -197,7 +197,7 @@ pub(crate) fn decode_source(
             return Err(fail("unknown jsonb version"));
         }
         let body = utf8(body).map_err(|_| fail("not UTF-8"))?;
-        return Ok(Value::Json(JsonText::new(
+        return Ok(Value::json(JsonText::new(
             text::standard_json(body).into_owned(),
             body,
         )));
@@ -224,7 +224,7 @@ pub fn decode_scalar(type_oid: u32, bytes: &[u8], money_scale: u8) -> Result<Val
         oid::UUID => Value::String(uuid_text(&fixed::<16>(bytes, type_oid)?)),
         oid::JSON => {
             let stored = utf8(bytes).map_err(|_| fail("not UTF-8"))?;
-            Value::Json(JsonText::new(text::json_as_jsonb(stored), stored))
+            Value::json(JsonText::new(text::json_as_jsonb(stored), stored))
         }
         oid::JSONB => {
             let (version, body) = bytes.split_first().ok_or(fail("empty"))?;
@@ -235,7 +235,7 @@ pub fn decode_scalar(type_oid: u32, bytes: &[u8], money_scale: u8) -> Result<Val
             // Bind bytes are JSON input, not necessarily jsonb_send output.
             // Canonicalize keys, whitespace and exact decimal numbers alike.
             let standard = text::jsonb_input(body).map_err(fail)?;
-            Value::Json(JsonText::new(standard, body))
+            Value::json(JsonText::new(standard, body))
         }
         oid::TIMESTAMP | oid::TIMESTAMPTZ => {
             Value::Timestamp(Timestamp(i64::from_be_bytes(fixed::<8>(bytes, type_oid)?)))
@@ -258,8 +258,8 @@ fn raw(type_oid: u32, bytes: &[u8], money_scale: u8) -> Value {
     let bytes = Bytes::copy_from_slice(bytes);
     let text = client_text(type_oid, bytes.as_ref(), money_scale);
     match text {
-        Some(text) => Value::Raw(Raw::with_text(type_oid, bytes, text)),
-        None => Value::Raw(Raw::new(type_oid, bytes)),
+        Some(text) => Value::raw(Raw::with_text(type_oid, bytes, text)),
+        None => Value::raw(Raw::new(type_oid, bytes)),
     }
 }
 
@@ -653,11 +653,11 @@ mod tests {
         let jsonb = [&[JSONB_VERSION][..], b"{\"a\": 1.50}"].concat();
         assert_eq!(
             decode_scalar(oid::JSONB, &jsonb).unwrap(),
-            Value::Json(crate::model::JsonText::standard_only("{\"a\": 1.5}".into()))
+            Value::json(crate::model::JsonText::standard_only("{\"a\": 1.5}".into()))
         );
         assert_eq!(
             decode_scalar(oid::JSON, b"{ \"b\":2, \"a\":1 }").unwrap(),
-            Value::Json(crate::model::JsonText::standard_only(
+            Value::json(crate::model::JsonText::standard_only(
                 "{\"a\": 1, \"b\": 2}".into()
             ))
         );
@@ -681,7 +681,7 @@ mod tests {
             let value = decode_scalar(oid::JSONB, &bytes).unwrap();
             assert_eq!(
                 value,
-                Value::Json(JsonText::standard_only(expected.to_owned()))
+                Value::json(JsonText::standard_only(expected.to_owned()))
             );
             assert_eq!(encode(&value, oid::JSONB).unwrap(), bytes);
         }
@@ -695,7 +695,7 @@ mod tests {
         let text = format!("[{}]", vec!["1e100000"; 20].join(","));
         let bytes = [&[1][..], text.as_bytes()].concat();
         assert!(decode_scalar(oid::JSONB, &bytes).is_err());
-        let value = Value::Json(JsonText::new("1".into(), "1e100000"));
+        let value = Value::json(JsonText::new("1".into(), "1e100000"));
         let bytes = encode_array(&vec![value; 20], oid::JSONB).unwrap();
         assert!(decode(&ValueType::List(Box::new(ValueType::Json)), 3807, &bytes).is_err());
     }
@@ -741,7 +741,7 @@ mod tests {
         let interval = [0u8; 16];
         assert_eq!(
             round_trip(1186, &interval),
-            Value::Raw(Raw::new(1186, Bytes::copy_from_slice(&interval)))
+            Value::raw(Raw::new(1186, Bytes::copy_from_slice(&interval)))
         );
         assert_eq!(
             decode(&ValueType::String, 99_999, b"open").unwrap(),

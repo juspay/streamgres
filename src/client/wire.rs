@@ -473,7 +473,7 @@ mod tests {
         use crate::model::Raw;
         use bytes::Bytes;
 
-        let interval = Value::Raw(Raw::with_text(
+        let interval = Value::raw(Raw::with_text(
             1186,
             Bytes::from(
                 [
@@ -493,7 +493,7 @@ mod tests {
             serde_json::json!("1 year 2 days 03:04:05")
         );
 
-        let unknown = Value::Raw(Raw::new(999_999, Bytes::from_static(&[1, 2, 3])));
+        let unknown = Value::raw(Raw::new(999_999, Bytes::from_static(&[1, 2, 3])));
         out.clear();
         write_value(&mut out, &unknown, None);
         assert_eq!(out, b"null", "a type with no text is not made up");

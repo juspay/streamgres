@@ -629,7 +629,7 @@ fn literal_value(literal: &Json, declared: &ValueType) -> Result<Value, String> 
         (Json::String(text), ValueType::Json) if text.contains('\0') => {
             return Err("a text value contains a NUL byte".to_owned());
         }
-        (_, ValueType::Json) => Value::Json(crate::model::JsonText::standard_only(
+        (_, ValueType::Json) => Value::json(crate::model::JsonText::standard_only(
             crate::sync::pg::text::jsonb_text(literal),
         )),
         (Json::Bool(flag), _) => Value::Bool(*flag),
@@ -1384,7 +1384,7 @@ mod tests {
     fn a_literal_against_a_json_column_is_jsonb_text() {
         let json = ValueType::Json;
         let value = |literal: Json| literal_value(&literal, &json).expect("a value");
-        let j = |s: &str| Value::Json(crate::model::JsonText::standard_only(s.to_owned()));
+        let j = |s: &str| Value::json(crate::model::JsonText::standard_only(s.to_owned()));
         assert_eq!(value(serde_json::json!("high")), j("\"high\""));
         assert_eq!(value(serde_json::json!(5)), j("5"));
         assert_eq!(value(serde_json::json!(true)), j("true"));

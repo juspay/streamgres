@@ -1109,7 +1109,7 @@ fn coerce_to_type(
                 }
             }
         }
-        (Value::String(text), ValueType::Json) => Value::Json(
+        (Value::String(text), ValueType::Json) => Value::json(
             crate::model::JsonText::standard_only(crate::sync::pg::text::json_as_jsonb(&text)),
         ),
         (value @ Value::Json(_), ValueType::Json) => value,

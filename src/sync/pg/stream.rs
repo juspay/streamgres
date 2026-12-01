@@ -1571,18 +1571,18 @@ mod tests {
             .iter()
             .map(|write| write.new_row_image().unwrap())
             .collect();
-        let standard = Value::Json(crate::model::JsonText::standard_only(
+        let standard = Value::json(crate::model::JsonText::standard_only(
             "{\"a\": 1.5, \"bb\": \"1.0\"}".into(),
         ));
         assert_eq!(rows[0].data["binary"], standard);
         assert_eq!(rows[0].data["plain"], standard);
         assert_eq!(
             rows[1].data["binary"],
-            Value::Json(crate::model::JsonText::standard_only("2".into()))
+            Value::json(crate::model::JsonText::standard_only("2".into()))
         );
         assert_eq!(
             rows[1].data["plain"],
-            Value::Json(crate::model::JsonText::standard_only("2".into()))
+            Value::json(crate::model::JsonText::standard_only("2".into()))
         );
         assert!(
             matches!(&rows[1].data["plain"], Value::Json(json) if json.text() == "2.0"),

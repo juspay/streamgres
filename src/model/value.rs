@@ -41,8 +41,10 @@ pub enum Value {
     Map(std::collections::HashMap<Value, Value>),
     Set(SharedSet),
     /// A JSON document: compared by its standard form, kept with the text
-    /// Postgres gave when that differs.
-    Json(JsonText),
+    /// Postgres gave when that differs. Boxed: `JsonText` is larger than
+    /// the other payloads and would otherwise bloat every `Value` in the
+    /// engine's hash maps.
+    Json(Box<JsonText>),
     /// A Postgres `numeric`, exact.
     Numeric(Numeric),
     /// A Postgres `timestamp` or `timestamptz`.
@@ -54,8 +56,9 @@ pub enum Value {
     /// A Postgres `bytea`.
     Bytes(Bytes),
     /// A value of a type the engine does not interpret, as Postgres's
-    /// binary form. It can be stored and sent on, never compared.
-    Raw(Raw),
+    /// binary form. It can be stored and sent on, never compared. Boxed
+    /// for the same reason as [`Value::Json`].
+    Raw(Box<Raw>),
 }
 
 /// A JSON document. Two documents are the same value when their standard
@@ -293,6 +296,16 @@ impl ValueType {
 }
 
 impl Value {
+    /// A [`Value::Json`] from its text.
+    pub fn json(text: JsonText) -> Value {
+        Value::Json(Box::new(text))
+    }
+
+    /// A [`Value::Raw`] from its parts.
+    pub fn raw(raw: Raw) -> Value {
+        Value::Raw(Box::new(raw))
+    }
+
     /// Whether this value is [`Value::Null`].
     pub fn is_null(&self) -> bool {
         matches!(self, Value::Null)
@@ -346,8 +359,10 @@ impl Value {
             | (Value::Numeric(_), Value::Float(_)) => {
                 self.compare(other) == Some(Ordering::Equal)
             }
-            (Value::Null, _) | (_, Value::Null) => self == other,
-            _ => self.equality_key_ref() == other.equality_key_ref(),
+            (Value::Numeric(_), _) | (_, Value::Numeric(_)) => {
+                self.equality_key_ref() == other.equality_key_ref()
+            }
+            _ => self == other,
         }
     }
 }
@@ -779,7 +794,7 @@ mod tests {
     #[test]
     fn raw_values_never_compare() {
         let raw = |oid: u32, bytes: &'static [u8]| {
-            Value::Raw(Raw::new(oid, Bytes::from_static(bytes)))
+            Value::raw(Raw::new(oid, Bytes::from_static(bytes)))
         };
         assert_eq!(raw(1186, b"\x01").compare(&raw(1186, b"\x01")), None);
         assert_eq!(raw(1186, b"\x01"), raw(1186, b"\x01"));
