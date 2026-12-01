@@ -1,5 +1,5 @@
 {
-  description = "Streamgres, a query cache for PostgreSQL, and its ticket desk example";
+  description = "The Streamgres ticket desk: Postgres with logical replication, and the desk reading through Streamgres";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -45,18 +45,19 @@
           packages.ticket-desk = pkgs.rustPlatform.buildRustPackage {
             pname = "ticket-desk";
             version = "0.1.0";
+            # The whole workspace, which the desk builds in: the repository root is two levels up.
             src = lib.fileset.toSource {
-              root = ./.;
-              fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./tests ./examples ./scripts/sql ./README.md ];
+              root = ../..;
+              fileset = lib.fileset.unions [ ../../Cargo.toml ../../Cargo.lock ../../src ../../tests ../../examples ../../scripts/sql ../../README.md ];
             };
-            cargoLock.lockFile = ./Cargo.lock;
+            cargoLock.lockFile = ../../Cargo.lock;
             cargoBuildFlags = [ "-p" "ticket-desk" ];
             doCheck = false;
             meta.mainProgram = "desk";
           };
 
-          # `nix run`: Postgres, then the desk on http://127.0.0.1:8080 once Postgres is healthy.
-          process-compose.default = {
+          # `nix run .#desk`: Postgres, then the desk on http://127.0.0.1:8080 once Postgres is healthy.
+          process-compose.desk = {
             imports = [ postgres ];
             settings.processes.desk = {
               command = lib.getExe self'.packages.ticket-desk;
@@ -69,6 +70,8 @@
 
           # `nix run .#postgres`: Postgres alone, for running the desk with cargo.
           process-compose.postgres = postgres;
+
+          packages.default = self'.packages.desk;
 
           devShells.default = pkgs.mkShell {
             packages = [ pkgs.cargo pkgs.rustc pkgs.clippy pkgs.rustfmt pkgs.postgresql_17 ];

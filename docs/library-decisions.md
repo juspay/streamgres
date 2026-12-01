@@ -297,7 +297,7 @@ Left out, for separate PRs:
 
 ## 11. The ticket desk
 
-- A small showcase of the whole API: `nix run` starts Postgres with the publication through services-flake, then the desk on http://127.0.0.1:8080.
+- A small showcase of the whole API: `nix run .#desk` in `examples/ticket-desk` starts Postgres with the publication through services-flake, then the desk on http://127.0.0.1:8080.
 - One `diesel-async` pool for writes, and one `Streamgres` with its own pool and runtime for every read. No libpq.
 - Every `Config` setting is set. The organizations are warmed at start with `.wait()` from a blocking task, and kept with `Ttl::Forever`.
 - Diesel reads: the queue (an enum bind, ordered by priority, `LIMIT`), per-status counts (`COUNT(*)`), a ticket with its agent and its comments with their authors (`LEFT JOIN`). Each is read with `.ttl(..)` and `.with_trace()`.
