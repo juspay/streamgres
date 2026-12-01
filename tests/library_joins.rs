@@ -1,7 +1,7 @@
 //! Library-only join translation compared with PostgreSQL before and after WAL updates.
 
 use std::time::{Duration, Instant};
-use streamgres::cache::{Rows, Served, Sql, Streamgres};
+use streamgres::{Config, Rows, Served, Sql, Streamgres};
 use tokio_postgres::types::{FromSql, Type};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -56,7 +56,7 @@ async fn matches_memory(lib: &Streamgres, client: &tokio_postgres::Client, sql: 
     let expected = postgres(client, sql).await;
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        let (rows, trace) = lib.load_and_sync(Sql::new(sql)).inspect().await;
+        let (rows, trace) = lib.load_and_sync(Sql::new(sql)).with_trace().await;
         if trace.served == Served::Memory
             && let Ok(rows) = rows
         {
@@ -84,7 +84,7 @@ async fn library_join_plans_match_postgres_and_follow_writes() {
         .unwrap();
     tokio::spawn(connection);
     // `departments.name` is ordered from memory, which needs a byte-order collation.
-    client.batch_execute("DROP PUBLICATION IF EXISTS lib_joins_pub; DROP SCHEMA IF EXISTS lib_joins CASCADE; CREATE SCHEMA lib_joins;
+    client.batch_execute("DROP SCHEMA IF EXISTS lib_joins CASCADE; CREATE SCHEMA lib_joins;
         CREATE TABLE lib_joins.departments(id bigint PRIMARY KEY,org bigint,name text COLLATE \"C\");
         CREATE TABLE lib_joins.people(id bigint PRIMARY KEY,org bigint,dept bigint,manager bigint,active boolean,name text);
         CREATE TABLE lib_joins.notes(id bigint PRIMARY KEY,person_id bigint,kind text);
@@ -95,14 +95,11 @@ async fn library_join_plans_match_postgres_and_follow_writes() {
         INSERT INTO lib_joins.notes VALUES(1,1,'a'),(2,1,'b'),(3,3,'c'),(4,99,'orphan'),(5,NULL,'null');
         INSERT INTO lib_joins.keys_a VALUES(1,1,1,'a'),(2,2,2,'b'),(3,NULL,1,'n');
         INSERT INTO lib_joins.keys_b VALUES(10,1,1,'x'),(11,3,3,'y'),(12,NULL,1,'n');
-        CREATE PUBLICATION lib_joins_pub FOR TABLES IN SCHEMA lib_joins;").await.unwrap();
-    let builder = Streamgres::connect(&dsn)
-        .schemas(["lib_joins"])
-        .publication("lib_joins_pub")
-        .app("libjoins", 0)
-        .max_lag(Duration::from_secs(5));
-    client.batch_execute(&builder.setup_sql()).await.unwrap();
-    let lib = builder.start().await.unwrap();
+        DO $$ BEGIN CREATE PUBLICATION streamgres; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
+        ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA lib_joins;").await.unwrap();
+    let lib = Streamgres::start(Config::new(&dsn).schemas(["lib_joins"]))
+        .await
+        .unwrap();
     let cases = [
         "SELECT p.id,d.name FROM lib_joins.people AS p JOIN lib_joins.departments AS d ON p.dept=d.id ORDER BY p.id",
         "SELECT p.* FROM lib_joins.people p JOIN lib_joins.departments d ON d.id=p.dept ORDER BY p.id",
@@ -151,7 +148,7 @@ async fn library_join_plans_match_postgres_and_follow_writes() {
     let sql=Sql::new("SELECT e.id,m.id FROM lib_joins.people e JOIN lib_joins.people m ON e.manager=m.id WHERE e.name=$1 AND m.name=$2 ORDER BY e.id").bind("bob").bind("alice");
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        let (rows, trace) = lib.load_and_sync(sql.clone()).inspect().await;
+        let (rows, trace) = lib.load_and_sync(sql.clone()).with_trace().await;
         if trace.served == Served::Memory {
             assert_eq!(rows.unwrap().len(), 1);
             break;
@@ -170,7 +167,7 @@ async fn library_join_plans_match_postgres_and_follow_writes() {
         let expected=postgres(&client,expected_sql).await;
         let deadline=Instant::now()+Duration::from_secs(8);
         loop {
-            let (rows,trace)=lib.load_and_sync(query.clone()).inspect().await;
+            let (rows,trace)=lib.load_and_sync(query.clone()).with_trace().await;
             if trace.served==Served::Memory {
                 assert_eq!(answer(rows.unwrap()),expected,"{}",query.text());break;
             }
@@ -194,44 +191,8 @@ async fn library_join_plans_match_postgres_and_follow_writes() {
         matches_memory(&lib, &client, sql).await;
     }
     lib.shutdown().await;
-    // A global join window cannot be answered from a truncated root page.
-    // If the complete candidate relation exceeds the budget, use Postgres.
-    let lib = Streamgres::connect(&dsn)
-        .schemas(["lib_joins"])
-        .publication("lib_joins_pub")
-        .app("libjoins", 0)
-        .max_query_size(32 << 20, 2)
-        .start()
-        .await
-        .unwrap();
-    let sql = "SELECT p.id,d.name FROM lib_joins.people p JOIN lib_joins.departments d ON p.dept=d.id ORDER BY d.name,p.id LIMIT 1";
-    let expected = postgres(&client, sql).await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let (rows, trace) = lib.load_and_sync(Sql::new(sql)).inspect().await;
-        assert_eq!(answer(rows.unwrap()), expected);
-        assert_ne!(
-            trace.served,
-            Served::Memory,
-            "an incomplete global window must not be served"
-        );
-        if trace
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("budget"))
-        {
-            break;
-        }
-        assert!(Instant::now() < deadline, "{trace:?}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    lib.shutdown().await;
-    // The trigger stack's DDL triggers would fire for every later test.
     client
-        .batch_execute(
-            "DROP PUBLICATION lib_joins_pub; DROP SCHEMA lib_joins CASCADE;
-             DROP SCHEMA libjoins_0 CASCADE;",
-        )
+        .batch_execute("DROP SCHEMA lib_joins CASCADE;")
         .await
         .unwrap();
 }

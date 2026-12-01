@@ -500,14 +500,32 @@ fn literal(value: &Value) -> String {
     }
 }
 
-/// A single-quoted string literal, quotes doubled.
+/// A string literal that reads the same whatever the session's `standard_conforming_strings`, so no value can close it early.
 pub fn quote_literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    let quoted = text.replace('\'', "''");
+    if text.contains('\\') {
+        // An escape string treats a backslash as an escape under either setting, so each one is doubled.
+        format!("E'{}'", quoted.replace('\\', "\\\\"))
+    } else {
+        format!("'{quoted}'")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A backslash cannot end a literal early, whatever `standard_conforming_strings` is.
+    #[test]
+    fn a_literal_with_a_backslash_is_an_escape_string() {
+        assert_eq!(quote_literal("plain"), "'plain'");
+        assert_eq!(quote_literal("it's"), "'it''s'");
+        assert_eq!(quote_literal("a\\b"), "E'a\\\\b'");
+        assert_eq!(
+            quote_literal("x\\')) LIMIT 1; COMMIT; DROP TABLE victim; --"),
+            "E'x\\\\'')) LIMIT 1; COMMIT; DROP TABLE victim; --'"
+        );
+    }
 
     /// A table outside `public` is named by its schema and its name, each
     /// quoted.

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/streamgres-diesel", "examples/ticket-desk"]
+members = ["examples/ticket-desk"]
 
 [package]
 name = "streamgres"
@@ -7,8 +7,11 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
-description = "A subscription-native sync engine for PostgreSQL."
-repository = "https://github.com/juspay/streamgres"
+description = "A query cache for PostgreSQL that keeps its results correct from the change feed."
+repository = "https://github.com/juspay/streamgres/tree/streamlib"
+readme = "README.md"
+keywords = ["postgres", "cache", "replication", "diesel", "ivm"]
+categories = ["database", "caching"]
 # What crates.io gets: the source, plus the two files outside src that src reads (the bench's catalog and the unit test's SQL copy).
 include = [
     "src/**/*",
@@ -19,13 +22,19 @@ include = [
     "tests/streamgres_queries/catalog.rs",
 ]
 
+[package.metadata.docs.rs]
+# docs.rs documents the library and its Diesel adapter.
+features = ["diesel"]
+
 [features]
 # By default the crate is the library: the engine (model, IVM, parser, the
 # Postgres feed and storage) and the cache, for a process that embeds it,
 # with no HTTP stack, no WebSocket server, no profiler, no allocator of its own.
 # The `server` feature adds the Zero sync protocol over WebSockets, telemetry
 # export, continuous profiling, and the `server`, `bench` and `load` binaries.
+# The `diesel` feature adds `streamgres::diesel`: `.load_and_sync(&sg)` on a Diesel query.
 default = []
+diesel = ["dep:diesel"]
 server = [
     "dep:axum",
     "dep:libc",
@@ -125,6 +134,13 @@ jemalloc_pprof = { version = "0.9", optional = true }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"], optional = true }
 log = "0.4"
 
+# The Diesel adapter (`src/diesel.rs`): a cached row implements Diesel's `Row`, which needs the third-party backend interface, so the version is pinned exactly.
+diesel = { version = "=2.3.14", default-features = false, features = ["postgres_backend", "i-implement-a-third-party-backend-and-opt-into-breaking-changes"], optional = true }
+
+[dev-dependencies]
+# The synchronous Diesel test writes through `diesel::PgConnection`, which links libpq.
+diesel = { version = "=2.3.14", features = ["postgres"] }
+
 # Limited debug info in the release binary, so a profile's frames name
 # the functions inlined into their callers by their full paths
 # (`ivm::multi::MultiTableIVM::incremental_update`): line
@@ -142,6 +158,18 @@ required-features = ["server"]
 [[bin]]
 name = "load"
 required-features = ["server"]
+
+[[test]]
+name = "diesel_load_and_sync"
+required-features = ["diesel"]
+
+[[test]]
+name = "diesel_sync_load"
+required-features = ["diesel"]
+
+[[test]]
+name = "diesel_stress"
+required-features = ["diesel"]
 
 [[test]]
 name = "plan_sizes"

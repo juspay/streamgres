@@ -87,6 +87,8 @@ pub struct Settings {
     pub watched: Vec<TableName>,
     pub ddl_trigger: String,
     pub ddl_prefix: String,
+    /// The table shapes the engine started with; when set, the feed stops on a changed shape and ignores the DDL trigger.
+    pub shapes: Option<Arc<super::Shapes>>,
     /// Whether the service tells its consumer when a subscription's rows
     /// become incomplete and complete again
     /// ([`crate::sync::Service::with_settle_reports`]).
@@ -94,7 +96,7 @@ pub struct Settings {
 }
 
 /// What every slot a server names for itself starts with.
-pub const SLOT_PREFIX: &str = "xyne_sync_slot_";
+pub const SLOT_PREFIX: &str = "streamgres_slot_";
 
 /// A slot name of this process's own: [`SLOT_PREFIX`] and a fresh UUID
 /// (lowercase hex, no dashes, as slot names allow).
@@ -226,11 +228,17 @@ fn spawn_feed_notifying(
                 .expect("feed runtime");
             let running_shutdown = shutdown.clone();
             let stopped = runtime.block_on(async move {
-                let ddl = DdlSource {
-                    prefix: settings.ddl_prefix.clone(),
-                    schemas: settings.schemas.clone(),
+                let feed = match &settings.shapes {
+                    Some(shapes) => Feed::watching(catalog, shapes.clone(), settings.schemas.clone()),
+                    None => Feed::with_ddl(
+                        catalog,
+                        DdlSource {
+                            prefix: settings.ddl_prefix.clone(),
+                            schemas: settings.schemas.clone(),
+                        },
+                    ),
                 };
-                let mut feed = Feed::with_ddl(catalog, ddl).with_admission(admission);
+                let mut feed = feed.with_admission(admission);
                 let mut start = Some(start);
                 let mut failures = 0u32;
                 loop {

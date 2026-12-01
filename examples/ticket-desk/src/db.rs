@@ -1,112 +1,141 @@
-//! The desk's two ways to the data: a pool of `diesel-async` connections
-//! for writes and for reads straight from Postgres, and one [`Streamgres`]
-//! for reads through memory.
-//!
-//! The writer and every write use the pool, never Streamgres, so their
-//! changes reach memory the way another service's would: through the
-//! replication stream.
+//! The desk's tables, its seed data, and every write, which go to Postgres through the app's own pool.
 
-use std::time::Duration;
+use diesel::deserialize::{FromSql, FromSqlRow};
+use diesel::expression::AsExpression;
+use diesel::pg::{Pg, PgValue};
+use diesel::prelude::*;
+use diesel::serialize::{IsNull, Output, ToSql};
+use diesel::sql_types::Int8;
+use diesel_async::pooled_connection::{AsyncDieselConnectionManager, bb8};
+use diesel_async::{AsyncPgConnection, RunQueryDsl, SimpleAsyncConnection};
+use serde::{Deserialize, Serialize};
 
-use diesel::QueryResult;
-use diesel_async::pooled_connection::AsyncDieselConnectionManager;
-use diesel_async::pooled_connection::bb8::{self, PooledConnection};
-use diesel_async::{AsyncPgConnection, SimpleAsyncConnection};
-use streamgres_diesel::{Builder, Streamgres};
-
-use crate::seed;
-
-/// The publication Streamgres streams.
-pub const PUBLICATION: &str = "demo_pub";
-/// The app id the schema-change trigger stack is installed for.
-pub const APP: &str = "demo";
-
-/// A pool of Postgres connections.
 pub type Pool = bb8::Pool<AsyncPgConnection>;
-/// One connection of the pool.
-pub type Conn<'a> = PooledConnection<'a, AsyncPgConnection>;
 
-/// How Streamgres is set up for the desk.
-#[derive(Debug, Clone)]
-pub struct Settings {
-    pub cache_budget: usize,
-    pub max_lag: Duration,
-    /// Reads recorded per query for inspection.
-    pub debug_history: usize,
-    /// Connections in Streamgres's own pool.
-    pub pool_size: usize,
+#[derive(diesel::sql_types::SqlType, diesel::query_builder::QueryId)]
+#[diesel(postgres_type(name = "ticket_status"))]
+pub struct TicketStatus;
+
+diesel::table! { organizations (id) { id -> Int8, name -> Text, } }
+diesel::table! { agents (id) { id -> Int8, org_id -> Int8, name -> Text, } }
+diesel::table! {
+    use diesel::sql_types::*;
+    use super::TicketStatus;
+    tickets (id) { id -> Int8, org_id -> Int8, agent_id -> Nullable<Int8>, title -> Text, status -> TicketStatus, priority -> Int4, }
 }
+diesel::table! { comments (id) { id -> Int8, ticket_id -> Int8, agent_id -> Nullable<Int8>, body -> Text, } }
+diesel::joinable!(tickets -> agents (agent_id));
+diesel::joinable!(comments -> agents (agent_id));
+diesel::allow_tables_to_appear_in_same_query!(organizations, agents, tickets, comments);
 
-impl Default for Settings {
-    fn default() -> Self {
-        Settings {
-            cache_budget: 256 << 20,
-            max_lag: Duration::from_secs(2),
-            debug_history: 32,
-            pool_size: 8,
-        }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, FromSqlRow, AsExpression)]
+#[diesel(sql_type = TicketStatus)]
+#[serde(rename_all = "lowercase")]
+pub enum Status { Open, Pending, Closed }
+
+impl Status {
+    pub const ALL: [Status; 3] = [Status::Open, Status::Pending, Status::Closed];
+    fn label(self) -> &'static [u8] {
+        match self { Status::Open => b"open", Status::Pending => b"pending", Status::Closed => b"closed" }
     }
 }
 
-/// A pool of `size` connections to `database_url`, each giving up on a
-/// statement after ten seconds.
-pub async fn pool(database_url: &str, size: u32) -> Result<Pool, String> {
-    let mut config = diesel_async::pooled_connection::ManagerConfig::default();
-    config.custom_setup = Box::new(|url| {
-        Box::pin(async move {
-            let mut conn =
-                <AsyncPgConnection as diesel_async::AsyncConnection>::establish(url).await?;
-            conn.batch_execute(
-                "SET statement_timeout = '10s'; SET idle_in_transaction_session_timeout = '10s'",
-            )
-            .await
-            .map_err(|error| diesel::ConnectionError::BadConnection(error.to_string()))?;
-            Ok(conn)
-        })
-    });
-    let manager =
-        AsyncDieselConnectionManager::<AsyncPgConnection>::new_with_config(database_url, config);
-    bb8::Pool::builder()
-        .max_size(size)
-        .connection_timeout(Duration::from_secs(3))
-        .build(manager)
-        .await
-        .map_err(|error| format!("the connection pool: {error}"))
-}
-
-/// The schema, the data when there is none (or always, with `reseed`),
-/// the publication and the trigger stack: what an administrator does
-/// once per database. Safe to run again.
-pub async fn install(conn: &mut AsyncPgConnection, reseed: bool) -> QueryResult<()> {
-    conn.batch_execute(seed::SCHEMA).await?;
-    if reseed || !seed::present(conn).await? {
-        seed::load(conn).await?;
+// A Postgres enum travels as its label, so these two impls are all Diesel needs to send and read it.
+impl ToSql<TicketStatus, Pg> for Status {
+    fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Pg>) -> diesel::serialize::Result {
+        std::io::Write::write_all(out, self.label())?;
+        Ok(IsNull::No)
     }
-    conn.batch_execute(&format!(
-        "DO $$ BEGIN
-            CREATE PUBLICATION {PUBLICATION} FOR ALL TABLES;
-         EXCEPTION WHEN duplicate_object THEN NULL; END $$;"
-    ))
-    .await?;
-    conn.batch_execute(&builder("", &Settings::default()).setup_sql())
-        .await
 }
 
-/// Streamgres for the desk, before it starts.
-fn builder(database_url: &str, settings: &Settings) -> Builder {
-    Streamgres::connect(database_url)
-        .publication(PUBLICATION)
-        .app(APP, 0)
-        .cache_budget(settings.cache_budget)
-        .max_lag(settings.max_lag)
-        .debug_history(settings.debug_history)
-        .pool_size(settings.pool_size)
+impl FromSql<TicketStatus, Pg> for Status {
+    fn from_sql(bytes: PgValue<'_>) -> diesel::deserialize::Result<Self> {
+        Status::ALL.into_iter().find(|s| s.label() == bytes.as_bytes()).ok_or_else(|| "an unknown ticket status".into())
+    }
 }
 
-/// Starts Streamgres on `database_url`, with its own pool.
-pub async fn start(database_url: &str, settings: &Settings) -> Result<Streamgres, String> {
-    builder(database_url, settings)
-        .start()
-        .await
-        .map_err(|error| format!("Streamgres: {error}"))
+#[derive(Debug, Clone, PartialEq, Serialize, Queryable, Selectable)]
+#[diesel(table_name = organizations)]
+pub struct Org { pub id: i64, pub name: String }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Queryable, Selectable)]
+#[diesel(table_name = agents)]
+pub struct Agent { pub id: i64, pub org_id: i64, pub name: String }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Queryable, Selectable)]
+#[diesel(table_name = tickets)]
+pub struct Ticket { pub id: i64, pub org_id: i64, pub agent_id: Option<i64>, pub title: String, pub status: Status, pub priority: i32 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Queryable, Selectable)]
+#[diesel(table_name = comments)]
+pub struct Comment { pub id: i64, pub ticket_id: i64, pub agent_id: Option<i64>, pub body: String }
+
+/// The tables, created when missing; new rows take ids from the sequences, above the seed's.
+const SCHEMA: &str = "
+DO $$ BEGIN CREATE TYPE ticket_status AS ENUM ('open', 'pending', 'closed');
+EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
+CREATE TABLE IF NOT EXISTS organizations (id bigint PRIMARY KEY, name text NOT NULL);
+CREATE TABLE IF NOT EXISTS agents (id bigint PRIMARY KEY, org_id bigint NOT NULL REFERENCES organizations, name text NOT NULL);
+CREATE TABLE IF NOT EXISTS tickets (id bigint PRIMARY KEY, org_id bigint NOT NULL REFERENCES organizations, agent_id bigint REFERENCES agents,
+    title text NOT NULL, status ticket_status NOT NULL DEFAULT 'open', priority int NOT NULL DEFAULT 2);
+CREATE TABLE IF NOT EXISTS comments (id bigint PRIMARY KEY, ticket_id bigint NOT NULL REFERENCES tickets ON DELETE CASCADE,
+    agent_id bigint REFERENCES agents, body text NOT NULL);
+CREATE SEQUENCE IF NOT EXISTS tickets_id_seq START 100000;
+CREATE SEQUENCE IF NOT EXISTS comments_id_seq START 100000;";
+
+/// Three organizations, four agents and forty tickets each, and two comments on every third ticket.
+const SEED: &str = "
+INSERT INTO organizations VALUES (1, 'Acme'), (2, 'Globex'), (3, 'Initech');
+INSERT INTO agents SELECT (org - 1) * 4 + n, org, (ARRAY['Ada', 'Grace', 'Linus', 'Margaret'])[n] FROM generate_series(1, 3) org, generate_series(1, 4) n;
+INSERT INTO tickets SELECT (org - 1) * 40 + n, org, CASE WHEN n % 5 = 0 THEN NULL ELSE (org - 1) * 4 + 1 + n % 4 END,
+    (ARRAY['Cannot log in after a password reset', 'Invoice total is wrong', 'Export returns a 500', 'SSO redirect loops',
+           'Refund not received', 'Blank page on Safari'])[1 + n % 6] || ' #' || n,
+    (ARRAY['open', 'pending', 'closed'])[1 + n % 3]::ticket_status, 1 + n % 3
+FROM generate_series(1, 3) org, generate_series(1, 40) n;
+INSERT INTO comments SELECT t * 10 + c, t, CASE WHEN c = 1 THEN (t - 1) / 40 * 4 + 1 END, CASE WHEN c = 1 THEN 'Looking into it.' ELSE 'Any update?' END
+FROM generate_series(1, 120, 3) t, generate_series(1, 2) c;";
+
+/// A pool of the app's own connections, for writes.
+pub async fn pool(database_url: &str) -> Result<Pool, String> {
+    let manager = AsyncDieselConnectionManager::<AsyncPgConnection>::new(database_url);
+    bb8::Pool::builder().max_size(4).build(manager).await.map_err(|e| format!("the desk's pool: {e}"))
+}
+
+/// Creates the tables and, when they are empty, the seed data.
+pub async fn install(pool: &Pool) -> Result<(), String> {
+    let mut conn = pool.get().await.map_err(|e| e.to_string())?;
+    conn.batch_execute(SCHEMA).await.map_err(|e| e.to_string())?;
+    let seeded: i64 = organizations::table.count().get_result(&mut conn).await.map_err(|e| e.to_string())?;
+    if seeded == 0 { conn.batch_execute(SEED).await.map_err(|e| e.to_string())?; }
+    Ok(())
+}
+
+async fn conn(pool: &Pool) -> QueryResult<bb8::PooledConnection<'_, AsyncPgConnection>> {
+    pool.get().await.map_err(|e| diesel::result::Error::QueryBuilderError(e.to_string().into()))
+}
+
+fn next_id(sequence: &str) -> diesel::expression::SqlLiteral<Int8> {
+    diesel::dsl::sql(&format!("nextval('{sequence}')"))
+}
+
+pub async fn create_ticket(pool: &Pool, org: i64, title: &str, priority: i32) -> QueryResult<i64> {
+    let row = (tickets::id.eq(next_id("tickets_id_seq")), tickets::org_id.eq(org), tickets::title.eq(title), tickets::priority.eq(priority));
+    diesel::insert_into(tickets::table).values(row).returning(tickets::id).get_result(&mut conn(pool).await?).await
+}
+
+pub async fn set_status(pool: &Pool, ticket: i64, status: Status) -> QueryResult<usize> {
+    diesel::update(tickets::table.find(ticket)).set(tickets::status.eq(status)).execute(&mut conn(pool).await?).await
+}
+
+pub async fn add_comment(pool: &Pool, ticket: i64, body: &str) -> QueryResult<i64> {
+    let row = (comments::id.eq(next_id("comments_id_seq")), comments::ticket_id.eq(ticket), comments::body.eq(body));
+    diesel::insert_into(comments::table).values(row).returning(comments::id).get_result(&mut conn(pool).await?).await
+}
+
+/// One write the background writer makes: a comment every third step, otherwise a status change.
+pub async fn random_write(pool: &Pool, step: u64) -> QueryResult<()> {
+    let ticket = 1 + (step * 7919 % 120) as i64;
+    if step.is_multiple_of(3) { add_comment(pool, ticket, "Following up from the writer.").await?; }
+    else { set_status(pool, ticket, Status::ALL[(step / 3 % 3) as usize]).await?; }
+    Ok(())
 }

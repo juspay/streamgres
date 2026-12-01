@@ -426,6 +426,22 @@ impl OwnPool {
             idle: std::sync::Mutex::new(Vec::new()),
         })))
     }
+
+    /// Why connecting can never work as configured (a wrong password, or a missing role or database); `None` when it connects, or fails in a way that may pass, such as Postgres not being up yet.
+    pub(crate) async fn refused_for_good(&self) -> Option<String> {
+        let error = self.0.config.connect(tokio_postgres::NoTls).await.err()?;
+        let database = error.as_db_error()?;
+        matches!(database.code().code(), "28P01" | "28000" | "3D000")
+            .then(|| connect_error(&error))
+    }
+}
+
+/// A connection error with Postgres's own message and SQLSTATE, which the driver's display leaves out as "db error".
+pub(crate) fn connect_error(error: &tokio_postgres::Error) -> String {
+    match error.as_db_error() {
+        Some(database) => format!("{} (SQLSTATE {})", database.message(), database.code().code()),
+        None => error.to_string(),
+    }
 }
 
 impl Connections for OwnPool {
@@ -455,7 +471,7 @@ impl Connections for OwnPool {
                     None => {
                         let (client, connection) =
                             shared.config.connect(tokio_postgres::NoTls).await.map_err(
-                                |error| format!("connecting Streamgres's pool: {error}"),
+                                |error| format!("connecting Streamgres's pool: {}", connect_error(&error)),
                             )?;
                         let driver = tokio::spawn(async move {
                             let _ = connection.await;

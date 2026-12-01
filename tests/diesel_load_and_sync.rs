@@ -8,7 +8,8 @@
 use std::time::{Duration, Instant};
 
 use diesel::prelude::*;
-use streamgres_diesel::{LoadAndSync, OnUnsupported, QueryState, Served, Streamgres, Ttl};
+use streamgres::diesel::LoadAndSync;
+use streamgres::{Config, Error as StreamgresError, Served, Streamgres, Ttl};
 
 #[derive(diesel::sql_types::SqlType, diesel::query_builder::QueryId)]
 #[diesel(postgres_type(name = "fresh_state", schema = "desk_live"))]
@@ -122,20 +123,11 @@ async fn admin(dsn: &str) -> tokio_postgres::Client {
 #[tokio::test(flavor = "multi_thread")]
 async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
     let Some(dsn) = dsn() else { return };
-    let builder = Streamgres::connect(&dsn)
-        .publication("desk_live_pub")
-        .schemas(["desk_live"])
-        .app("desklive", 0)
-        .max_lag(Duration::from_secs(5))
-        // The bind-type refresh below runs a statement Streamgres does not
-        // support (no FROM) through the fallback.
-        .on_unsupported(OnUnsupported::Fallback);
     let client = admin(&dsn).await;
     // `teams.name` is ordered from memory, which needs a byte-order collation.
     client
         .batch_execute(
-            "DROP PUBLICATION IF EXISTS desk_live_pub;
-             DROP SCHEMA IF EXISTS desk_live CASCADE;
+            "DROP SCHEMA IF EXISTS desk_live CASCADE;
              CREATE SCHEMA desk_live;
              CREATE TYPE desk_live.ticket_state AS ENUM ('open', 'closed');
              CREATE TABLE desk_live.teams (id int8 PRIMARY KEY, name text COLLATE \"C\" NOT NULL);
@@ -145,17 +137,15 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
              INSERT INTO desk_live.tickets VALUES
                  (1, 1, 'refund stuck', 'open', 2), (2, 1, 'invoice typo', 'closed', 1),
                  (3, 2, 'login loop', 'open', 3), (4, 1, 'card declined', 'open', 1);
-             CREATE PUBLICATION desk_live_pub FOR TABLES IN SCHEMA desk_live;",
+             DO $$ BEGIN CREATE PUBLICATION streamgres; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
+             ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA desk_live;",
         )
         .await
         .expect("prepare");
-    client
-        .batch_execute(&builder.setup_sql())
+    let lib = Streamgres::start(Config::new(&dsn).schemas(["desk_live"]))
         .await
-        .expect("trigger stack");
-    let lib = builder.start().await.expect("start");
+        .expect("start");
 
-    assert!(lib.type_oids("fresh_state", Some("desk_live")).is_none());
     client
         .batch_execute("CREATE TYPE desk_live.fresh_state AS ENUM ('open')")
         .await
@@ -167,13 +157,19 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
                 .sql(" AS text)"),
         )
     };
-    let value: Vec<String> = fresh()
-        .load_and_sync(&lib)
-        .await
-        .expect("refresh unknown bind type");
-    assert_eq!(value, ["open"]);
-    let (value, _) = fresh().load_and_sync::<String>(&lib).inspect().await;
-    assert_eq!(value.expect("inspected custom bind"), ["open"]);
+    // A type created after start is looked up again and the statement renders, so the error is Streamgres refusing a SELECT with no FROM, not a failed type lookup.
+    for read in [
+        fresh().load_and_sync::<String>(&lib).await,
+        fresh().load_and_sync::<String>(&lib).with_trace().await.0,
+    ] {
+        let Err(diesel::result::Error::QueryBuilderError(error)) = read else {
+            panic!("expected Streamgres's refusal: {read:?}");
+        };
+        assert!(
+            matches!(error.downcast_ref::<StreamgresError>(), Some(StreamgresError::Unsupported(_))),
+            "{error}"
+        );
+    }
 
     let open_for_team = |team: i64| {
         tickets::table
@@ -192,7 +188,7 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
         vec![1, 4],
         "the first read, from Postgres while the query loads"
     );
-    let open = until_memory(|| open_for_team(1).load_and_sync(&lib).inspect()).await;
+    let open = until_memory(|| open_for_team(1).load_and_sync(&lib).with_trace()).await;
     assert_eq!(
         open.iter().map(|ticket| ticket.id).collect::<Vec<_>>(),
         vec![1, 4]
@@ -222,7 +218,7 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
             .select((tickets::title, teams::name))
             .load_and_sync(&lib)
             .ttl(Ttl::Forever)
-            .inspect()
+            .with_trace()
     })
     .await;
     assert_eq!(
@@ -237,7 +233,7 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
             .filter(b.field(tickets::id).eq(4i64))
             .select((a.field(tickets::id), b.field(tickets::id)))
             .load_and_sync(&lib)
-            .inspect()
+            .with_trace()
     })
     .await;
     assert_eq!(pairs, vec![(1, 4)]);
@@ -249,7 +245,7 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
             .offset(1)
             .select(tickets::id)
             .load_and_sync(&lib)
-            .inspect()
+            .with_trace()
     })
     .await;
     assert_eq!(page, vec![2, 4]);
@@ -260,31 +256,20 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
             .order(tickets::priority.desc())
             .select(tickets::id)
             .load_and_sync(&lib)
-            .inspect()
+            .with_trace()
     })
     .await;
     assert_eq!(urgent, vec![3, 1]);
 
-    let (rows, trace) = open_for_team(1).load_and_sync(&lib).inspect().await;
+    let (rows, trace) = open_for_team(1).load_and_sync(&lib).with_trace().await;
     let trace = trace.expect("a rendered read has a trace");
     assert_eq!(rows.expect("read").len(), 3);
     assert_eq!(trace.served, Served::Memory, "{trace}");
-    assert!(
-        trace.at.file().ends_with("load_and_sync.rs"),
-        "the caller's place: {}",
-        trace.at
-    );
-    let inspected = open_for_team(1).inspect(&lib).expect("inspect");
-    assert_eq!(inspected.state, QueryState::Ready);
-    assert!(inspected.rows >= 3);
+    assert_eq!(trace.rows, 3);
 
     lib.shutdown().await;
-    // The trigger stack's DDL triggers would fire for every later test.
     client
-        .batch_execute(
-            "DROP PUBLICATION desk_live_pub; DROP SCHEMA desk_live CASCADE;
-             DROP SCHEMA desklive_0 CASCADE;",
-        )
+        .batch_execute("DROP SCHEMA desk_live CASCADE;")
         .await
         .expect("clean up");
 }
@@ -296,7 +281,7 @@ where
     F: std::future::IntoFuture<
             Output = (
                 diesel::QueryResult<Vec<U>>,
-                Option<streamgres_diesel::Trace>,
+                Option<streamgres::Trace>,
             ),
         >,
 {

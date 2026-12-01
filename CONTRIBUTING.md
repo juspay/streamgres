@@ -49,8 +49,8 @@ STREAMGRES_PG_DSN=postgresql://postgres:postgres@localhost:5432/postgres \
   cargo test --release --all-features
 ```
 
-To run the server locally, follow the [Quick start](README.md#quick-start) in
-the README.
+To run the server locally, follow the [Quick start](docs/server.md#quick-start) in
+docs/server.md.
 
 ## What CI checks
 

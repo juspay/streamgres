@@ -19,7 +19,7 @@
 //!
 //! Structure changes here ripple through the whole engine (these types are
 //! index keys in `crate::ivm`), so keep field changes deliberate and discuss
-//! them in an issue first — see "Design notes" in the README.
+//! them in an issue first — see "Design notes" in docs/server.md.
 
 pub mod frame;
 pub mod ids;

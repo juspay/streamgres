@@ -25,7 +25,8 @@ use super::pg::connections::{self, Connections, Lease, Session, SessionError};
 
 use super::CatalogHandle;
 use super::pg::threads::{self, FeedHandle, Started};
-use super::pg::{Keepalive, Lsn, Settings, Transport};
+use super::pg::sql::quote_ident;
+use super::pg::{Keepalive, Lsn, Settings, Shapes, Transport};
 use crate::cache::{Column, Engine, EngineError, Instance, Rows, SendFuture, Serve, Sql, TypeOid};
 use crate::log::log_warn;
 use crate::model::Position;
@@ -37,6 +38,8 @@ use crate::stats::Stats;
 const SLOT_DROP_GRACE: Duration = Duration::from_secs(5);
 /// How long the storage reads' runtime may take to end.
 const READS_STOP_GRACE: Duration = Duration::from_secs(5);
+/// Inactive slots of this library older than this are dropped when an instance starts.
+const SLOT_CLEANUP_AGE: Duration = Duration::from_secs(600);
 /// How often the source's WAL position is sampled.
 const SAMPLE_EVERY: Duration = Duration::from_millis(200);
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -51,10 +54,6 @@ pub struct PgConfig {
     pub publication: String,
     /// The schemas whose tables the engine carries.
     pub schemas: Vec<String>,
-    /// The application id and shard naming the schema-change trigger
-    /// stack ([`PgConfig::setup_sql`]).
-    pub app: String,
-    pub shard: u32,
     /// How many connections the engine's storage reads over.
     pub read_connections: usize,
     /// How long one storage read may take.
@@ -73,8 +72,6 @@ impl std::fmt::Debug for PgConfig {
             .field("dsn", &redacted(&self.dsn))
             .field("publication", &self.publication)
             .field("schemas", &self.schemas)
-            .field("app", &self.app)
-            .field("shard", &self.shard)
             .field("read_connections", &self.read_connections)
             .field("read_timeout", &self.read_timeout)
             .field("snapshot_rotation", &self.snapshot_rotation)
@@ -122,32 +119,20 @@ impl PgConfig {
             dsn: dsn.into(),
             publication: "streamgres".to_owned(),
             schemas: vec!["public".to_owned()],
-            app: "streamgres".to_owned(),
-            shard: 0,
             read_connections: 4,
             read_timeout: Duration::from_secs(10),
             snapshot_rotation: Duration::from_secs(1),
-            slot_cleanup_age: Duration::ZERO,
+            slot_cleanup_age: SLOT_CLEANUP_AGE,
         }
     }
 
-    /// The SQL that installs the schema-change trigger stack the engine
-    /// needs, for an administrator to run once.
-    pub fn setup_sql(&self) -> String {
-        super::pg::ddl_triggers::library_stack_sql(&self.app, self.shard, &[&self.publication])
-    }
-
-    /// The event trigger the engine hears schema changes through.
-    fn ddl_trigger(&self) -> String {
-        format!("{}_ddl_end_{}", self.app, self.shard)
-    }
-
-    fn settings(&self, slot: String) -> Settings {
+    /// The feed's settings: the shapes it started with replace the DDL trigger, and slot cleanup runs before it ([`PgEngine::start`]).
+    fn settings(&self, slot: String, shapes: Arc<Shapes>) -> Settings {
         Settings {
             dsn: self.dsn.clone(),
             read_dsn: self.dsn.clone(),
             slot,
-            slot_cleanup_age: self.slot_cleanup_age,
+            slot_cleanup_age: Duration::ZERO,
             publication: self.publication.clone(),
             schemas: self.schemas.clone(),
             snapshot_rotation: self.snapshot_rotation,
@@ -161,8 +146,9 @@ impl PgConfig {
                 retries: 3,
             },
             watched: Vec::new(),
-            ddl_trigger: self.ddl_trigger(),
-            ddl_prefix: format!("{}/{}/ddl", self.app, self.shard),
+            ddl_trigger: String::new(),
+            ddl_prefix: String::new(),
+            shapes: Some(shapes),
             settle_reports: true,
         }
     }
@@ -190,7 +176,7 @@ impl PgEngine {
         }
     }
 
-    /// Brings an instance up: checks the trigger stack, loads the catalog,
+    /// Brings an instance up: checks the publication, loads the catalog and the table shapes,
     /// starts the feed and the service, and starts sampling the source.
     async fn start(
         &self,
@@ -201,14 +187,12 @@ impl PgEngine {
     ) -> Result<(Instance, FeedHandle), EngineError> {
         let config = &self.config;
         let mut connection = self.origin.connections.get().await?;
-        let present = super::pg::ddl::trigger_present(&mut connection, &config.ddl_trigger())
-            .await
-            .map_err(|error| format!("checking the DDL trigger: {error}"))?;
-        if !present {
-            return Err(EngineError::Setup(
-                "the DDL trigger is missing; install Builder::setup_sql".to_owned(),
-            ));
+        if let Some(gap) = publication_gap(&mut connection, &config.publication, &config.schemas).await? {
+            return Err(EngineError::Setup(gap));
         }
+        let shapes = super::pg::load_shapes(&mut connection, &config.schemas)
+            .await
+            .map_err(|error| format!("reading the table shapes: {error}"))?;
         let (catalog, notes) = super::pg::load_catalog(&mut connection, &config.schemas)
             .await
             .map_err(|error| format!("reading the application catalog: {error}"))?;
@@ -217,7 +201,10 @@ impl PgEngine {
         }
         connection.recycle();
         let catalog = Arc::new(CatalogHandle::new(catalog));
-        let settings = config.settings(slot.to_owned());
+        if let Err(error) = Transport::cleanup_inactive_slots(&config.dsn, config.slot_cleanup_age).await {
+            log_warn!("skipped cleaning up inactive replication slots: {error}");
+        }
+        let settings = config.settings(slot.to_owned(), Arc::new(shapes));
         cleanup.set(true);
         let (started, service) = threads::start(
             &settings,
@@ -368,10 +355,6 @@ impl Engine for PgEngine {
                 })
                 .await?
         })
-    }
-
-    fn position_text(&self, position: Position) -> String {
-        super::pg::lsn::text(position)
     }
 
     fn origin_catalog(&self) -> SendFuture<'_, Result<Arc<crate::model::Catalog>, String>> {
@@ -559,6 +542,58 @@ fn is_read_statement(mut sql: &str) -> bool {
     }
 }
 
+/// Why the publication cannot feed every table of `schemas`, with the SQL an administrator runs to fix it; `None` when it can.
+async fn publication_gap(
+    connection: &mut Lease,
+    publication: &str,
+    schemas: &[String],
+) -> Result<Option<String>, String> {
+    let name = [connections::text_array(&[publication.to_owned()])];
+    let exists = connection
+        .query("SELECT 1 FROM pg_catalog.pg_publication WHERE pubname = ANY($1)", &name)
+        .await
+        .map_err(|error| format!("checking publication `{publication}`: {error}"))?;
+    let in_schemas = schemas.iter().map(|schema| sql_name(schema)).collect::<Vec<_>>().join(", ");
+    if exists.rows.is_empty() {
+        return Ok(Some(format!(
+            "publication `{publication}` does not exist; as an administrator run: CREATE PUBLICATION {} FOR TABLES IN SCHEMA {in_schemas}",
+            sql_name(publication)
+        )));
+    }
+    let missing = connection
+        .query(
+            "SELECT n.nspname::text || '.' || c.relname::text
+             FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = ANY($2) AND c.relkind = 'r' AND NOT c.relispartition
+               AND NOT EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_publication_tables p
+                 WHERE p.pubname = ANY($1) AND p.schemaname = n.nspname AND p.tablename = c.relname)
+             ORDER BY 1",
+            &[name[0].clone(), connections::text_array(schemas)],
+        )
+        .await
+        .map_err(|error| format!("checking publication `{publication}`: {error}"))?;
+    if missing.rows.is_empty() {
+        return Ok(None);
+    }
+    let tables = (0..missing.rows.len())
+        .map(|row| Ok(missing.text(row, 0)?.unwrap_or_default()))
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(Some(format!(
+        "publication `{publication}` does not publish {}; as an administrator run: ALTER PUBLICATION {} ADD TABLES IN SCHEMA {in_schemas}",
+        tables.join(", "),
+        sql_name(publication)
+    )))
+}
+
+/// `name` as SQL writes it: bare when it is a plain lowercase identifier, quoted otherwise.
+fn sql_name(name: &str) -> String {
+    let plain = name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if plain { name.to_owned() } else { quote_ident(name) }
+}
+
 /// Packs a Postgres result into the public row representation.
 fn encode_rows(raw: connections::RawRows) -> Rows {
     let columns: Arc<[Column]> = raw
@@ -690,17 +725,18 @@ mod tests {
         drop(receiver);
     }
 
-    /// The trigger stack is named by the application and shard.
+    /// The feed watches table shapes instead of a DDL trigger, and slot cleanup is left to the engine's start.
     #[test]
     fn settings_follow_the_config() {
-        let mut config = PgConfig::new("postgresql://localhost/app");
-        config.app = "payments".to_owned();
-        config.shard = 2;
-        let settings = config.settings("slot_x".to_owned());
-        assert_eq!(settings.ddl_trigger, "payments_ddl_end_2");
-        assert_eq!(settings.ddl_prefix, "payments/2/ddl");
+        let config = PgConfig::new("postgresql://localhost/app");
+        let settings = config.settings("slot_x".to_owned(), Arc::new(Shapes::new()));
+        assert!(settings.shapes.is_some());
+        assert!(settings.ddl_trigger.is_empty());
+        assert_eq!(settings.slot_cleanup_age, Duration::ZERO);
+        assert_eq!(config.slot_cleanup_age, SLOT_CLEANUP_AGE);
+        assert_eq!(super::sql_name("lib_ready"), "lib_ready");
+        assert_eq!(super::sql_name("Billing"), "\"Billing\"");
         assert!(settings.settle_reports);
         assert_eq!(settings.read_dsn, "postgresql://localhost/app");
-        assert!(config.setup_sql().contains("payments"));
     }
 }

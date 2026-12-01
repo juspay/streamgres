@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use streamgres::cache::{Error, Served, Sql, Streamgres};
+use streamgres::{Config, Error, Served, Sql, Streamgres};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cached_reads_follow_database_local_revocation() {
@@ -16,7 +16,6 @@ async fn cached_reads_follow_database_local_revocation() {
     let id = uuid::Uuid::new_v4().simple();
     let schema = format!("acl_test_{id}");
     let role = format!("acl_reader_{id}");
-    let app = format!("aclapp{id}");
     // information_schema.table_constraints needs a privilege beyond SELECT.
     admin
         .batch_execute(&format!(
@@ -25,7 +24,8 @@ async fn cached_reads_follow_database_local_revocation() {
              INSERT INTO {schema}.t VALUES (1);
              GRANT USAGE ON SCHEMA {schema} TO {role};
              GRANT SELECT, REFERENCES ON {schema}.t TO {role};
-             CREATE PUBLICATION {schema}_pub FOR TABLES IN SCHEMA {schema};"
+             DO $$ BEGIN CREATE PUBLICATION streamgres; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
+             ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA {schema};"
         ))
         .await
         .expect("fixtures");
@@ -35,19 +35,13 @@ async fn cached_reads_follow_database_local_revocation() {
         eprintln!("STREAMGRES_PG_DSN is not a URL: authorization scenario skipped");
         return;
     };
-    let builder = Streamgres::connect(&reader_dsn)
-        .app(&app, 0)
-        .schemas([schema.as_str()])
-        .publication(format!("{schema}_pub"));
-    admin
-        .batch_execute(&builder.setup_sql())
+    let lib = Streamgres::start(Config::new(&reader_dsn).schemas([schema.as_str()]))
         .await
-        .expect("setup");
-    let lib = builder.start().await.expect("start");
+        .expect("start");
     let sql = Sql::new(format!("SELECT id FROM {schema}.t"));
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        let (rows, trace) = lib.load_and_sync(sql.clone()).inspect().await;
+        let (rows, trace) = lib.load_and_sync(sql.clone()).with_trace().await;
         rows.expect("authorized read");
         if trace.served == Served::Memory {
             break;
@@ -60,8 +54,8 @@ async fn cached_reads_follow_database_local_revocation() {
         .batch_execute(&format!("REVOKE SELECT ON {schema}.t FROM {role}"))
         .await
         .expect("revoke");
-    // The DDL signal must take effect before the five-second TTL expires.
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // With no ACL trigger, the reader's five-second authorization recheck finds the REVOKE.
+    let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let result = lib.load_and_sync(sql.clone()).await;
         if matches!(result, Err(Error::Unsupported(_))) {
@@ -76,8 +70,7 @@ async fn cached_reads_follow_database_local_revocation() {
     lib.shutdown().await;
     admin
         .batch_execute(&format!(
-            "DROP SCHEMA {app}_0 CASCADE; DROP PUBLICATION {schema}_pub;
-             DROP SCHEMA {schema} CASCADE; DROP ROLE {role};"
+            "DROP SCHEMA {schema} CASCADE; DROP ROLE {role};"
         ))
         .await
         .expect("cleanup");

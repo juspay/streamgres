@@ -16,6 +16,47 @@ use crate::model::{Catalog, Collation, DbColumn, DbTable, ValueType};
 /// What the load left out and why, one line per table or column.
 pub type Notes = Vec<String>;
 
+/// Each table's columns as the change feed describes them, by schema and name.
+pub type Shapes = std::collections::HashMap<(String, String), Vec<(String, i32)>>;
+
+/// Read the column names and type OIDs of every table in `schemas`, in the order the feed sends them.
+pub async fn load_shapes<C: Session + ?Sized>(
+    client: &mut C,
+    schemas: &[String],
+) -> Result<Shapes, StorageError> {
+    let rows = client
+        .query(
+            "SELECT n.nspname::text, c.relname::text, a.attname::text, a.atttypid::int8
+             FROM pg_catalog.pg_attribute a
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = ANY($1) AND c.relkind IN ('r', 'p')
+               AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''
+             ORDER BY n.nspname, c.relname, a.attnum",
+            &[connections::text_array(schemas)],
+        )
+        .await
+        .map_err(StorageError::from)?;
+    let mut shapes = Shapes::new();
+    for row in 0..rows.rows.len() {
+        let text = |column: usize| -> Result<String, StorageError> {
+            rows.text(row, column)
+                .map_err(StorageError)?
+                .ok_or_else(|| StorageError(format!("a shape row has no column {column}")))
+        };
+        let oid = rows
+            .int(row, 3)
+            .map_err(StorageError)?
+            // The feed sends an OID as a signed 32-bit number, so keep the same bits.
+            .map_or(0, |oid| oid as u32 as i32);
+        shapes
+            .entry((text(0)?, text(1)?))
+            .or_default()
+            .push((text(2)?, oid));
+    }
+    Ok(shapes)
+}
+
 /// Read the catalog of `schemas` through `client`.
 pub async fn load_catalog<C: Session + ?Sized>(
     client: &mut C,
@@ -272,6 +313,6 @@ mod tests {
         assert_eq!(value_type("numeric", "numeric"), Some(ValueType::Float));
         assert_eq!(value_type("bytea", "bytea"), None);
         assert_eq!(table_name("public", "tickets"), "tickets");
-        assert_eq!(table_name("xyne_0", "clients"), "xyne_0.clients");
+        assert_eq!(table_name("streamgres_0", "clients"), "streamgres_0.clients");
     }
 }

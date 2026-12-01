@@ -10,11 +10,11 @@
 //! reports throughput, p50 and p99 latency, and the share of reads memory
 //! answered: below 100% means the run did not measure warm reads alone.
 //! Each caller stops at its own deadline. The database needs
-//! `wal_level = logical`; the schema and trigger stack are dropped after.
+//! `wal_level = logical`; the schema is added to the `streamgres` publication and dropped after.
 
 use std::time::{Duration, Instant};
 
-use streamgres::cache::{Served, Sql, Streamgres};
+use streamgres::{Config, Served, Sql, Streamgres};
 
 const GROUPS: i64 = 16;
 const ROWS_PER_GROUP: i64 = 50;
@@ -38,33 +38,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let run = uuid::Uuid::new_v4().simple();
     let schema = format!("bench_warm_{run}");
-    let app = format!("benchwarm{run}");
 
     let (mut admin, connection) = tokio_postgres::connect(&dsn, tokio_postgres::NoTls).await?;
     tokio::spawn(connection);
-    let builder = Streamgres::connect(&dsn)
-        .schemas([schema.as_str()])
-        .publication(format!("{schema}_pub"))
-        .app(&app, 0);
-    // Reserve both schema names in the same transaction as setup. A name
+    let config = Config::new(&dsn).schemas([schema.as_str()]);
+    // Reserve the schema name in the same transaction as setup. A name
     // conflict rolls back setup before this run owns any fixtures.
     let setup = admin.transaction().await?;
     setup
         .batch_execute(&format!(
             "CREATE SCHEMA {schema};
-             CREATE SCHEMA {app}_0;
              CREATE TABLE {schema}.t (id bigint PRIMARY KEY, grp bigint NOT NULL, name text NOT NULL);
              INSERT INTO {schema}.t
                SELECT n, n % {GROUPS}, 'row ' || n FROM generate_series(1, {}) AS n;
-             CREATE PUBLICATION {schema}_pub FOR TABLES IN SCHEMA {schema};",
+             DO $$ BEGIN CREATE PUBLICATION streamgres; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
+             ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA {schema};",
             GROUPS * ROWS_PER_GROUP
         ))
         .await?;
-    setup.batch_execute(&builder.setup_sql()).await?;
     setup.commit().await?;
 
     let result = async {
-        let lib = builder.start().await?;
+        let lib = Streamgres::start(config).await?;
         let result = measure(
             &lib,
             &schema,
@@ -79,7 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await;
     let cleanup = admin
         .batch_execute(&format!(
-            "DROP PUBLICATION {schema}_pub; DROP SCHEMA {schema} CASCADE; DROP SCHEMA {app}_0 CASCADE;"
+            "DROP SCHEMA {schema} CASCADE;"
         ))
         .await;
     if let Err(error) = &cleanup
@@ -104,7 +99,7 @@ async fn measure(
     let query = move |group: i64| Sql::new(&*text).bind(group);
     for group in 0..GROUPS {
         let deadline = Instant::now() + Duration::from_secs(30);
-        while lib.load_and_sync(query(group)).inspect().await.1.served != Served::Memory {
+        while lib.load_and_sync(query(group)).with_trace().await.1.served != Served::Memory {
             if Instant::now() > deadline {
                 return Err(format!("group {group} never warmed").into());
             }
@@ -112,7 +107,7 @@ async fn measure(
         }
     }
 
-    let before = lib.metrics();
+    let before = lib.status();
     let started = Instant::now();
     // Every caller stops at this deadline on its own: a memory hit does not
     // yield, so a timer task on the same runtime could wait behind them.
@@ -171,13 +166,13 @@ async fn measure(
         }
     }
     let elapsed = started.elapsed();
-    let after = lib.metrics();
+    let after = lib.status();
 
     if active_callers != callers {
         return Err(format!("only {active_callers} of {callers} callers recorded samples").into());
     }
     let reads = latencies.len();
-    let memory = after.answered.saturating_sub(before.answered);
+    let memory = after.memory_hits.saturating_sub(before.memory_hits);
     latencies.sort_unstable();
     let percentile = |p: f64| {
         latencies

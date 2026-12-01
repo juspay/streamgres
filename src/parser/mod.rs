@@ -57,7 +57,7 @@
 //!   the row stored under `Int(1)`.
 //! - A `SELECT` without `ORDER BY` defaults to the first declared pkey
 //!   column ascending, and without `LIMIT` to `u32::MAX` — the model makes
-//!   both mandatory (see "Design notes" in the README).
+//!   both mandatory (see "Design notes" in docs/server.md).
 //! - `(` / `[` nesting is capped at [`MAX_NESTING_DEPTH`] levels so
 //!   pathological input returns an error instead of overflowing the stack.
 

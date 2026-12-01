@@ -34,15 +34,6 @@ pub fn trigger_stack_sql(app: &str, shard: u32, publications: &[&str]) -> String
     render_trigger_stack(app, shard, publications).0
 }
 
-/// The stack the embedded library installs: the server's
-/// ([`trigger_stack_sql`]) plus the GRANT and REVOKE trigger the library's
-/// authorization checks listen for.
-pub fn library_stack_sql(app: &str, shard: u32, publications: &[&str]) -> String {
-    let mut sql = trigger_stack_sql(app, shard, publications);
-    sql.push_str(&render(ACL_STACK, app, shard, publications).0);
-    sql
-}
-
 fn render_trigger_stack(app: &str, shard: u32, publications: &[&str]) -> (String, String) {
     render(TRIGGER_STACK, app, shard, publications)
 }
@@ -68,7 +59,6 @@ fn render(template: &str, app: &str, shard: u32, publications: &[&str]) -> (Stri
         ("SCHEMA", quote_ident(&app_shard)),
         ("START", quote_ident(&format!("{app}_ddl_start_{shard}"))),
         ("END", quote_ident(&format!("{app}_ddl_end_{shard}"))),
-        ("AUTH", quote_ident(&format!("{app}_acl_end_{shard}"))),
         ("PUBLICATIONS", publications),
         ("END_TAGS", format!("{tags}, 'COMMENT'")),
         ("TAGS", tags),
@@ -122,11 +112,7 @@ fn notice(app_shard: &str, rest: &str) -> String {
 
 /// Quoting independent of the connection's standard_conforming_strings.
 fn setup_literal(value: &str) -> String {
-    if value.contains('\\') {
-        format!("E{}", quote_literal(&value.replace('\\', "\\\\")))
-    } else {
-        quote_literal(value)
-    }
+    quote_literal(value)
 }
 
 /// One function of the trigger stack: its name, argument types, body and
@@ -513,33 +499,11 @@ CREATE EVENT TRIGGER @END@
   EXECUTE PROCEDURE @SCHEMA@.emit_ddl_end();
 "#;
 
-/// The library's add-on to the stack: an event trigger that tells the
-/// engine of GRANT and REVOKE, so cached reads recheck the reader's
-/// rights. The server's stack does not have it.
-const ACL_STACK: &str = r#"
-CREATE OR REPLACE FUNCTION @SCHEMA@.emit_acl_change()
-RETURNS event_trigger AS $$
-BEGIN
-  PERFORM pg_catalog.pg_logical_emit_message(true, @PREFIX@, '{"type":"aclChanged"}');
-END
-$$ LANGUAGE plpgsql;
-
-ALTER FUNCTION @SCHEMA@.emit_acl_change() SET search_path TO pg_catalog;
-ALTER FUNCTION @SCHEMA@.emit_acl_change() SECURITY DEFINER;
-
-DROP EVENT TRIGGER IF EXISTS @AUTH@;
-
-CREATE EVENT TRIGGER @AUTH@
-  ON ddl_command_end
-  WHEN TAG IN ('GRANT', 'REVOKE')
-  EXECUTE PROCEDURE @SCHEMA@.emit_acl_change();
-"#;
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The copy checked in for app `xyne`, shard 0 and the publication used
+    /// The copy checked in for app `streamgres`, shard 0 and the publication used
     /// by the CI smoke (`scripts/sql/ddl-triggers.sql`, what the CI smoke
     /// and a lab run through `psql`) is the generator's output, so the two
     /// cannot drift: regenerate it from `trigger_stack_sql` with the same
@@ -547,7 +511,7 @@ mod tests {
     #[test]
     fn the_checked_in_stack_is_the_generators() {
         let checked_in = include_str!("../../../scripts/sql/ddl-triggers.sql");
-        assert_eq!(checked_in, trigger_stack_sql("xyne", 0, &["xyne_sync_pub"]));
+        assert_eq!(checked_in, trigger_stack_sql("streamgres", 0, &["streamgres"]));
     }
 
     #[test]
@@ -564,7 +528,7 @@ mod tests {
     #[test]
     fn notices_keep_the_installed_form_for_every_working_name() {
         let ignoring = |name| notice(name, " ignoring % % %");
-        assert_eq!(ignoring("xyne_0"), "'xyne_0 ignoring % % %'");
+        assert_eq!(ignoring("streamgres_0"), "'streamgres_0 ignoring % % %'");
         assert_eq!(ignoring("review-app_0"), "'review-app_0 ignoring % % %'");
         assert_eq!(ignoring("it's_0"), "'it''s_0 ignoring % % %'");
         assert_eq!(ignoring("50%_0"), "'% ignoring % % %', '50%_0'");
@@ -572,20 +536,6 @@ mod tests {
         let sql = trigger_stack_sql("review-app", 0, &["p"]);
         assert!(sql.contains("RAISE NOTICE 'review-app_0 ignoring % % %', reason, tag,"));
         assert!(sql.contains("RAISE NOTICE 'Emitted review-app_0 % for % %', event_type, tag,"));
-    }
-
-    /// The server's stack is the seven functions and two triggers it
-    /// validates; only the library's adds the GRANT and REVOKE trigger.
-    #[test]
-    fn only_the_library_stack_has_the_acl_trigger() {
-        let server = trigger_stack_sql("test", 0, &["p"]);
-        assert_eq!(function_specs("test", 0, &["p"]).len(), 7);
-        assert!(!server.contains("emit_acl_change"));
-        assert!(!server.contains("'GRANT', 'REVOKE'"));
-        let library = library_stack_sql("test", 0, &["p"]);
-        assert!(library.starts_with(&server));
-        assert!(library.contains("WHEN TAG IN ('GRANT', 'REVOKE')"));
-        assert!(library.contains("CREATE EVENT TRIGGER \"test_acl_end_0\""));
     }
 
     /// The stack is named after the app and the shard the way zero-cache

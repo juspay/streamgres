@@ -1,7 +1,7 @@
 
-CREATE SCHEMA IF NOT EXISTS "xyne_0";
+CREATE SCHEMA IF NOT EXISTS "streamgres_0";
 
-CREATE OR REPLACE FUNCTION "xyne_0".get_trigger_context()
+CREATE OR REPLACE FUNCTION "streamgres_0".get_trigger_context()
 RETURNS record AS $$
 DECLARE
   result record;
@@ -11,16 +11,16 @@ BEGIN
 END
 $$ LANGUAGE plpgsql;
 
-CREATE OR REPLACE FUNCTION "xyne_0".notice_ignore(reason TEXT, tag TEXT, target record)
+CREATE OR REPLACE FUNCTION "streamgres_0".notice_ignore(reason TEXT, tag TEXT, target record)
 RETURNS void AS $$
 BEGIN
-  RAISE NOTICE 'xyne_0 ignoring % % %', reason, tag,
+  RAISE NOTICE 'streamgres_0 ignoring % % %', reason, tag,
     COALESCE(row_to_json(target)::text, '');
 END
 $$ LANGUAGE plpgsql;
 
-DROP FUNCTION IF EXISTS "xyne_0".schema_specs();
-CREATE FUNCTION "xyne_0".schema_specs()
+DROP FUNCTION IF EXISTS "streamgres_0".schema_specs();
+CREATE FUNCTION "streamgres_0".schema_specs()
 RETURNS JSON
 STABLE
 AS $$
@@ -56,7 +56,7 @@ JOIN pg_publication_tables as pb ON
   attname = ANY(pb.attnames)
 LEFT JOIN pg_constraint pk ON pk.contype = 'p' AND pk.connamespace = relnamespace AND pk.conrelid = attrelid
 LEFT JOIN pg_attrdef pd ON pd.adrelid = attrelid AND pd.adnum = attnum
-WHERE pb.pubname IN ('xyne_sync_pub') AND
+WHERE pb.pubname IN ('streamgres') AND
       (current_setting('server_version_num')::int >= 160000 OR attgenerated = '')
 ORDER BY nspname, pc.relname),
 
@@ -133,7 +133,7 @@ tables AS (SELECT json_build_object(
         JOIN pg_attribute ON attrelid = pg_index.indrelid AND attnum = col.table_pos
     ) AS index_column ON true
     LEFT JOIN pg_constraint ON pg_constraint.conindid = pc.oid
-    WHERE pb.pubname IN ('xyne_sync_pub')
+    WHERE pb.pubname IN ('streamgres')
       AND pg_index.indexprs IS NULL
       AND (true OR pg_index.indpred IS NULL)
       AND (pg_constraint.contype IS NULL OR pg_constraint.contype IN ('p', 'u'))
@@ -165,31 +165,31 @@ tables AS (SELECT json_build_object(
     ) as "publishedSchema"
 $$ LANGUAGE sql;
 
-CREATE TABLE IF NOT EXISTS "xyne_0"."publishedSchema" (
+CREATE TABLE IF NOT EXISTS "streamgres_0"."publishedSchema" (
   current JSON,
   exists BOOL PRIMARY KEY DEFAULT true CHECK (exists)
 );
 
-INSERT INTO "xyne_0"."publishedSchema" (current) VALUES ("xyne_0".schema_specs())
+INSERT INTO "streamgres_0"."publishedSchema" (current) VALUES ("streamgres_0".schema_specs())
   ON CONFLICT (exists) DO
   UPDATE SET current = excluded.current;
 
-CREATE OR REPLACE FUNCTION "xyne_0".update_schemas(event_type text, tag text, target record)
+CREATE OR REPLACE FUNCTION "streamgres_0".update_schemas(event_type text, tag text, target record)
 RETURNS void AS $$
 DECLARE
   prev_schema_specs JSON;
   schema_specs JSON;
   message TEXT;
 BEGIN
-  SELECT current FROM "xyne_0"."publishedSchema" INTO prev_schema_specs;
-  SELECT "xyne_0".schema_specs() INTO schema_specs;
+  SELECT current FROM "streamgres_0"."publishedSchema" INTO prev_schema_specs;
+  SELECT "streamgres_0".schema_specs() INTO schema_specs;
 
   IF prev_schema_specs::text != schema_specs::text THEN
-    UPDATE "xyne_0"."publishedSchema" SET current = schema_specs;
+    UPDATE "streamgres_0"."publishedSchema" SET current = schema_specs;
   ELSIF event_type = 'ddlStart' THEN
     prev_schema_specs = NULL;
   ELSIF event_type = 'ddlUpdate' THEN
-    PERFORM "xyne_0".notice_ignore('noop', tag, target);
+    PERFORM "streamgres_0".notice_ignore('noop', tag, target);
     RETURN;
   END IF;
 
@@ -199,35 +199,35 @@ BEGIN
     'previousSchema', prev_schema_specs,
     'schema', schema_specs,
     'event', json_build_object('tag', tag),
-    'context', "xyne_0".get_trigger_context()
+    'context', "streamgres_0".get_trigger_context()
   ) INTO message;
 
-  PERFORM pg_logical_emit_message(true, 'xyne/0/ddl', message);
+  PERFORM pg_logical_emit_message(true, 'streamgres/0/ddl', message);
 
-  RAISE NOTICE 'Emitted xyne_0 % for % %', event_type, tag,
+  RAISE NOTICE 'Emitted streamgres_0 % for % %', event_type, tag,
     COALESCE(row_to_json(target)::text, '');
 END
 $$ LANGUAGE plpgsql;
 
-CREATE OR REPLACE FUNCTION "xyne_0".update_schemas()
+CREATE OR REPLACE FUNCTION "streamgres_0".update_schemas()
 RETURNS void AS $$
 BEGIN
-  PERFORM "xyne_0".update_schemas('schemaSnapshot', 'MANUAL', NULL);
+  PERFORM "streamgres_0".update_schemas('schemaSnapshot', 'MANUAL', NULL);
 END
 $$ LANGUAGE plpgsql;
 
-CREATE OR REPLACE FUNCTION "xyne_0".emit_ddl_start()
+CREATE OR REPLACE FUNCTION "streamgres_0".emit_ddl_start()
 RETURNS event_trigger AS $$
 DECLARE
   schema_specs JSON;
   message TEXT;
 BEGIN
   PERFORM pg_advisory_xact_lock(4353719051050729648);
-  PERFORM "xyne_0".update_schemas('ddlStart', TG_TAG, NULL);
+  PERFORM "streamgres_0".update_schemas('ddlStart', TG_TAG, NULL);
 END
 $$ LANGUAGE plpgsql;
 
-CREATE OR REPLACE FUNCTION "xyne_0".emit_ddl_end()
+CREATE OR REPLACE FUNCTION "streamgres_0".emit_ddl_end()
 RETURNS event_trigger AS $$
 DECLARE
   publications TEXT[];
@@ -237,7 +237,7 @@ DECLARE
   message TEXT;
   event TEXT;
 BEGIN
-  publications := ARRAY['xyne_sync_pub'];
+  publications := ARRAY['streamgres'];
 
   SELECT objid, object_type, object_identity
     FROM pg_event_trigger_ddl_commands()
@@ -289,32 +289,32 @@ BEGIN
   END IF;
 
   IF relevant IS NULL THEN
-    PERFORM "xyne_0".notice_ignore('irrelevant', TG_TAG, target);
+    PERFORM "streamgres_0".notice_ignore('irrelevant', TG_TAG, target);
     RETURN;
   END IF;
 
   IF TG_TAG = 'COMMENT' THEN
     IF target.object_type != 'publication' THEN
-      PERFORM "xyne_0".notice_ignore('irrelevant', TG_TAG, target);
+      PERFORM "streamgres_0".notice_ignore('irrelevant', TG_TAG, target);
       RETURN;
     END IF;
-    PERFORM "xyne_0".update_schemas('schemaSnapshot', TG_TAG, target);
+    PERFORM "streamgres_0".update_schemas('schemaSnapshot', TG_TAG, target);
   ELSE
-    PERFORM "xyne_0".update_schemas('ddlUpdate', TG_TAG, target);
+    PERFORM "streamgres_0".update_schemas('ddlUpdate', TG_TAG, target);
   END IF;
 
 END
 $$ LANGUAGE plpgsql;
 
-DROP EVENT TRIGGER IF EXISTS "xyne_ddl_start_0";
-DROP EVENT TRIGGER IF EXISTS "xyne_ddl_end_0";
+DROP EVENT TRIGGER IF EXISTS "streamgres_ddl_start_0";
+DROP EVENT TRIGGER IF EXISTS "streamgres_ddl_end_0";
 
-CREATE EVENT TRIGGER "xyne_ddl_start_0"
+CREATE EVENT TRIGGER "streamgres_ddl_start_0"
   ON ddl_command_start
   WHEN TAG IN ('CREATE TABLE', 'ALTER TABLE', 'CREATE INDEX', 'DROP TABLE', 'DROP INDEX', 'ALTER PUBLICATION', 'ALTER SCHEMA')
-  EXECUTE PROCEDURE "xyne_0".emit_ddl_start();
+  EXECUTE PROCEDURE "streamgres_0".emit_ddl_start();
 
-CREATE EVENT TRIGGER "xyne_ddl_end_0"
+CREATE EVENT TRIGGER "streamgres_ddl_end_0"
   ON ddl_command_end
   WHEN TAG IN ('CREATE TABLE', 'ALTER TABLE', 'CREATE INDEX', 'DROP TABLE', 'DROP INDEX', 'ALTER PUBLICATION', 'ALTER SCHEMA', 'COMMENT')
-  EXECUTE PROCEDURE "xyne_0".emit_ddl_end();
+  EXECUTE PROCEDURE "streamgres_0".emit_ddl_end();

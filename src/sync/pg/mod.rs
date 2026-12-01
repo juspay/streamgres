@@ -82,7 +82,7 @@ use crate::model::{
 };
 use replication::ReplicationConnection;
 
-pub use catalog::load_catalog;
+pub use catalog::{Shapes, load_catalog, load_shapes};
 pub use lsn::Lsn;
 pub use stream::{Batch, Feed, PgStream, Transport};
 pub use threads::{Settings, Started};
@@ -203,7 +203,7 @@ fn base36(mut number: u64) -> String {
 fn snapshot_slot_name() -> String {
     let count = MINTED.fetch_add(1, Ordering::Relaxed);
     format!(
-        "xyne_sync_snap_{}_{}",
+        "streamgres_snap_{}_{}",
         base36(count),
         uuid::Uuid::new_v4().simple()
     )
@@ -1207,14 +1207,14 @@ mod tests {
         assert!(first.len() <= 63, "PostgreSQL caps slot names at 63 bytes");
         assert_ne!(first, second);
         let fields: Vec<_> = first.split('_').collect();
-        assert_eq!(fields.len(), 5, "xyne, sync, snap, count and UUID");
-        assert_eq!(fields[..3], ["xyne", "sync", "snap"]);
-        assert!(u64::from_str_radix(fields[3], 36).is_ok());
+        assert_eq!(fields.len(), 4, "streamgres, snap, count and UUID");
+        assert_eq!(fields[..2], ["streamgres", "snap"]);
+        assert!(u64::from_str_radix(fields[2], 36).is_ok());
         assert!(
-            fields[3].len() <= 13,
+            fields[2].len() <= 13,
             "a u64 takes at most 13 base-36 digits"
         );
-        assert_eq!(fields[4].len(), 32);
+        assert_eq!(fields[3].len(), 32);
     }
     use crate::model::DbColumn;
 

@@ -93,6 +93,17 @@ impl Column {
 /// The rows a read returns, each value in Postgres's binary format for
 /// its column's type: the same bytes Postgres sends for the statement,
 /// whether the rows came from memory or from Postgres.
+///
+/// ```no_run
+/// # fn decode(rows: streamgres::Rows) {
+/// // `SELECT id, title FROM tickets`: an `int8` and a `text` column.
+/// for row in rows.iter() {
+///     let id = row.bytes(0).map(|bytes| i64::from_be_bytes(bytes.try_into().unwrap()));
+///     let title = row.bytes(1).map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+///     println!("{id:?} {title:?}");
+/// }
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rows {
     columns: Arc<[Column]>,
@@ -145,7 +156,8 @@ impl Rows {
 
     /// The buffer every cell is a range of, and each row's cells: what an
     /// adapter hands its driver without copying.
-    pub fn raw(&self) -> (&[u8], &[Option<Range<usize>>]) {
+    #[cfg_attr(not(feature = "diesel"), allow(dead_code))]
+    pub(crate) fn raw(&self) -> (&[u8], &[Option<Range<usize>>]) {
         (&self.buffer, &self.cells)
     }
 }
@@ -170,7 +182,8 @@ impl<'a> Row<'a> {
     }
 
     /// The cells of this row, as ranges of [`Rows::raw`]'s buffer.
-    pub fn cells(&self) -> &'a [Option<Range<usize>>] {
+    #[cfg_attr(not(feature = "diesel"), allow(dead_code))]
+    pub(crate) fn cells(&self) -> &'a [Option<Range<usize>>] {
         let width = self.rows.columns.len();
         let start = self.index * width;
         self.rows

@@ -50,68 +50,64 @@ impl Counters {
     }
 }
 
-/// A cache's measurements at one moment ([`super::Streamgres::metrics`]).
+/// Streamgres's health in one call ([`super::Streamgres::status`]): counters since it started, and its state now.
 ///
-/// Counters, since the cache started:
-/// - `answered`: reads answered from the cache.
-/// - `filled`: reads that initiated or joined a new subscription; its
-///   first rows may subsequently arrive or be refused.
-/// - `unsupported`: reads refused because the engine cannot answer the
-///   query exactly, or not for this reader.
-/// - `not_ready`: reads refused because the engine was starting,
-///   restarting, behind, or the query's rows were not complete.
-/// - `fallbacks`: reads the cache refused that Postgres answered instead
-///   ([`super::Fallback::Postgres`]).
-/// - `fallback_errors`: reads the cache refused that the fallback did not
-///   answer: it was busy, timed out or failed, or the fallback is
-///   [`super::Fallback::Error`].
-/// - `evicted`: queries dropped to keep the cache within its byte budget.
-/// - `restarts`: engines started after the first.
-///
-/// Gauges, now:
-/// - `running`: whether an engine is up.
-/// - `entries`: queries kept current.
-/// - `bytes`: what their rows weigh, as the budget counts them.
-/// - `lag`: how stale an answer may be; `None` while no engine is up or
-///   it has not yet heard the database.
+/// ```no_run
+/// # fn report(sg: &streamgres::Streamgres) {
+/// let status = sg.status();
+/// if !status.running || status.lag.is_some_and(|lag| lag.as_secs() > 2) {
+///     eprintln!("reads are going to Postgres: {status:?}");
+/// }
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Metrics {
-    pub answered: u64,
-    pub filled: u64,
-    pub unsupported: u64,
-    pub not_ready: u64,
-    pub fallbacks: u64,
-    pub fallback_errors: u64,
-    pub evicted: u64,
-    pub restarts: u64,
+pub struct Status {
+    /// Whether an engine is up.
     pub running: bool,
-    pub entries: usize,
-    pub bytes: usize,
+    /// The running engine's replication slot.
+    pub slot: Option<String>,
+    /// How stale an answer from memory may be; `None` while no engine is up or it has not heard the database.
     pub lag: Option<Duration>,
+    /// Queries kept in memory now.
+    pub queries: usize,
+    /// What their rows weigh, as the memory limit counts them.
+    pub memory_bytes: usize,
+    /// Reads answered from memory.
+    pub memory_hits: u64,
+    /// Reads Postgres answered because memory could not.
+    pub fallbacks: u64,
+    /// Reads that failed: the fallback was busy, timed out or failed.
+    pub fallback_errors: u64,
+    /// Reads of statements Streamgres cannot answer, which are errors.
+    pub unsupported: u64,
+    /// Queries dropped to stay within the memory limit.
+    pub evicted: u64,
+    /// Engines started after the first.
+    pub restarts: u64,
 }
 
-impl Metrics {
+impl Status {
     pub(super) fn of(
         counters: &Counters,
         running: bool,
+        slot: Option<String>,
         held: (usize, usize),
         lag: Option<Duration>,
     ) -> Self {
         let read = |counter: &Counter| counter.load(Ordering::Relaxed);
-        Metrics {
-            answered: read(&counters.answered),
-            filled: read(&counters.filled),
-            unsupported: read(&counters.unsupported),
-            not_ready: read(&counters.not_ready),
+        Status {
+            running,
+            slot,
+            lag,
+            queries: held.0,
+            memory_bytes: held.1,
+            memory_hits: read(&counters.answered),
             fallbacks: read(&counters.fallbacks),
             fallback_errors: read(&counters.fallback_errors),
+            unsupported: read(&counters.unsupported),
             evicted: read(&counters.evicted),
             restarts: read(&counters.restarts),
-            running,
-            entries: held.0,
-            bytes: held.1,
-            lag,
         }
     }
 }

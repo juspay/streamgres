@@ -24,7 +24,8 @@ use tokio::sync::mpsc;
 
 use super::Sql;
 use super::rows::Rows;
-use super::state::{Phase, Running, Shared};
+use super::CatalogVersion;
+use super::state::{Carried, Phase, Running, Shared};
 use crate::log::{log_info, log_warn};
 use crate::model::{MultiTableReadQuery, Position, SubId};
 use crate::shutdown::Shutdown;
@@ -101,10 +102,6 @@ pub(crate) trait Engine: Send + Sync + 'static {
         reuse_session: bool,
         permit: tokio::sync::OwnedSemaphorePermit,
     ) -> SendFuture<'a, Result<Rows, SessionError>>;
-
-    /// `position` as the source writes its own positions (a WAL location
-    /// as `X/Y` for Postgres), for logs and inspection.
-    fn position_text(&self, position: Position) -> String;
 
     /// Catalog admission must not depend on an engine instance being ready.
     fn origin_catalog(&self) -> SendFuture<'_, Result<Arc<crate::model::Catalog>, String>> {
@@ -225,6 +222,71 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> &str {
         .unwrap_or("no message")
 }
 
+/// Registers again on this engine each query the one before kept, parsed against this engine's catalog; a statement that no longer parses is dropped.
+async fn rehydrate(
+    shared: &Shared,
+    carried: Vec<Carried>,
+    catalog: &CatalogHandle,
+    commands: &mpsc::Sender<Command<MultiTableReadQuery>>,
+    unsubscribe: &mpsc::UnboundedSender<SubId>,
+) -> Result<(), String> {
+    if carried.is_empty() {
+        return Ok(());
+    }
+    let catalog = catalog.load();
+    let version = CatalogVersion::of(&catalog);
+    let config = &shared.config;
+    let (mut loaded, mut dropped) = (0usize, 0usize);
+    for kept in carried {
+        let select = match shared.parsed.get_or_parse(&kept.sql, &kept.binds, &version, &catalog) {
+            Ok(select) => select,
+            Err(reason) => {
+                log_warn!("a kept query is not loaded again: {reason}");
+                dropped += 1;
+                continue;
+            }
+        };
+        let id = {
+            let mut state = shared.write();
+            if state.entry_of(&select.query).is_some() {
+                continue;
+            }
+            let (id, evicted) = state.add_entry(
+                select.query.clone(),
+                config.max_entries,
+                shared.now(),
+                kept.usage.ttl(),
+                kept.sql,
+                kept.binds,
+            );
+            if let Some(entry) = state.entries.get_mut(&id) {
+                // The query keeps its last read and ttl, so a restart does not extend its life.
+                entry.usage = kept.usage;
+            }
+            for sub in evicted
+                .into_iter()
+                .chain(state.keep_within(config, &shared.counters))
+            {
+                let _ = unsubscribe.send(sub);
+            }
+            id
+        };
+        let register = Command::Register {
+            sink: 0,
+            query: select.query.clone(),
+            token: id,
+        };
+        commands
+            .send(register)
+            .await
+            .map_err(|_| "the engine's command channel closed".to_owned())?;
+        loaded += 1;
+    }
+    shared.notify();
+    log_info!("loading {loaded} kept queries again after a restart ({dropped} no longer parse)");
+    Ok(())
+}
+
 /// Marks the cache running on `instance`, then applies its events to the
 /// cache until it fails or the cache is stopped; why it ended.
 async fn serve(shared: &Shared, instance: Instance) -> Result<(), String> {
@@ -237,20 +299,23 @@ async fn serve(shared: &Shared, instance: Instance) -> Result<(), String> {
         name,
     } = instance;
     let (unsubscribe, mut unsubscribed) = mpsc::unbounded_channel();
-    {
+    let carried = {
         let mut state = shared.write();
         if matches!(state.phase, Phase::Stopped) {
             return Ok(());
         }
+        let carried = state.carry(shared.now());
         state.started(Running {
             commands: commands.clone(),
-            unsubscribe,
-            catalog,
+            unsubscribe: unsubscribe.clone(),
+            catalog: catalog.clone(),
             name: name.clone(),
         });
-    }
+        carried
+    };
     shared.notify();
     log_info!("embedded engine running on {name}");
+    rehydrate(shared, carried, &catalog, &commands, &unsubscribe).await?;
     let config = &shared.config;
     let mut sweep = tokio::time::interval(SWEEP_EVERY);
     loop {
@@ -335,10 +400,6 @@ pub(super) mod tests {
 
         fn origin_types(&self, _timeout: Duration) -> SendFuture<'_, Result<Vec<TypeOid>, String>> {
             Box::pin(async { Err("no origin".to_owned()) })
-        }
-
-        fn position_text(&self, position: Position) -> String {
-            position.to_string()
         }
     }
 
