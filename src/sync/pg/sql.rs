@@ -490,9 +490,15 @@ fn literal(value: &Value) -> String {
     }
 }
 
-/// A single-quoted string literal, quotes doubled.
+/// A string literal that reads as `text` whatever the session's
+/// `standard_conforming_strings`: quotes doubled, and a text with a
+/// backslash written as ` E'...'` with its backslashes doubled too. A
+/// plain `'...'` with a backslash in it is the text itself only while that
+/// setting is on; with it off the backslash escapes the next character, a
+/// `\'` among them, and the rest of the text would be read as SQL. This
+/// is libpq's `PQescapeLiteral`, as `postgres-protocol` carries it.
 pub fn quote_literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    postgres_protocol::escape::escape_literal(text)
 }
 
 #[cfg(test)]
@@ -1059,5 +1065,27 @@ mod tests {
         let catalog = Catalog::new([values]);
         let count = count_sql(&MultiTableReadQuery::single(query), &catalog, 100).expect("known");
         assert!(count.contains("'\"high\"'::jsonb"), "{count}");
+    }
+
+    /// A text reaches the statement as one literal whatever it holds: a
+    /// quote is doubled, and a backslash makes the literal an escape string
+    /// with the backslash doubled, so that `\'` cannot close it under
+    /// either reading of backslashes. A text with neither is written as it
+    /// always was.
+    #[test]
+    fn a_text_stays_inside_its_literal() {
+        assert_eq!(quote_literal("open"), "'open'");
+        assert_eq!(quote_literal("it's"), "'it''s'");
+        assert_eq!(quote_literal("a\\b"), " E'a\\\\b'");
+        assert_eq!(
+            quote_literal("\\'; DROP TABLE comments; --"),
+            " E'\\\\''; DROP TABLE comments; --'"
+        );
+        let sql = comments_where(Condition::new(
+            "org",
+            ComparisonOperator::EQ,
+            Value::from("\\'; DROP TABLE comments; --"),
+        ));
+        assert_eq!(sql, "\"org\" =  E'\\\\''; DROP TABLE comments; --'");
     }
 }

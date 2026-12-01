@@ -1557,6 +1557,11 @@ mod tests {
             "SELECT 'l', \"clientID\", \"lastMutationID\"::text, NULL::text FROM \"zero02_0\".\"clients\" WHERE \"clientGroupID\" = 'g''1' \
              UNION ALL SELECT 'r', \"clientID\", \"mutationID\"::text, \"result\"::text FROM \"zero02_0\".\"mutations\" WHERE \"clientGroupID\" = 'g''1'"
         );
+        assert!(
+            mutation_state_sql("zero_0", "g\\'; DROP TABLE x; --", false)
+                .ends_with("WHERE \"clientGroupID\" =  E'g\\\\''; DROP TABLE x; --'"),
+            "a backslash cannot end the group's literal"
+        );
         assert_eq!(
             mutation_state_sql("zero_0", "g", false),
             "SELECT 'l', \"clientID\", \"lastMutationID\"::text, NULL::text FROM \"zero_0\".\"clients\" WHERE \"clientGroupID\" = 'g'"

@@ -980,8 +980,8 @@ impl Pool {
         delay: Option<Duration>,
     ) -> Result<Vec<SimpleQueryRow>, StorageError> {
         let mut batch = format!(
-            "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '{}';",
-            alias.snapshot.replace('\'', "''")
+            "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT {};",
+            sql::quote_literal(&alias.snapshot)
         );
         if let Some(limit) = self.timeout() {
             batch.push_str(&format!(
