@@ -7,8 +7,11 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
-description = "A subscription-native sync engine for PostgreSQL."
-repository = "https://github.com/juspay/streamgres"
+description = "A query cache for PostgreSQL that keeps its results correct from the change feed."
+repository = "https://github.com/juspay/streamgres/tree/streamlib"
+readme = "README.md"
+keywords = ["postgres", "cache", "replication", "diesel", "ivm"]
+categories = ["database", "caching"]
 # What crates.io gets: the source, plus the two files outside src that src reads (the bench's catalog and the unit test's SQL copy).
 include = [
     "src/**/*",
@@ -18,6 +21,10 @@ include = [
     "scripts/sql/ddl-triggers.sql",
     "tests/streamgres_queries/catalog.rs",
 ]
+
+[package.metadata.docs.rs]
+# docs.rs documents the library and its Diesel adapter.
+features = ["diesel"]
 
 [features]
 # By default the crate is the library: the engine (model, IVM, parser, the

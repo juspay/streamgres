@@ -108,12 +108,12 @@ The server listens on `0.0.0.0:4848`. Point the client's `server` option at
 queries.
 
 Configuration uses `STREAMGRES_*` environment variables, each documented in
-[`.env.example`](.env.example). Existing `XYNE_SYNC_*` variables are still
+[`.env.example`](../.env.example). Existing `XYNE_SYNC_*` variables are still
 accepted as fallbacks; a `STREAMGRES_*` value takes precedence when both are
 set. For production setup see
-[`docs/deploy.md`](docs/deploy.md): sizing, PostgreSQL roles and replicas,
+[`docs/deploy.md`](deploy.md): sizing, PostgreSQL roles and replicas,
 probes and routing. For metrics, logs and alerts see
-[`docs/observability.md`](docs/observability.md).
+[`docs/observability.md`](observability.md).
 
 ### Docker
 
@@ -254,7 +254,7 @@ The first read of a query goes to Postgres while Streamgres loads it; later
 reads come from memory and stay current from the change feed. `.with_trace()`
 on a read says who answered and why, `sg.status()` reports the engine's health,
 and with the `diesel` feature, `streamgres::diesel::LoadAndSync` makes the same call on a Diesel query. See
-[docs/library-decisions.md](docs/library-decisions.md).
+[docs/library-decisions.md](library-decisions.md).
 
 ### Using the engine directly
 
@@ -304,7 +304,7 @@ docs/        deployment and observability guides
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, what CI checks and the code
+See [CONTRIBUTING.md](../CONTRIBUTING.md) for setup, what CI checks and the code
 conventions. In short:
 
 - Run `cargo test --all-features && cargo clippy --all-targets --all-features && cargo run --bin streamgres`
@@ -324,4 +324,4 @@ Apache-2.0, as section 5 of the licence provides.
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+Licensed under the [Apache License, Version 2.0](../LICENSE).

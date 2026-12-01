@@ -1,0 +1,184 @@
+# Streamgres
+
+**Cache your queries. Forget invalidation.**
+
+[![Crates.io](https://img.shields.io/crates/v/streamgres.svg)](https://crates.io/crates/streamgres)
+[![Documentation](https://docs.rs/streamgres/badge.svg)](https://docs.rs/streamgres)
+[![Apache-2.0 licensed](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/juspay/streamgres/blob/streamlib/LICENSE)
+
+Streamgres is a query cache for PostgreSQL that keeps its results correct on its
+own. Each query you read through it is kept in memory as a live result.
+Streamgres follows Postgres's change feed and applies every committed write to
+the results it affects, so repeat reads are served from memory and there is no
+invalidation code to write.
+
+It is:
+
+* **Fresh**: memory answers only while it is caught up with Postgres. When it
+  is not, Postgres answers.
+
+* **Efficient**: a write is routed only to the queries it matches, however many
+  queries are kept. No query is ever re-run.
+
+* **Drop-in**: you read with plain SQL or a Diesel query. Streamgres brings its
+  own connection pool and runtime.
+
+## Example
+
+Add Streamgres and Tokio to your `Cargo.toml`:
+
+```toml
+[dependencies]
+streamgres = "0.1"
+tokio = { version = "1", features = ["full"] }
+```
+
+Then, in your `main.rs`:
+
+```rust
+use streamgres::{Config, Sql, Streamgres};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let sg = Streamgres::start(Config::new("postgres://app@localhost/app")).await?;
+
+    // The first read goes to Postgres; the ones after it come from memory.
+    let rows = sg
+        .load_and_sync(Sql::new("SELECT id, status FROM tickets WHERE org_id = $1").bind(7i64))
+        .await?;
+
+    for row in rows.iter() {
+        // Cells come in Postgres's binary format; `None` is NULL.
+        let id = i64::from_be_bytes(row.bytes(0).unwrap().try_into()?);
+        let status = std::str::from_utf8(row.bytes(1).unwrap())?;
+        println!("{id}: {status}");
+    }
+
+    sg.shutdown().await;
+    Ok(())
+}
+```
+
+## Setting up PostgreSQL
+
+Streamgres reads Postgres's logical replication stream. An administrator
+prepares the database once:
+
+```sql
+-- In postgresql.conf, set wal_level = logical and restart.
+CREATE ROLE app LOGIN REPLICATION PASSWORD '...';
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO app;
+CREATE PUBLICATION streamgres FOR TABLES IN SCHEMA public;
+```
+
+Streamgres creates nothing else in the database except its own replication
+slot, which it drops on shutdown.
+
+## Usage
+
+### Diesel
+
+Enable the `diesel` feature and call `load_and_sync` where you would call `load`:
+
+```rust
+use streamgres::diesel::LoadAndSync;
+
+let tickets: Vec<Ticket> = tickets::table
+    .filter(tickets::org_id.eq(7))
+    .select(Ticket::as_select())
+    .load_and_sync(&sg)
+    .await?;
+```
+
+It takes no connection: Streamgres reads with its own pool. Writes, and reads
+inside a transaction, stay on your own connection.
+
+### Synchronous code
+
+Every call that you can `.await` also has `.wait()`, which blocks the current
+thread. No Tokio runtime is needed:
+
+```rust
+let sg = Streamgres::start(Config::new(database_url)).wait()?;
+let rows = sg.load_and_sync(Sql::new("SELECT * FROM tickets")).wait()?;
+```
+
+### How long a query is kept
+
+A query stays in memory while it is being read, and is dropped once it goes
+unread for its ttl:
+
+```rust
+use std::time::Duration;
+use streamgres::Ttl;
+
+sg.load_and_sync(sql.clone()).ttl(Duration::from_secs(60)).await?;
+sg.load_and_sync(sql).ttl(Ttl::Forever).await?;
+```
+
+When memory is full, the least recently read queries are dropped first.
+
+### Seeing who answered a read
+
+`with_trace` returns the rows together with a trace of the read:
+
+```rust
+let (rows, trace) = sg.load_and_sync(sql).with_trace().await;
+
+// Memory, or Postgres with the reason memory could not answer.
+println!("{:?} {:?} in {:?}", trace.served, trace.reason, trace.took);
+```
+
+### Health
+
+`status` reports the engine's state without any I/O:
+
+```rust
+let status = sg.status();
+println!("running: {}, lag: {:?}, queries: {}", status.running, status.lag, status.queries);
+```
+
+### Configuration
+
+```rust
+use std::time::Duration;
+
+let config = Config::new(database_url)
+    .schemas(["public", "billing"])          // default: ["public"]
+    .max_connections(8)                      // default: 8
+    .max_memory(256 * 1024 * 1024)           // default: 256 MiB
+    .default_ttl(Duration::from_secs(300))   // default: 5 minutes
+    .start_timeout(Duration::from_secs(30)); // default: 30 seconds
+```
+
+## What can be served from memory
+
+Streamgres serves a query from memory when it can match Postgres's answer
+exactly: filters, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, and `INNER`, `LEFT`
+and `RIGHT` joins on equality keys, over integer, boolean, text, UUID, enum,
+float and JSON columns.
+
+A query it can never serve, such as one using `GROUP BY` or a function, returns
+`Error::Unsupported` instead of silently going to Postgres. A read also does not
+see your own write until the change feed has applied it. The full details are in
+the [documentation](https://docs.rs/streamgres).
+
+## Feature flags
+
+* `diesel`: `load_and_sync` on Diesel queries. Pins Diesel to `=2.3.14`.
+* `server`: the WebSocket sync server, installed with
+  `cargo install streamgres --features server`.
+
+## Supported Rust Versions
+
+Streamgres requires Rust 1.88 or newer.
+
+## License
+
+This project is licensed under the [Apache License, Version 2.0](https://github.com/juspay/streamgres/blob/streamlib/LICENSE).
+
+### Contribution
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in Streamgres by you shall be licensed as Apache-2.0, without any
+additional terms or conditions.
