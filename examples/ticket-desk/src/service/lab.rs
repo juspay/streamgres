@@ -469,7 +469,7 @@ fn own_slot(app: &App) -> Result<String, ApiError> {
     app.lib
         .status()
         .slot
-        .filter(|slot| slot.starts_with("xyne_sync_slot_"))
+        .filter(|slot| slot.starts_with("streamgres_slot_"))
         .ok_or_else(|| {
             ApiError::BadRequest("The engine is not running on a slot of its own now.".into())
         })

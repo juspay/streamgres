@@ -313,6 +313,6 @@ mod tests {
         assert_eq!(value_type("numeric", "numeric"), Some(ValueType::Float));
         assert_eq!(value_type("bytea", "bytea"), None);
         assert_eq!(table_name("public", "tickets"), "tickets");
-        assert_eq!(table_name("xyne_0", "clients"), "xyne_0.clients");
+        assert_eq!(table_name("streamgres_0", "clients"), "streamgres_0.clients");
     }
 }

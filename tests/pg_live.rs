@@ -61,8 +61,8 @@ impl Names {
             tickets: format!("live_{tag}_tickets"),
             users: format!("live_{tag}_users"),
             extra: format!("live_{tag}_extra"),
-            slot: format!("xyne_sync_live_{tag}"),
-            publication: format!("xyne_sync_live_{tag}_pub"),
+            slot: format!("streamgres_live_{tag}"),
+            publication: format!("streamgres_live_{tag}_pub"),
         }
     }
 
@@ -1007,8 +1007,8 @@ fn a_json_column_is_filtered_by_value() {
     let Some(dsn) = dsn() else { return };
     block_on(async {
         let table = "live_json_values";
-        let slot = "xyne_sync_live_json";
-        let publication = "xyne_sync_live_json_pub";
+        let slot = "streamgres_live_json";
+        let publication = "streamgres_live_json_pub";
         let client = admin(&dsn).await;
         PgStream::drop_slot(&dsn, slot, publication)
             .await
@@ -1159,8 +1159,8 @@ fn a_compound_key_is_served_by_postgres() {
     block_on(async {
         let parents = "live_compound_parents";
         let children = "live_compound_children";
-        let slot = "xyne_sync_live_compound";
-        let publication = "xyne_sync_live_compound_pub";
+        let slot = "streamgres_live_compound";
+        let publication = "streamgres_live_compound_pub";
         let client = admin(&dsn).await;
         PgStream::drop_slot(&dsn, slot, publication)
             .await

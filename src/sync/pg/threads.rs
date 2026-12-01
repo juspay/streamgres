@@ -96,7 +96,7 @@ pub struct Settings {
 }
 
 /// What every slot a server names for itself starts with.
-pub const SLOT_PREFIX: &str = "xyne_sync_slot_";
+pub const SLOT_PREFIX: &str = "streamgres_slot_";
 
 /// A slot name of this process's own: [`SLOT_PREFIX`] and a fresh UUID
 /// (lowercase hex, no dashes, as slot names allow).

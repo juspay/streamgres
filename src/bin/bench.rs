@@ -130,8 +130,8 @@ const PG_TICKETS: usize = 2_000;
 const PG_WRITES: usize = 5_000;
 const PG_WRITES_PER_TXN: usize = 100;
 const PG_LOAD_WRITES: usize = 500;
-const PG_SLOT: &str = "xyne_sync_bench";
-const PG_PUBLICATION: &str = "xyne_sync_bench_pub";
+const PG_SLOT: &str = "streamgres_bench";
+const PG_PUBLICATION: &str = "streamgres_bench_pub";
 
 const XY_USERS: u64 = 1_000;
 const XY_CHANNELS: u64 = 500;

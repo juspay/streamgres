@@ -295,7 +295,7 @@ impl Config {
             }
         };
         let metrics_prefix =
-            first(&["STREAMGRES_METRICS_PREFIX"]).unwrap_or_else(|| "xyne_sync".to_owned());
+            first(&["STREAMGRES_METRICS_PREFIX"]).unwrap_or_else(|| "streamgres".to_owned());
         if !Self::valid_metrics_prefix(&metrics_prefix) {
             return Err(format!(
                 "STREAMGRES_METRICS_PREFIX must start with an ASCII letter or underscore and contain only ASCII letters, digits, or underscores, got `{metrics_prefix}`"
@@ -321,7 +321,7 @@ impl Config {
             slot: threads::slot_name(),
             slot_cleanup_age: millis("STREAMGRES_SLOT_CLEANUP_AGE_MS", 0)?,
             publication: first(&["STREAMGRES_PUBLICATION"])
-                .unwrap_or_else(|| "xyne_sync_pub".to_owned()),
+                .unwrap_or_else(|| "streamgres".to_owned()),
             ddl_trigger,
             ddl_prefix,
             snapshot_rotation: millis("STREAMGRES_SNAPSHOT_ROTATION_MS", 1_000)?,
@@ -546,7 +546,7 @@ mod tests {
         let first = config(&[("STREAMGRES_SLOT", "ignored")]).unwrap();
         let second = config(&[]).unwrap();
         for slot in [&first.slot, &second.slot] {
-            let id = slot.strip_prefix("xyne_sync_slot_").expect("the prefix");
+            let id = slot.strip_prefix("streamgres_slot_").expect("the prefix");
             assert_eq!(id.len(), 32);
             assert!(
                 id.chars()
@@ -586,7 +586,7 @@ mod tests {
 
     #[test]
     fn the_publication_is_read_not_derived() {
-        assert_eq!(config(&[]).unwrap().publication, "xyne_sync_pub");
+        assert_eq!(config(&[]).unwrap().publication, "streamgres");
         let config = config_with(&[("STREAMGRES_PUBLICATION", "sdlc_feed")]);
         assert_eq!(config.publication, "sdlc_feed");
         assert_eq!(config.engine_settings().publication, "sdlc_feed");
@@ -610,7 +610,7 @@ mod tests {
 
     #[test]
     fn metrics_prefix_is_configurable_and_validated() {
-        assert_eq!(config(&[]).unwrap().metrics_prefix, "xyne_sync");
+        assert_eq!(config(&[]).unwrap().metrics_prefix, "streamgres");
         assert_eq!(
             config_with(&[("STREAMGRES_METRICS_PREFIX", "streamgres")]).metrics_prefix,
             "streamgres"

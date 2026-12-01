@@ -507,7 +507,7 @@ CREATE EVENT TRIGGER @END@
 mod tests {
     use super::*;
 
-    /// The copy checked in for app `xyne`, shard 0 and the publication used
+    /// The copy checked in for app `streamgres`, shard 0 and the publication used
     /// by the CI smoke (`scripts/sql/ddl-triggers.sql`, what the CI smoke
     /// and a lab run through `psql`) is the generator's output, so the two
     /// cannot drift: regenerate it from `trigger_stack_sql` with the same
@@ -515,7 +515,7 @@ mod tests {
     #[test]
     fn the_checked_in_stack_is_the_generators() {
         let checked_in = include_str!("../../../scripts/sql/ddl-triggers.sql");
-        assert_eq!(checked_in, trigger_stack_sql("xyne", 0, &["xyne_sync_pub"]));
+        assert_eq!(checked_in, trigger_stack_sql("streamgres", 0, &["streamgres"]));
     }
 
     #[test]
@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn notices_keep_the_installed_form_for_every_working_name() {
         let ignoring = |name| notice(name, " ignoring % % %");
-        assert_eq!(ignoring("xyne_0"), "'xyne_0 ignoring % % %'");
+        assert_eq!(ignoring("streamgres_0"), "'streamgres_0 ignoring % % %'");
         assert_eq!(ignoring("review-app_0"), "'review-app_0 ignoring % % %'");
         assert_eq!(ignoring("it's_0"), "'it''s_0 ignoring % % %'");
         assert_eq!(ignoring("50%_0"), "'% ignoring % % %', '50%_0'");

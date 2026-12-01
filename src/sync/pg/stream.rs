@@ -579,7 +579,7 @@ impl Transport {
             )));
         }
         let age_ms = i64::try_from(age.as_millis()).unwrap_or(i64::MAX);
-        let prefix = "xyne_sync_slot_";
+        let prefix = "streamgres_slot_";
         let slots = client
             .query(
                 "SELECT slot_name FROM pg_replication_slots \
@@ -1368,7 +1368,7 @@ mod tests {
         ReplicationEvent::Message {
             transactional: true,
             lsn: pgwire_replication::Lsn(0x10),
-            prefix: "xyne/0/ddl".to_owned(),
+            prefix: "streamgres/0/ddl".to_owned(),
             content: Bytes::from(format!(
                 r#"{{"type":"ddlUpdate","version":1,"event":{{"tag":"ALTER TABLE"}},"context":{{"query":"alter table"}},"previousSchema":{{"tables":[{previous}],"indexes":[]}},"schema":{{"tables":[{after}],"indexes":[]}}}}"#
             )),
@@ -1407,7 +1407,7 @@ mod tests {
             ],
         )]));
         let source = DdlSource {
-            prefix: "xyne/0/ddl".to_owned(),
+            prefix: "streamgres/0/ddl".to_owned(),
             schemas: vec!["public".to_owned()],
         };
         (catalog, source)
