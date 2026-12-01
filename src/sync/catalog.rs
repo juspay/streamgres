@@ -70,7 +70,12 @@ pub fn with_column(table: &DbTable, column: DbColumn) -> DbTable {
         .map(|held| DbColumn::new(held.name.clone(), held.r#type.clone()))
         .collect();
     columns.push(DbColumn::new(column.name, column.r#type));
-    DbTable::new(table.name.clone(), table.pkey.iter().cloned(), columns)
+    let widened = DbTable::new(table.name.clone(), table.pkey.iter().cloned(), columns);
+    if table.only {
+        widened.reading_only()
+    } else {
+        widened
+    }
 }
 
 #[cfg(test)]

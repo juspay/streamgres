@@ -252,6 +252,9 @@ pub struct DbTable {
     pub name: TableName,
     pub pkey: Vec<ColumnName>,
     pub columns: HashMap<ColumnName, DbColumn>,
+    /// Whether reads must use `FROM ONLY`: true for an ordinary table, so
+    /// a parent's read never includes the rows of tables inheriting from it.
+    pub only: bool,
     /// The layout every row decoded from this table shares: the key
     /// columns first, the rest by name.
     row_schema: Arc<RowSchema>,
@@ -451,10 +454,16 @@ impl DbTable {
             name,
             pkey,
             columns: by_name,
+            only: false,
             row_schema,
             key_schema,
             put_plan,
         }
+    }
+    /// This table, marked to be read with `FROM ONLY`.
+    pub fn reading_only(mut self) -> Self {
+        self.only = true;
+        self
     }
 
     /// The bytes and types the transport writes around the values of a
