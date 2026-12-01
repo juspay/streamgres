@@ -17,12 +17,12 @@ use tokio::task::{LocalSet, spawn_local};
 use tokio_postgres::{Client, NoTls};
 use streamgres::ivm::{Delta, Engine, Fetch, MultiTableIVM, QueryPart};
 use streamgres::model::*;
-use streamgres::client::ddl_triggers::trigger_stack_sql;
+use streamgres::sync::pg::ddl_triggers::trigger_stack_sql;
 use streamgres::sync::pg::ddl::DdlSource;
 use streamgres::sync::pg::estimate_cache::EstimateCache;
 use streamgres::sync::pg::{PgStorage, PgStream};
 use streamgres::sync::{
-    CatalogHandle, Command, Event, Lsn, Runtime, Service, Sources, Storage, SubId, Transaction,
+    CatalogHandle, Command, Event, Position, Runtime, Service, Sources, Storage, SubId, Transaction,
 };
 
 /// The database under test, if any.
@@ -61,8 +61,8 @@ impl Names {
             tickets: format!("live_{tag}_tickets"),
             users: format!("live_{tag}_users"),
             extra: format!("live_{tag}_extra"),
-            slot: format!("xyne_sync_live_{tag}"),
-            publication: format!("xyne_sync_live_{tag}_pub"),
+            slot: format!("streamgres_live_{tag}"),
+            publication: format!("streamgres_live_{tag}_pub"),
         }
     }
 
@@ -414,7 +414,7 @@ fn service_streams_end_to_end() {
         let service = spawn_local(service.run());
 
         let deadline = Instant::now() + Duration::from_secs(10);
-        while sources.floor() == Lsn(0) {
+        while sources.floor() == Position(0) {
             let batch = stream.poll().await.expect("poll");
             for (write, at) in batch.writes {
                 commands
@@ -1007,8 +1007,8 @@ fn a_json_column_is_filtered_by_value() {
     let Some(dsn) = dsn() else { return };
     block_on(async {
         let table = "live_json_values";
-        let slot = "xyne_sync_live_json";
-        let publication = "xyne_sync_live_json_pub";
+        let slot = "streamgres_live_json";
+        let publication = "streamgres_live_json_pub";
         let client = admin(&dsn).await;
         PgStream::drop_slot(&dsn, slot, publication)
             .await
@@ -1159,8 +1159,8 @@ fn a_compound_key_is_served_by_postgres() {
     block_on(async {
         let parents = "live_compound_parents";
         let children = "live_compound_children";
-        let slot = "xyne_sync_live_compound";
-        let publication = "xyne_sync_live_compound_pub";
+        let slot = "streamgres_live_compound";
+        let publication = "streamgres_live_compound_pub";
         let client = admin(&dsn).await;
         PgStream::drop_slot(&dsn, slot, publication)
             .await
@@ -1386,7 +1386,7 @@ fn an_idle_feed_brings_the_first_snapshot_into_use() {
                 if let Event::Committed {
                     position, floor, ..
                 } = event
-                    && floor > Lsn(0)
+                    && floor > Position(0)
                     && position >= floor
                 {
                     return Some((position, floor));
@@ -1397,7 +1397,7 @@ fn an_idle_feed_brings_the_first_snapshot_into_use() {
         .await
         .expect("the service is ready within ten seconds of an idle feed");
         let (position, floor) = covered.expect("the service is still running");
-        assert!(position >= floor && floor > Lsn(0));
+        assert!(position >= floor && floor > Position(0));
         assert_eq!(pg.alias_position(), Some(floor));
         feeding.abort();
         drop(commands);
@@ -1531,7 +1531,7 @@ fn schema_changes_follow_the_trigger() {
                 .await
         });
         wait_until("the first snapshot became current", || {
-            sources.floor() > Lsn(0)
+            sources.floor() > Position(0)
         })
         .await;
 

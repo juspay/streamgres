@@ -67,84 +67,82 @@ Every cell is a metric below; the rows of the table are the labels.
 Names as `/metrics` exposes them (`/stats` has the same numbers under the
 older names); durations are histograms in seconds with `_bucket`, `_sum`
 and `_count`; counts are `_total` counters; the rest are gauges.
-The names below use the default `xyne_sync` prefix for compatibility with
-existing dashboards. Set `STREAMGRES_METRICS_PREFIX` to another Prometheus
-name prefix (for example, `streamgres`) to rename all exported series in both
-Prometheus and OTLP. A custom prefix requires updating Grafana queries to use
-that prefix; leaving it unset preserves existing dashboards. The `/stats`
+The names below use the default `streamgres` prefix. Set
+`STREAMGRES_METRICS_PREFIX` to another Prometheus name prefix to rename all
+exported series in both Prometheus and OTLP. The `/stats`
 JSON field names are unchanged by this setting.
 
 ### Select
 
 | metric | what |
 | --- | --- |
-| `xyne_sync_transform_seconds` | one round trip to the application server for a desired-queries change's ASTs (IO) |
-| `xyne_sync_transforms_total{result=hit,miss,error}` | queries answered from the transform cache, sent to the application server, errored there |
-| `xyne_sync_plan_seconds` | translating and planning one query (a cache hit is microseconds) |
-| `xyne_sync_count_seconds` | one planner count on PostgreSQL (IO) |
-| `xyne_sync_estimate_seconds` | one planner estimate on PostgreSQL: the `EXPLAIN`s of a tree and its join columns' statistics in one round trip (IO; an estimate answered from the cache is microseconds) |
-| `xyne_sync_estimate_statements_total{result=hit,shared,miss}` | the estimates' statements (`EXPLAIN`s and join columns' statistics): answered from the estimate cache, waited for while another plan asked them, asked of PostgreSQL |
-| `xyne_sync_hydrate_seconds{kind=cold,warm}` | registration sent → rows present, per query; cold read storage, warm was served from held frames |
-| `xyne_sync_engine_step_seconds{step=register,land,unregister}` | the engine's own compute per step |
-| `xyne_sync_read_seconds` | a storage read from issue to its rows back on the engine thread (queue + PostgreSQL + decode) |
-| `xyne_sync_read_rows` | rows per storage read (histogram over counts) |
-| `xyne_sync_read_row_limit` | the most rows one storage read may return, and the planner reads whole, as configured (`STREAMGRES_ROW_LIMIT`) |
-| `xyne_sync_read_rows_max` | the largest storage read of the last minute or two (a window closed every minute, the one before kept), so the ratio to the limit is one division |
-| `xyne_sync_reads_near_limit_total{over=50,80}` | storage reads that returned at least half, and at least four fifths, of the row limit; exact, where the histogram's bounds are coarse |
-| `xyne_sync_query_read_rows_max{name,table}`, `xyne_sync_query_heavy_reads_total{name}` | per query name, for queries whose subscriptions waited on a read of at least half the limit: the largest such read with its table, and how many; at most 256 names, also `/stats.heavy_queries` |
-| `xyne_sync_reads_total{outcome=issued,landed,refused,shared}` | storage reads, and registrations served from a twin without one |
-| `xyne_sync_subscriptions`, `xyne_sync_trees` | what the engine holds |
-| `xyne_sync_queries_refused_total{reason=unsupported,plan_limit,read_limit,read_timeout,other}` | queries the server refused, by why: the translation cannot express it (`LIKE`, `NOT EXISTS`), the planner found no side of a join small enough to read, a read came back over the row limit, a read or a count ran past `STREAMGRES_READ_TIMEOUT_MS`, anything else |
-| `xyne_sync_plans_total{kind=page_drives}` | plans in which a node with a `LIMIT` drives an inner edge (the page is kept to the rows the edge admits) |
-| `xyne_sync_page_rows_rejected_total`, `xyne_sync_pages_capped_total` | rows a join gate rejected inside a page (dropped by a page read in batches, kept apart by one read whole); pages that stopped reaching further after ten rounds without filling |
-| `xyne_sync_page_rounds_total`, `xyne_sync_page_lookups_total` | rounds pages took past their first batch, each a batch twice the last (a read from the frontier, or a promotion from the rows a page read whole holds); reads pages asked for of one join value they had dropped, because a write on the driven side concerned it |
-| `xyne_sync_queries_short_total{reason=page_capped}` | subscriptions served a page short of its limit because it was capped |
-| `xyne_sync_window_refills_total` | refill reads asked for by drained windows |
+| `streamgres_transform_seconds` | one round trip to the application server for a desired-queries change's ASTs (IO) |
+| `streamgres_transforms_total{result=hit,miss,error}` | queries answered from the transform cache, sent to the application server, errored there |
+| `streamgres_plan_seconds` | translating and planning one query (a cache hit is microseconds) |
+| `streamgres_count_seconds` | one planner count on PostgreSQL (IO) |
+| `streamgres_estimate_seconds` | one planner estimate on PostgreSQL: the `EXPLAIN`s of a tree and its join columns' statistics in one round trip (IO; an estimate answered from the cache is microseconds) |
+| `streamgres_estimate_statements_total{result=hit,shared,miss}` | the estimates' statements (`EXPLAIN`s and join columns' statistics): answered from the estimate cache, waited for while another plan asked them, asked of PostgreSQL |
+| `streamgres_hydrate_seconds{kind=cold,warm}` | registration sent → rows present, per query; cold read storage, warm was served from held frames |
+| `streamgres_engine_step_seconds{step=register,land,unregister}` | the engine's own compute per step |
+| `streamgres_read_seconds` | a storage read from issue to its rows back on the engine thread (queue + PostgreSQL + decode) |
+| `streamgres_read_rows` | rows per storage read (histogram over counts) |
+| `streamgres_read_row_limit` | the most rows one storage read may return, and the planner reads whole, as configured (`STREAMGRES_ROW_LIMIT`) |
+| `streamgres_read_rows_max` | the largest storage read of the last minute or two (a window closed every minute, the one before kept), so the ratio to the limit is one division |
+| `streamgres_reads_near_limit_total{over=50,80}` | storage reads that returned at least half, and at least four fifths, of the row limit; exact, where the histogram's bounds are coarse |
+| `streamgres_query_read_rows_max{name,table}`, `streamgres_query_heavy_reads_total{name}` | per query name, for queries whose subscriptions waited on a read of at least half the limit: the largest such read with its table, and how many; at most 256 names, also `/stats.heavy_queries` |
+| `streamgres_reads_total{outcome=issued,landed,refused,shared}` | storage reads, and registrations served from a twin without one |
+| `streamgres_subscriptions`, `streamgres_trees` | what the engine holds |
+| `streamgres_queries_refused_total{reason=unsupported,plan_limit,read_limit,read_timeout,other}` | queries the server refused, by why: the translation cannot express it (`LIKE`, `NOT EXISTS`), the planner found no side of a join small enough to read, a read came back over the row limit, a read or a count ran past `STREAMGRES_READ_TIMEOUT_MS`, anything else |
+| `streamgres_plans_total{kind=page_drives}` | plans in which a node with a `LIMIT` drives an inner edge (the page is kept to the rows the edge admits) |
+| `streamgres_page_rows_rejected_total`, `streamgres_pages_capped_total` | rows a join gate rejected inside a page (dropped by a page read in batches, kept apart by one read whole); pages that stopped reaching further after ten rounds without filling |
+| `streamgres_page_rounds_total`, `streamgres_page_lookups_total` | rounds pages took past their first batch, each a batch twice the last (a read from the frontier, or a promotion from the rows a page read whole holds); reads pages asked for of one join value they had dropped, because a write on the driven side concerned it |
+| `streamgres_queries_short_total{reason=page_capped}` | subscriptions served a page short of its limit because it was capped |
+| `streamgres_window_refills_total` | refill reads asked for by drained windows |
 
 ### Update
 
 | metric | what |
 | --- | --- |
-| `xyne_sync_feed_decode_seconds` | the feed thread decoding one transaction (compute) |
-| `xyne_sync_feed_lag_seconds` | PostgreSQL's commit time → the engine taking the transaction up (replication + queue) |
-| `xyne_sync_feed_to_engine_seconds` | decoded → taken up by the engine (the inbox's wait) |
-| `xyne_sync_engine_step_seconds{step=write}` | routing one transaction |
-| `xyne_sync_engine_to_groups_seconds`, `xyne_sync_groups_flush_seconds`, `xyne_sync_groups_to_socket_seconds`, `xyne_sync_end_to_end_seconds` | the client side's stages and the whole path inside the server |
-| `xyne_sync_feed_transactions_total`, `xyne_sync_feed_writes_total` | what came through the feed |
-| `xyne_sync_writes_impacting_total`, `xyne_sync_client_updates_total{op=add,delete}`, `xyne_sync_narrowed_reads_total` | routing counters |
-| `xyne_sync_pokes_total`, `xyne_sync_frames_total`, `xyne_sync_rows_serialized_total`, `xyne_sync_rows_shared_total` | the client side's output |
-| `xyne_sync_partial_images_total`, `xyne_sync_partial_rows_sent_total` | update images the feed decoded with a large value left out (PostgreSQL sent it as unchanged); such images that reached a client as a row, which should stay 0, since the engine completes them or reads the row again |
-| `xyne_sync_row_reads_total`, `xyne_sync_rows_completed_total` | rows read again by primary key because the only image at hand was partial; partial images completed from a read's row while it was brought up |
-| `xyne_sync_feed_lsn`, `xyne_sync_feed_heartbeat_age_seconds` | where the feed is, and how long since PostgreSQL was last heard on the replication connection (a transaction, or a keepalive saying how far its log has been gone through; nothing is written to the database to be heard). On a primary the read snapshots alone keep it under their rotation |
-| `xyne_sync_engine_inbox`, `xyne_sync_groups_inbox{shard}` | queue depths, sampled |
+| `streamgres_feed_decode_seconds` | the feed thread decoding one transaction (compute) |
+| `streamgres_feed_lag_seconds` | PostgreSQL's commit time → the engine taking the transaction up (replication + queue) |
+| `streamgres_feed_to_engine_seconds` | decoded → taken up by the engine (the inbox's wait) |
+| `streamgres_engine_step_seconds{step=write}` | routing one transaction |
+| `streamgres_engine_to_groups_seconds`, `streamgres_groups_flush_seconds`, `streamgres_groups_to_socket_seconds`, `streamgres_end_to_end_seconds` | the client side's stages and the whole path inside the server |
+| `streamgres_feed_transactions_total`, `streamgres_feed_writes_total` | what came through the feed |
+| `streamgres_writes_impacting_total`, `streamgres_client_updates_total{op=add,delete}`, `streamgres_narrowed_reads_total` | routing counters |
+| `streamgres_pokes_total`, `streamgres_frames_total`, `streamgres_rows_serialized_total`, `streamgres_rows_shared_total` | the client side's output |
+| `streamgres_partial_images_total`, `streamgres_partial_rows_sent_total` | update images the feed decoded with a large value left out (PostgreSQL sent it as unchanged); such images that reached a client as a row, which should stay 0, since the engine completes them or reads the row again |
+| `streamgres_row_reads_total`, `streamgres_rows_completed_total` | rows read again by primary key because the only image at hand was partial; partial images completed from a read's row while it was brought up |
+| `streamgres_feed_lsn`, `streamgres_feed_heartbeat_age_seconds` | where the feed is, and how long since PostgreSQL was last heard on the replication connection (a transaction, or a keepalive saying how far its log has been gone through; nothing is written to the database to be heard). On a primary the read snapshots alone keep it under their rotation |
+| `streamgres_engine_inbox`, `streamgres_groups_inbox{shard}` | queue depths, sampled |
 
 ### Mutation
 
 | metric | what |
 | --- | --- |
-| `xyne_sync_push_seconds` | the application server's push round trip (IO) |
-| `xyne_sync_pushes_total{result=ok,failed}` | pushes forwarded and their outcome |
-| `xyne_sync_mutation_ack_seconds` | push → the `lastMutationIDChanges` poke that acknowledges it to the client (the commit's way back through PostgreSQL, the feed and the engine) |
-| `xyne_sync_mutation_results_total` | results of refused mutations recorded in, or cleaned up from, `<app>_<shard>.mutations`, taken by a client group held here for its next poke's `mutationsPatch` |
-| `xyne_sync_mutation_cleanups_total` | cleanup-results pushes the application server accepted, sent when a client acknowledged its results or clients were deleted (a refusal is a `WARN` log line) |
+| `streamgres_push_seconds` | the application server's push round trip (IO) |
+| `streamgres_pushes_total{result=ok,failed}` | pushes forwarded and their outcome |
+| `streamgres_mutation_ack_seconds` | push → the `lastMutationIDChanges` poke that acknowledges it to the client (the commit's way back through PostgreSQL, the feed and the engine) |
+| `streamgres_mutation_results_total` | results of refused mutations recorded in, or cleaned up from, `<app>_<shard>.mutations`, taken by a client group held here for its next poke's `mutationsPatch` |
+| `streamgres_mutation_cleanups_total` | cleanup-results pushes the application server accepted, sent when a client acknowledged its results or clients were deleted (a refusal is a `WARN` log line) |
 
 ### Memory and process
 
 | metric | what |
 | --- | --- |
-| `xyne_sync_process_rss_bytes` | resident set, sampled |
-| `xyne_sync_thread_cpu_seconds_total{thread}` | CPU by thread name (engine, groups, reads, server, feed, reaper, log, metrics), sampled; the engine's rate is its utilisation |
-| `xyne_sync_core_cpu_seconds_total{core}` | CPU by core: each thread's time since the last sample attributed to the core it was sampled on (`processor` in `/proc`); a core's rate is the process's use of that core. A thread that moves cores inside an interval is charged to the core it ended on, so a shorter `STREAMGRES_METRICS_INTERVAL_MS` sharpens it |
-| `xyne_sync_thread_core_cpu_seconds_total{thread,core}` | the same seconds kept by thread name and core, so which thread burned a core is known; sums over `thread` to `xyne_sync_core_cpu_seconds_total`. Cardinality is threads × cores the node exposes (about 8 × 8 on a prod pod) |
-| `xyne_sync_thread_core{thread,tid}` | the core each thread was on at the last sample (a pool's threads told apart by `tid`); a snapshot, not a history |
-| `xyne_sync_thread_migrations_total{thread}` | moves between cores by thread name since the sampler started (`se.nr_migrations` in `/proc/<tid>/sched`, summed over a pool's threads, absent where the kernel does not count them); the honesty check for the two above: a thread that moves many times an interval has its time smeared across cores, so read its per-core split with that rate in mind |
-| `xyne_sync_rows_held{table}` | rows in the shared frames per table |
-| `xyne_sync_connects_total{owed=nothing,state,log,start_over}` | connections by what they were owed since their cookie: nothing (the usual reconnect: a group with no connection stands still), the group's whole state (a tab without a cookie joining a group under way), the logged pokes after an older cookie, or told to start over and sync afresh; `start_over` climbing is clients paying a full download |
-| `xyne_sync_connections_open`, `xyne_sync_connections_total{event=opened,closed,refused}` | sockets; `event="refused",reason="client_schema"` counts clients whose schema the server cannot serve, which climbs when a client build is deployed ahead of its database |
-| `xyne_sync_client_groups`, `xyne_sync_clients` | what the group threads hold |
-| `xyne_sync_plan_cache_entries`, `xyne_sync_estimate_cache_entries`, `xyne_sync_transform_cache_entries`, `xyne_sync_warm_shapes` | the caches |
-| `xyne_sync_log_dropped_total` | lines the log queue refused |
-| `xyne_sync_uptime_seconds` | since start |
+| `streamgres_process_rss_bytes` | resident set, sampled |
+| `streamgres_thread_cpu_seconds_total{thread}` | CPU by thread name (engine, groups, reads, server, feed, reaper, log, metrics), sampled; the engine's rate is its utilisation |
+| `streamgres_core_cpu_seconds_total{core}` | CPU by core: each thread's time since the last sample attributed to the core it was sampled on (`processor` in `/proc`); a core's rate is the process's use of that core. A thread that moves cores inside an interval is charged to the core it ended on, so a shorter `STREAMGRES_METRICS_INTERVAL_MS` sharpens it |
+| `streamgres_thread_core_cpu_seconds_total{thread,core}` | the same seconds kept by thread name and core, so which thread burned a core is known; sums over `thread` to `streamgres_core_cpu_seconds_total`. Cardinality is threads × cores the node exposes (about 8 × 8 on a prod pod) |
+| `streamgres_thread_core{thread,tid}` | the core each thread was on at the last sample (a pool's threads told apart by `tid`); a snapshot, not a history |
+| `streamgres_thread_migrations_total{thread}` | moves between cores by thread name since the sampler started (`se.nr_migrations` in `/proc/<tid>/sched`, summed over a pool's threads, absent where the kernel does not count them); the honesty check for the two above: a thread that moves many times an interval has its time smeared across cores, so read its per-core split with that rate in mind |
+| `streamgres_rows_held{table}` | rows in the shared frames per table |
+| `streamgres_connects_total{owed=nothing,state,log,start_over}` | connections by what they were owed since their cookie: nothing (the usual reconnect: a group with no connection stands still), the group's whole state (a tab without a cookie joining a group under way), the logged pokes after an older cookie, or told to start over and sync afresh; `start_over` climbing is clients paying a full download |
+| `streamgres_connections_open`, `streamgres_connections_total{event=opened,closed,refused}` | sockets; `event="refused",reason="client_schema"` counts clients whose schema the server cannot serve, which climbs when a client build is deployed ahead of its database |
+| `streamgres_client_groups`, `streamgres_clients` | what the group threads hold |
+| `streamgres_plan_cache_entries`, `streamgres_estimate_cache_entries`, `streamgres_transform_cache_entries`, `streamgres_warm_shapes` | the caches |
+| `streamgres_log_dropped_total` | lines the log queue refused |
+| `streamgres_uptime_seconds` | since start |
 
 ## 4. The logs
 
@@ -223,34 +221,34 @@ OTEL_METRIC_EXPORT_INTERVAL=5000
 | `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | `streamgres`, none | the resource; `service.version` (the crate's, with the image's `SOURCE_COMMIT`) and `service.instance.id` / `host.name` (from `HOSTNAME`, the pod) are added |
 | `OTEL_SDK_DISABLED` | `false` | `true` turns the push off whatever else is set |
 
-The exporter reports on itself: `xyne_sync_otel_metric_exports_total`,
-`xyne_sync_otel_log_exports_total`, `xyne_sync_otel_export_failures_total`
-and `xyne_sync_otel_logs_dropped_total`, and the events
+The exporter reports on itself: `streamgres_otel_metric_exports_total`,
+`streamgres_otel_log_exports_total`, `streamgres_otel_export_failures_total`
+and `streamgres_otel_logs_dropped_total`, and the events
 `telemetry export started` and `telemetry export failed`.
 
 ### Alerts worth having
 
 ```
 # A query is within a fifth of the read limit: narrow it before it is refused.
-xyne_sync_read_rows_max / xyne_sync_read_row_limit >= 0.8
-increase(xyne_sync_reads_near_limit_total{over="80"}[5m]) > 0
+streamgres_read_rows_max / streamgres_read_row_limit >= 0.8
+increase(streamgres_reads_near_limit_total{over="80"}[5m]) > 0
 # Which one: the label names it; the `heavy read` log event has the hash and the group.
-max by (name, table) (xyne_sync_query_read_rows_max) / scalar(xyne_sync_read_row_limit) >= 0.8
+max by (name, table) (streamgres_query_read_rows_max) / scalar(streamgres_read_row_limit) >= 0.8
 # A query was refused outright.
-increase(xyne_sync_queries_refused_total[5m]) > 0
+increase(streamgres_queries_refused_total[5m]) > 0
 # The engine thread, the one that does not scale out, is running out of core.
-rate(xyne_sync_engine_busy_seconds_total[5m]) > 0.7
+rate(streamgres_engine_busy_seconds_total[5m]) > 0.7
 # Writes reach clients late.
-histogram_quantile(0.99, sum by (le) (rate(xyne_sync_end_to_end_seconds_bucket[5m]))) > 0.5
+histogram_quantile(0.99, sum by (le) (rate(streamgres_end_to_end_seconds_bucket[5m]))) > 0.5
 # The feed is behind PostgreSQL, or silent.
-histogram_quantile(0.99, sum by (le) (rate(xyne_sync_feed_lag_seconds_bucket[5m]))) > 5
-xyne_sync_feed_heartbeat_age_seconds > 90
+histogram_quantile(0.99, sum by (le) (rate(streamgres_feed_lag_seconds_bucket[5m]))) > 5
+streamgres_feed_heartbeat_age_seconds > 90
 # Storage reads are running past the read timeout.
-increase(xyne_sync_queries_refused_total{reason="read_timeout"}[5m]) > 0
+increase(streamgres_queries_refused_total{reason="read_timeout"}[5m]) > 0
 # Memory against the container's limit (set the number to 75 % of it).
-xyne_sync_process_rss_bytes > 6e9
+streamgres_process_rss_bytes > 6e9
 # Clients built for another database are being turned away.
-increase(xyne_sync_connections_total{event="refused"}[5m]) > 0
+increase(streamgres_connections_total{event="refused"}[5m]) > 0
 ```
 
 ## 6. What it costs, measured

@@ -1,301 +1,184 @@
 # Streamgres
 
-**A subscription-native sync engine for PostgreSQL.** Clients subscribe to SQL
-queries over a WebSocket and keep receiving the *delta*: the rows that entered,
-left or changed in their result, as soon as the change commits. No polling, no
-re-running queries.
+**Cache your queries. Forget invalidation.**
 
-Every subscription is an incrementally maintained view. Each committed change
-is routed to exactly the views it affects, at a cost that depends on how many
-conditions the write matches, not on how many subscriptions exist.
+[![Crates.io](https://img.shields.io/crates/v/streamgres.svg)](https://crates.io/crates/streamgres)
+[![Documentation](https://docs.rs/streamgres/badge.svg)](https://docs.rs/streamgres)
+[![Apache-2.0 licensed](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/juspay/streamgres/blob/streamlib/LICENSE)
 
-```text
-clients                       Streamgres                             PostgreSQL
-  │                              │                                        │
-  ├─ subscribe(SQL) ────────────>│                                        │
-  │                              ├─ initial read at a consistent snapshot>│
-  │<─ initial rows ──────────────┤                                        │
-  │                              │<──── committed changes (logical ───────┤
-  │                              │      replication, commit order)        │
-  │                              ├─ which subscriptions does this touch?  │
-  │<─ delta: rows added/removed ─┤                                        │
+Streamgres is a query cache for PostgreSQL that keeps its results correct on its
+own. Each query you read through it is kept in memory as a live result.
+Streamgres follows Postgres's change feed and applies every committed write to
+the results it affects, so repeat reads are served from memory and there is no
+invalidation code to write.
+
+It is:
+
+* **Fresh**: memory answers only while it is caught up with Postgres. When it
+  is not, Postgres answers.
+
+* **Efficient**: a write is routed only to the queries it matches, however many
+  queries are kept. No query is ever re-run.
+
+* **Drop-in**: you read with plain SQL or a Diesel query. Streamgres brings its
+  own connection pool and runtime.
+
+## Example
+
+Add Streamgres and Tokio to your `Cargo.toml`:
+
+```toml
+[dependencies]
+streamgres = "0.1"
+tokio = { version = "1", features = ["full"] }
 ```
 
----
-
-## Features
-
-- **Write cost independent of subscriber count.** Filters are normalized and
-  indexed per column, so a write reaches only the conditions it satisfies. Going
-  from 100 to 10 000 subscriptions, a write still touches the same 3–4
-  conditions.
-- **Identical queries share work.** Subscriptions to the same query share one
-  view and one copy of each row. A new subscriber is served from memory without
-  a database read.
-- **`ORDER BY` / `LIMIT` windows.** A client receives exactly its page and the
-  changes to it. Rows leaving the page are refilled from a buffer the engine
-  keeps, so most changes need no database round trip.
-- **Joins.** `LEFT`, `RIGHT` and `INNER` joins at any depth, `EXISTS` anywhere
-  in a filter (including inside `OR`), and per-parent limits (the top *n*
-  children of each parent row). A planner picks which side of each join drives
-  it from row counts, and refuses queries that would read too much.
-- **Consistent by construction.** The engine sits at one position in
-  PostgreSQL's write-ahead log. Initial reads use snapshots that are never ahead
-  of it, and writes delivered while a read is in flight are applied to its
-  result before it lands. A client never sees a row go backwards.
-- **The change feed is read-only.** Startup setup creates or validates the
-  mutation schema, publication and DDL triggers on the writable primary; the
-  feed then follows a primary, logical replica or physical standby.
-- **Live schema changes.** New tables and new columns with a constant default
-  are picked up while running. Any other change to a served table stops the
-  server with a message naming the change. Once restarted, by your
-  orchestrator or by hand, it serves the new schema.
-- **Compatible with the [Zero](https://zero.rocicorp.dev) client by Rocicorp.**
-  An unmodified `@rocicorp/zero` 1.9 client (sync protocol v51) connects to it.
-  Queries and mutations go through your application server's query and mutate
-  endpoints.
-- **Built for production.**
-  - A multi-threaded pipeline with a single-threaded engine.
-  - Prometheus metrics, OTLP push, and structured logs.
-  - Health and readiness endpoints, and graceful shutdown.
-  - A slim container image.
-
-### Performance
-
-From the benchmark harness and load scripts in this repository, on one Apple M4
-Max:
-
-| | |
-| --- | --- |
-| Routing a write | 0.9 / 1.7 / 3.7 µs at 100 / 1 000 / 10 000 subscriptions |
-| Registering a subscription | 1.5–7.4 µs, flat as subscriptions grow |
-| Over the wire, one channel watched by 200 clients | 1 000 updates/s (200 000 client rows/s), every row delivered, 28 ms median and 34 ms p99 commit-to-client latency, 1.2 cores |
-| Over the wire, writes spread over 20 channels | 7 400 updates/s, every row delivered, 1.7 cores |
-
-Treat these as relative numbers: they are single runs on a shared workstation.
-Run `cargo run --release --bin bench` to measure on your own hardware.
-
----
-
-## Quick start
-
-### Requirements
-
-- Rust **1.88+** (edition 2024)
-- PostgreSQL with `wal_level = logical` and spare `max_replication_slots` /
-  `max_wal_senders`: one slot for the change feed, plus up to three short-lived
-  slots for read snapshots
-- An application server exposing the query and mutate endpoints a Zero client
-  uses
-
-### 1. Prepare PostgreSQL
-
-Set `STREAMGRES_MASTER_PG_DSN` to a writable PostgreSQL superuser connection.
-At startup, Streamgres creates or validates the mutation schema, publication
-and DDL trigger stack. It refuses to start if an existing object differs from
-the configured app ID, shard or publication.
-
-### 2. Configure and run
-
-```bash
-cp .env.example .env     # set STREAMGRES_PG_DSN, STREAMGRES_QUERY_URL, STREAMGRES_MUTATE_URL
-cargo run --release --bin server
-```
-
-The server listens on `0.0.0.0:4848`. Point the client's `server` option at
-`http://<host>:4848/sync`, which is the `STREAMGRES_BASE_PATH` from
-`.env.example`. `GET /health` returns `200` once the server is ready to serve
-queries.
-
-Configuration uses `STREAMGRES_*` environment variables, each documented in
-[`.env.example`](.env.example). Existing `XYNE_SYNC_*` variables are still
-accepted as fallbacks; a `STREAMGRES_*` value takes precedence when both are
-set. For production setup see
-[`docs/deploy.md`](docs/deploy.md): sizing, PostgreSQL roles and replicas,
-probes and routing. For metrics, logs and alerts see
-[`docs/observability.md`](docs/observability.md).
-
-### Docker
-
-```bash
-docker build -f docker/server/Dockerfile -t streamgres .
-docker run --env-file .env -p 4848:4848 streamgres
-```
-
----
-
-## How it works
-
-The engine has four parts:
-
-1. **Routing index** (`src/ivm/index.rs`, `src/ivm/columns.rs`). Each filter is
-   normalized to OR-of-ANDs. Every condition is filed in a per-column value
-   index: equality maps, range maps, and set difference for `!=` / `NOT IN`.
-   For a write, each column value is looked up once, which yields exactly the
-   conditions it satisfies. Shared counters then fire the subscriptions whose
-   conditions are all met.
-2. **Shared frames** (`src/ivm/frames.rs`). Each table keeps one copy of every
-   row any subscription holds, tagged with its holders. Deletes and rows that
-   stop matching are found directly from those tags.
-3. **Join tree** (`src/ivm/multi.rs`). A multi-table query is a tree of
-   single-table subscriptions. A join is an `IN` condition over a shared set of
-   join values, gaining or losing one member as rows come and go. Nothing is
-   recomputed in proportion to the set's size.
-4. **Runtime and storage** (`src/sync/`). The engine never reads storage
-   itself. It asks for the rows it needs and keeps routing. The runtime runs
-   those reads at a PostgreSQL snapshot no newer than the engine's position,
-   and brings each result up to date with the writes delivered meanwhile.
-
-Around the engine, the server (`src/client/`) runs as a pipeline of threads:
-
-- the **change feed**, which decodes PostgreSQL's logical replication stream
-- the **engine thread**, which routes
-- a **read pool**, which queries PostgreSQL
-- **group threads**, which keep each client's view and build the messages
-- the **WebSocket server**, which handles connections
-
-The engine never knows about clients. It emits one change per row and the list
-of subscriptions it concerns, so delivering a change costs the engine the same
-for one subscriber or ten thousand.
-
-### Semantics
-
-- An `UPDATE` reaches clients as one row upsert. A row leaving a result reaches
-  them as one delete.
-- Comparisons with `NULL` are false. `IS NULL` / `IS NOT NULL` are the null
-  tests.
-- `LEFT` keeps every parent row. `INNER` shows a parent only while a child
-  matches, and a child only under a shown parent. `RIGHT` keeps every child
-  row.
-- Rows are identified by primary key. A large (TOASTed) value an update did
-  not touch, which PostgreSQL sends as unchanged, is filled in from the row the
-  server already holds, or the row is read again by key; no `REPLICA IDENTITY
-  FULL` is needed.
-
-### Limitations
-
-- **No `LIKE` / `ILIKE`, `NOT EXISTS`, or JSON operators.** Such a query is
-  refused with an error naming the reason; other queries on the connection
-  are unaffected. A join on several columns (a compound `related` or
-  `whereExists`) is supported; the child table needs an index on its join
-  columns together, as a single-column join needs one on its column.
-- **No history across server restarts.** A client that reconnects after
-  missing changes starts a fresh sync, which drops its unsent mutations.
-- **No projections.** Every subscription holds full rows.
-- **The SQL parser accepts single-table queries only.** Multi-table queries
-  come from the client protocol or are built in code.
-- **Filters are not capped in size** after normalization, so a pathological
-  `OR` of `AND`s can be large.
-- **One engine thread.** It is the throughput limit per process. Sharding by
-  table is future work.
-
----
-
-## Development
-
-```bash
-cargo test                          # unit and scenario tests
-cargo run --bin streamgres           # demo: SQL in, routed operations and cost counters out
-cargo run --release --bin bench     # benchmarks: routing, registration, windows, joins
-cargo clippy --all-targets
-```
-
-Tests against a real PostgreSQL run when `STREAMGRES_PG_DSN` is set, and report
-The load bench runs the whole server over the wire under a production-shaped
-load and reports its CPU, cores by thread and memory at the median, 90th and
-99th percentile, beside the commit-to-client latency of every kind of row. It
-needs a PostgreSQL with `wal_level = logical` and a database with `bench` in
-its name, whose tables it drops and makes again:
-
-```bash
-cargo build --release --bin server
-XYNE_SYNC_PG_DSN=postgresql://postgres@localhost:5432/xyne_bench \
-  cargo run --release --bin load -- --connections 200 --duration 60
-```
-
-The options (clients, users, channels, write rate, rows per transaction, push
-rate, churn, body sizes) are listed at the top of `src/bin/load.rs`.
-
-Tests against a real PostgreSQL run when `XYNE_SYNC_PG_DSN` is set, and report
-themselves skipped otherwise:
-
-```bash
-STREAMGRES_PG_DSN=postgresql://postgres@localhost:5432/streamgres cargo test --test pg_live
-```
-
-`scripts/` holds the end-to-end checks:
-
-- `smoke.mjs` drives the server with a scripted client and stands in for the
-  application server's query endpoint, so nothing else is needed. CI runs it
-  against the built image.
-- `load-protocol.mjs` and `load-smoke.mjs` are load generators.
-
-### Using the engine as a library
+Then, in your `main.rs`:
 
 ```rust
-use std::rc::Rc;
-use streamgres::ivm::SingleTableIVM;
-use streamgres::model::*;
-use streamgres::parser::{parse_read, parse_write};
-use streamgres::sync::{Local, MemoryStorage};
+use streamgres::{Config, Sql, Streamgres};
 
-let catalog = Catalog::new(vec![DbTable::new("tickets", ["id"], vec![
-    DbColumn::new("id", ValueType::Int),
-    DbColumn::new("status", ValueType::String),
-])]);
-let storage = Rc::new(MemoryStorage::new());
-let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let sg = Streamgres::start(Config::new("postgres://app@localhost/app")).await?;
 
-let query = parse_read("SELECT * FROM tickets WHERE status = 'OPEN'", &catalog).unwrap();
-let (sub, initial) = ivm.register_query(query);
+    // The first read goes to Postgres; the ones after it come from memory.
+    let rows = sg
+        .load_and_sync(Sql::new("SELECT id, status FROM tickets WHERE org_id = $1").bind(7i64))
+        .await?;
 
-let write = parse_write("INSERT INTO tickets (id, status) VALUES (1, 'OPEN')", &catalog).unwrap();
-storage.apply(&write);                          // commit first,
-let deltas = ivm.incremental_update(&write);    // then route
+    for row in rows.iter() {
+        // Cells come in Postgres's binary format; `None` is NULL.
+        let id = i64::from_be_bytes(row.bytes(0).unwrap().try_into()?);
+        let status = std::str::from_utf8(row.bytes(1).unwrap())?;
+        println!("{id}: {status}");
+    }
+
+    sg.shutdown().await;
+    Ok(())
+}
 ```
 
-`tests/pg_live.rs` shows the same engine running against PostgreSQL with the
-streaming change feed.
+## Setting up PostgreSQL
 
-### Layout
+Streamgres reads Postgres's logical replication stream. An administrator
+prepares the database once:
 
-```text
-src/
-  model/     values, schema, queries, rows and operations
-  parser/    SQL parser for single-table reads and writes
-  ivm/       the engine: routing index, frames, windows, join tree
-  sync/      runtime, storage trait, in-memory store, PostgreSQL reads and change feed
-  client/    the WebSocket server and Zero protocol, query planning, client groups
-  bin/       server, bench and load binaries
-tests/       scenario tests, live PostgreSQL tests, and a 283-query suite
-             taken from a production application
-scripts/     smoke, end-to-end and load scripts; CI helpers
-docker/      the server image
-docs/        deployment and observability guides
+```sql
+-- In postgresql.conf, set wal_level = logical and restart.
+CREATE ROLE app LOGIN REPLICATION PASSWORD '...';
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO app;
+CREATE PUBLICATION streamgres FOR TABLES IN SCHEMA public;
 ```
 
----
+Streamgres creates nothing else in the database except its own replication
+slot, which it drops on shutdown.
 
-## Contributing
+## Usage
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, what CI checks and the code
-conventions. In short:
+### Diesel
 
-- Run `cargo test && cargo clippy --all-targets && cargo run --bin streamgres`
-  before opening a pull request. The demo must end with every check `PASS`.
-- Engine behaviour lives in `src/ivm/`. A change to *what matches* belongs in
-  `predicate.rs`, with a test alongside it. Routing changes are expected to
-  move the counters the demo and benchmarks print; say how in the pull request.
-- Model types are index keys, so changes to them ripple everywhere. Open an
-  issue to discuss one first.
-- Comment style: a `//!` block per file, `///` on every function and type, and
-  no comments inside function bodies.
+Enable the `diesel` feature and call `load_and_sync` where you would call `load`:
 
-Unless you say otherwise, any contribution you submit is licensed under
-Apache-2.0, as section 5 of the licence provides.
+```rust
+use streamgres::diesel::LoadAndSync;
 
----
+let tickets: Vec<Ticket> = tickets::table
+    .filter(tickets::org_id.eq(7))
+    .select(Ticket::as_select())
+    .load_and_sync(&sg)
+    .await?;
+```
+
+It takes no connection: Streamgres reads with its own pool. Writes, and reads
+inside a transaction, stay on your own connection.
+
+### Synchronous code
+
+Every call that you can `.await` also has `.wait()`, which blocks the current
+thread. No Tokio runtime is needed:
+
+```rust
+let sg = Streamgres::start(Config::new(database_url)).wait()?;
+let rows = sg.load_and_sync(Sql::new("SELECT * FROM tickets")).wait()?;
+```
+
+### How long a query is kept
+
+A query stays in memory while it is being read, and is dropped once it goes
+unread for its ttl:
+
+```rust
+use std::time::Duration;
+use streamgres::Ttl;
+
+sg.load_and_sync(sql.clone()).ttl(Duration::from_secs(60)).await?;
+sg.load_and_sync(sql).ttl(Ttl::Forever).await?;
+```
+
+When memory is full, the least recently read queries are dropped first.
+
+### Seeing who answered a read
+
+`with_trace` returns the rows together with a trace of the read:
+
+```rust
+let (rows, trace) = sg.load_and_sync(sql).with_trace().await;
+
+// Memory, or Postgres with the reason memory could not answer.
+println!("{:?} {:?} in {:?}", trace.served, trace.reason, trace.took);
+```
+
+### Health
+
+`status` reports the engine's state without any I/O:
+
+```rust
+let status = sg.status();
+println!("running: {}, lag: {:?}, queries: {}", status.running, status.lag, status.queries);
+```
+
+### Configuration
+
+```rust
+use std::time::Duration;
+
+let config = Config::new(database_url)
+    .schemas(["public", "billing"])          // default: ["public"]
+    .max_connections(8)                      // default: 8
+    .max_memory(256 * 1024 * 1024)           // default: 256 MiB
+    .default_ttl(Duration::from_secs(300))   // default: 5 minutes
+    .start_timeout(Duration::from_secs(30)); // default: 30 seconds
+```
+
+## What can be served from memory
+
+Streamgres serves a query from memory when it can match Postgres's answer
+exactly: filters, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, and `INNER`, `LEFT`
+and `RIGHT` joins on equality keys, over integer, boolean, text, UUID, enum,
+float and JSON columns.
+
+A query it can never serve, such as one using `GROUP BY` or a function, returns
+`Error::Unsupported` instead of silently going to Postgres. A read also does not
+see your own write until the change feed has applied it. The full details are in
+the [documentation](https://docs.rs/streamgres).
+
+## Feature flags
+
+* `diesel`: `load_and_sync` on Diesel queries. Pins Diesel to `=2.3.14`.
+* `server`: the WebSocket sync server, installed with
+  `cargo install streamgres --features server`.
+
+## Supported Rust Versions
+
+Streamgres requires Rust 1.88 or newer.
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+This project is licensed under the [Apache License, Version 2.0](https://github.com/juspay/streamgres/blob/streamlib/LICENSE).
+
+### Contribution
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in Streamgres by you shall be licensed as Apache-2.0, without any
+additional terms or conditions.

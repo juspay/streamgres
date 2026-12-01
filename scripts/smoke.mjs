@@ -19,7 +19,7 @@
 //
 // Environment: SMOKE_PG (postgresql://postgres:postgres@localhost:5432/postgres),
 // SMOKE_GATEWAY (ws://localhost:4848/sync), SMOKE_HTTP (http://localhost:4848),
-// STREAMGRES_APP_ID (xyne) and STREAMGRES_SHARD (0), which name the `<app>_<shard>` schema,
+// STREAMGRES_APP_ID (streamgres) and STREAMGRES_SHARD (0), which name the `<app>_<shard>` schema,
 // SMOKE_COLLECTOR (the collector's Prometheus endpoint, http://localhost:9464/metrics;
 // unset skips that check), and SMOKE_APP_PORT (4849), where this script serves the
 // query endpoint: the server must run with STREAMGRES_QUERY_URL pointing at
@@ -33,7 +33,7 @@ import { createServer } from 'node:http';
 
 const PG = process.env.SMOKE_PG ?? 'postgresql://postgres:postgres@localhost:5432/postgres';
 const GATEWAY = process.env.SMOKE_GATEWAY ?? 'ws://localhost:4848/sync';
-const METRICS_PREFIX = process.env.STREAMGRES_METRICS_PREFIX ?? 'xyne_sync';
+const METRICS_PREFIX = process.env.STREAMGRES_METRICS_PREFIX ?? 'streamgres';
 const metric = (name) => `${METRICS_PREFIX}_${name}`;
 const HTTP = process.env.SMOKE_HTTP ?? 'http://localhost:4848';
 const COLLECTOR = process.env.SMOKE_COLLECTOR;

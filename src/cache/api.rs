@@ -1,0 +1,927 @@
+//! The library's API: [`Config`], [`Streamgres::start`], and its one read ([`Streamgres::load_and_sync`]).
+
+use std::collections::HashMap;
+use std::future::{Future, IntoFuture};
+use std::panic::Location;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
+
+use super::config::{CacheConfig, Ttl};
+use super::inspect::{QueryId, Served, Trace};
+use super::metrics::Status;
+use super::reader::Reader;
+use super::rows::Rows;
+use super::{Cache, Refusal};
+use crate::log::{Level, enabled, log_debug, log_warn};
+use crate::parser::Bind;
+use crate::sync::embed::{PgConfig, PgEngine};
+use crate::sync::pg::binary::oid;
+use crate::sync::pg::connections::{Io, OnRuntime, OwnPool, SessionError, Task};
+
+/// How many fallback reads run on Postgres at once.
+const FALLBACK_CONCURRENCY: usize = 8;
+/// How long a fallback read waits for its turn.
+const FALLBACK_WAIT: Duration = Duration::from_secs(1);
+/// How long one fallback read may take.
+const FALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Why a read or a start failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// Streamgres can never answer this statement: its SQL, a table or column, or a type it does not hold exactly.
+    Unsupported(String),
+    /// The fallback had no free turn within its wait.
+    Busy,
+    /// The fallback's read of Postgres failed: a Postgres error with its SQLSTATE, a timeout or cancellation, or the connection.
+    Origin(SessionError),
+    /// The engine is not ready and the statement could not be checked against the database.
+    NotReady(String),
+    /// The publication is missing or does not cover the schemas; the message names the SQL to run.
+    Setup(String),
+    /// Streamgres could not start, or has stopped.
+    Stopped(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Unsupported(reason) => write!(f, "unsupported: {reason}"),
+            Error::Busy => write!(f, "the fallback is busy"),
+            Error::Origin(reason) => write!(f, "the fallback read failed: {reason}"),
+            Error::NotReady(reason) => write!(f, "not ready: {reason}"),
+            Error::Setup(reason) => write!(f, "not set up: {reason}"),
+            Error::Stopped(reason) => write!(f, "stopped: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Origin(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// A statement and its bind values, each sent in Postgres's binary
+/// format with its type.
+///
+/// ```
+/// use streamgres::Sql;
+///
+/// let sql = Sql::new("SELECT id, title FROM tickets WHERE org_id = $1 AND status = $2")
+///     .bind(7i64)
+///     .bind("open");
+/// assert_eq!(sql.text(), "SELECT id, title FROM tickets WHERE org_id = $1 AND status = $2");
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+pub struct Sql {
+    text: String,
+    binds: Vec<Bind>,
+}
+
+impl std::fmt::Debug for Sql {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sql")
+            .field("statement_bytes", &self.text.len())
+            .field("bind_count", &self.binds.len())
+            .finish()
+    }
+}
+
+impl Sql {
+    /// `text`, a `SELECT` with `$1`, `$2`, … for its parameters.
+    pub fn new(text: impl Into<String>) -> Self {
+        Sql {
+            text: text.into(),
+            binds: Vec::new(),
+        }
+    }
+
+    /// Binds the next parameter to `value`.
+    #[must_use]
+    pub fn bind(mut self, value: impl Param) -> Self {
+        let (type_oid, bytes) = value.encode();
+        self.binds.push(Bind { type_oid, bytes });
+        self
+    }
+
+    /// Binds the next parameter to `bytes` already in Postgres's binary format for type `type_oid`; for the Diesel adapter.
+    #[cfg_attr(not(feature = "diesel"), allow(dead_code))]
+    #[must_use]
+    pub(crate) fn bind_raw(mut self, type_oid: u32, bytes: Option<Vec<u8>>) -> Self {
+        self.binds.push(Bind { type_oid, bytes });
+        self
+    }
+
+    /// The statement's text.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn binds(&self) -> &[Bind] {
+        &self.binds
+    }
+}
+
+/// A value [`Sql::bind`] takes: its type's OID and its binary form.
+///
+/// Implemented for `i16`, `i32`, `i64`, `f32`, `f64`, `bool`, `&str` and `String`.
+pub trait Param {
+    /// The OID of the value's Postgres type, and the value in that type's binary format; `None` is `NULL`.
+    fn encode(self) -> (u32, Option<Vec<u8>>);
+}
+
+macro_rules! param {
+    ($type:ty, $oid:expr) => {
+        impl Param for $type {
+            fn encode(self) -> (u32, Option<Vec<u8>>) {
+                ($oid, Some(self.to_be_bytes().to_vec()))
+            }
+        }
+    };
+}
+
+param!(i16, oid::INT2);
+param!(i32, oid::INT4);
+param!(i64, oid::INT8);
+param!(f32, oid::FLOAT4);
+param!(f64, oid::FLOAT8);
+
+impl Param for bool {
+    fn encode(self) -> (u32, Option<Vec<u8>>) {
+        (oid::BOOL, Some(vec![u8::from(self)]))
+    }
+}
+
+impl Param for &str {
+    fn encode(self) -> (u32, Option<Vec<u8>>) {
+        (oid::TEXT, Some(self.as_bytes().to_vec()))
+    }
+}
+
+impl Param for String {
+    fn encode(self) -> (u32, Option<Vec<u8>>) {
+        (oid::TEXT, Some(self.into_bytes()))
+    }
+}
+
+impl<T: Param + Default> Param for Option<T> {
+    fn encode(self) -> (u32, Option<Vec<u8>>) {
+        match self {
+            Some(value) => value.encode(),
+            None => (T::default().encode().0, None),
+        }
+    }
+}
+
+/// How often Streamgres checks whether the engine's catalog changed, to
+/// read the database's types again.
+const TYPES_EVERY: Duration = Duration::from_millis(250);
+const TYPES_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Streamgres's settings: plain values, nothing connects until [`Streamgres::start`].
+///
+/// Only the database URL is required; every other setting has a default.
+///
+/// ```
+/// use std::time::Duration;
+/// use streamgres::Config;
+///
+/// let config = Config::new("postgres://app@localhost/app")
+///     .schemas(["public", "billing"])
+///     .max_connections(8)
+///     .max_memory(256 << 20)
+///     .default_ttl(Duration::from_secs(300))
+///     .start_timeout(Duration::from_secs(30));
+/// ```
+#[derive(Clone)]
+#[must_use]
+pub struct Config {
+    pg: PgConfig,
+    cache: CacheConfig,
+    max_connections: usize,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("pg", &self.pg)
+            .field("max_connections", &self.max_connections)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Config {
+    /// The settings for the database at `database_url`, every other setting at its default.
+    pub fn new(database_url: impl Into<String>) -> Self {
+        Config {
+            pg: PgConfig::new(database_url),
+            cache: CacheConfig::default(),
+            max_connections: 8,
+        }
+    }
+
+    /// How many connections Streamgres's own pool opens at most for loads, fallback reads and catalog queries (default 8); replication and lag sampling use a few more.
+    pub fn max_connections(mut self, connections: usize) -> Self {
+        self.max_connections = connections;
+        self
+    }
+
+    /// The schemas whose tables Streamgres keeps (default `public`); the `streamgres` publication must cover them.
+    pub fn schemas<S: Into<String>>(mut self, schemas: impl IntoIterator<Item = S>) -> Self {
+        self.pg.schemas = schemas.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// What the kept queries' rows may weigh together, in bytes (default 256 MiB).
+    pub fn max_memory(mut self, bytes: usize) -> Self {
+        self.cache.max_bytes = bytes;
+        self
+    }
+
+    /// How long a query stays kept after its last read, for a read that names no ttl (default 5 minutes).
+    pub fn default_ttl(mut self, ttl: impl Into<Ttl>) -> Self {
+        self.cache.default_ttl = ttl.into();
+        self
+    }
+
+    /// How long [`Streamgres::start`] waits for the engine to be ready before it returns with reads going to Postgres (default 30 seconds).
+    pub fn start_timeout(mut self, timeout: Duration) -> Self {
+        self.cache.start_timeout = timeout;
+        self
+    }
+}
+
+/// Streamgres inside an application: an engine keeping the queries it is
+/// asked for current from Postgres's change feed, and the reads answered
+/// from them. Cheap to clone; every clone shares one engine. Dropping the last handle
+/// requests shutdown without waiting. Call [`Self::shutdown`] to await cleanup.
+///
+/// ```no_run
+/// use streamgres::{Config, Sql, Streamgres};
+///
+/// # async fn run() -> Result<(), streamgres::Error> {
+/// let sg = Streamgres::start(Config::new("postgres://app@localhost/app")).await?;
+/// let rows = sg.load_and_sync(Sql::new("SELECT id FROM tickets WHERE org_id = $1").bind(7i64)).await?;
+/// println!("{} tickets", rows.len());
+/// sg.shutdown().await;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct Streamgres {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    cache: Arc<Cache>,
+    /// The fallback's turns on Postgres.
+    permits: Arc<Semaphore>,
+    /// Streamgres's own connection as checked against the catalog served by now.
+    reader: Mutex<Option<Reader>>,
+    /// The origin's own types by schema and name: their OIDs and their array types' OIDs.
+    types: RwLock<TypeRegistry>,
+    type_refresh: AsyncMutex<()>,
+    type_generation: AtomicU64,
+    reader_refresh: AsyncMutex<()>,
+    admission: AsyncMutex<Option<Admission>>,
+    /// Streamgres's runtime; last, so it outlives what runs on it.
+    io: Arc<Io>,
+}
+
+struct Admission {
+    catalog: Arc<crate::model::Catalog>,
+    reader: Reader,
+    checked: Instant,
+}
+
+#[derive(Default)]
+struct TypeRegistry {
+    qualified: HashMap<(String, String), (u32, u32)>,
+    visible: HashMap<String, (u32, u32)>,
+}
+
+impl Streamgres {
+    /// Starts Streamgres with `config`, waiting up to its start timeout for the engine; an unready engine still starts with reads going to Postgres, a missing or partial publication is [`Error::Setup`], and a wrong password or a missing role or database is [`Error::Stopped`].
+    pub fn start(config: Config) -> Op<'static, Result<Streamgres, Error>> {
+        Op::new(async move {
+            let io = Arc::new(Io::new().map_err(Error::Stopped)?);
+            let runtime = io.handle().clone();
+            Task::new(runtime.spawn(Self::start_on(config, io)))
+                .join()
+                .await
+                .unwrap_or_else(|error| {
+                    Err(Error::Stopped(format!("starting Streamgres: {error}")))
+                })
+        })
+    }
+
+    /// Starts Streamgres on `io`, which it then runs on, its own pool included.
+    async fn start_on(config: Config, io: Arc<Io>) -> Result<Streamgres, Error> {
+        let pool = OwnPool::new(&config.pg.dsn, config.max_connections).map_err(Error::Stopped)?;
+        // A configuration that can never connect fails the start; a database that is only not up yet does not.
+        if let Ok(Some(reason)) = tokio::time::timeout(config.cache.start_timeout, pool.refused_for_good()).await {
+            return Err(Error::Stopped(format!("cannot connect to Postgres: {reason}")));
+        }
+        let connections = Arc::new(OnRuntime {
+            connections: Arc::new(pool),
+            runtime: io.handle().clone(),
+            io: io.clone(),
+        });
+        let deadline = Instant::now()
+            .checked_add(config.cache.start_timeout)
+            .ok_or_else(|| Error::Stopped("the startup timeout is too large".to_owned()))?;
+        let engine = PgEngine::new(config.pg, connections, io.handle().clone());
+        let cache = Arc::new(Cache::start(config.cache, Arc::new(engine)));
+        let waiting = cache.clone();
+        let ready = tokio::task::spawn_blocking(move || waiting.wait_ready(deadline))
+            .await
+            .map_err(|error| Error::Stopped(error.to_string()))?;
+        match ready {
+            Ok(()) => {}
+            Err(reason @ Error::NotReady(_)) => {
+                log_warn!("Streamgres started before its engine was ready, reads go to Postgres until it is: {reason}");
+            }
+            Err(reason) => return Err(reason),
+        }
+        let lib = Streamgres {
+            inner: Arc::new(Inner {
+                cache,
+                permits: Arc::new(Semaphore::new(FALLBACK_CONCURRENCY)),
+                reader: Mutex::new(None),
+                types: RwLock::new(TypeRegistry::default()),
+                type_refresh: AsyncMutex::new(()),
+                type_generation: AtomicU64::new(0),
+                reader_refresh: AsyncMutex::new(()),
+                admission: AsyncMutex::new(None),
+                io,
+            }),
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if !left.is_zero()
+            && let Ok(Err(reason)) = tokio::time::timeout(left, lib.load_types(left.min(TYPES_TIMEOUT))).await
+        {
+            log_warn!("initial type discovery: {reason}");
+        }
+        lib.watch_types();
+        Ok(lib)
+    }
+
+    /// The rows of `sql`. When the engine keeps its query they come from
+    /// memory. When it does not yet, the query is registered and this read
+    /// goes to the fallback, as does every read until the query has
+    /// loaded; from then on the engine keeps its rows current and reads
+    /// come from memory, until the query has gone unread for its ttl
+    /// ([`LoadAndSync::ttl`]). A read while the engine is not ready goes to
+    /// the fallback; a statement Streamgres can never answer, such as one
+    /// with `GROUP BY` or a function, is [`Error::Unsupported`] and never
+    /// reaches Postgres.
+    #[track_caller]
+    pub fn load_and_sync(&self, sql: Sql) -> LoadAndSync<'_> {
+        LoadAndSync {
+            lib: self,
+            sql,
+            ttl: None,
+            at: Location::caller(),
+        }
+    }
+
+    /// The OIDs of a database type and of its array type, as Streamgres last read them; for the Diesel adapter.
+    #[cfg_attr(not(feature = "diesel"), allow(dead_code))]
+    pub(crate) fn type_oids(&self, name: &str, schema: Option<&str>) -> Option<(u32, u32)> {
+        let types = self
+            .inner
+            .types
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match schema {
+            Some(schema) => types
+                .qualified
+                .get(&(schema.to_owned(), name.to_owned()))
+                .copied(),
+            None => types.visible.get(name).copied(),
+        }
+    }
+
+    /// Reads the database's types again, when the Diesel adapter meets a type created since.
+    #[cfg_attr(not(feature = "diesel"), allow(dead_code))]
+    pub(crate) fn refresh_types(&self) -> Op<'static, Result<(), Error>> {
+        let lib = self.clone();
+        Op::new(async move {
+            let runtime = lib.inner.io.handle().clone();
+            Task::new(runtime.spawn(async move { lib.load_types(TYPES_TIMEOUT).await }))
+                .join()
+                .await
+                .unwrap_or_else(|error| Err(Error::Stopped(error.to_string())))
+        })
+    }
+
+    /// Reads the database's types again each time the engine's catalog
+    /// changes (a schema change it followed, or a restart), checked every
+    /// [`TYPES_EVERY`], until Streamgres is dropped.
+    fn watch_types(&self) {
+        let inner = Arc::downgrade(&self.inner);
+        self.inner.io.handle().spawn(async move {
+            let mut seen = None;
+            loop {
+                tokio::time::sleep(TYPES_EVERY).await;
+                let Some(inner) = inner.upgrade() else { break };
+                let version = inner.cache.catalog_version();
+                if version.is_some() && version != seen {
+                    match (Streamgres { inner }).load_types(TYPES_TIMEOUT).await {
+                        Ok(()) => seen = version,
+                        Err(reason) => log_warn!("refreshing types: {reason}"),
+                    }
+                }
+            }
+        });
+    }
+
+    /// Reads the origin's types again ([`Streamgres::type_oids`]).
+    async fn load_types(&self, timeout: Duration) -> Result<(), Error> {
+        let observed = self.inner.type_generation.load(Ordering::Acquire);
+        let _refresh = self.inner.type_refresh.lock().await;
+        if self.inner.type_generation.load(Ordering::Acquire) != observed {
+            return Ok(());
+        }
+        let found = self
+            .inner
+            .cache
+            .engine()
+            .origin_types(timeout)
+            .await
+            .map_err(|reason| {
+                Error::Origin(SessionError::Other(format!(
+                    "refreshing custom types: {reason}"
+                )))
+            })?;
+        let mut registry = TypeRegistry::default();
+        for found in found {
+            let oids = (found.oid, found.array_oid);
+            if found.visible {
+                registry.visible.insert(found.name.clone(), oids);
+            }
+            registry.qualified.insert((found.schema, found.name), oids);
+        }
+        *self
+            .inner
+            .types
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = registry;
+        self.inner.type_generation.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    /// Streamgres's health in one call: whether it runs, its lag, the queries and memory it holds, and its read counts.
+    pub fn status(&self) -> Status {
+        self.inner.cache.status()
+    }
+
+    /// Stops the engine and waits for it to clean up (its replication
+    /// slot dropped). Reads after this go to the fallback. Await it, or
+    /// call [`Op::wait`] from synchronous code.
+    pub fn shutdown(&self) -> Op<'static, ()> {
+        let cache = self.inner.cache.clone();
+        let runtime = self.inner.io.handle().clone();
+        Op::new(async move { stop(&runtime, cache).await })
+    }
+
+    /// Streamgres's own connection as checked against the catalog the
+    /// engine serves by now, checked again when that catalog changed.
+    async fn reader(&self) -> Result<Reader, Refusal> {
+        if let Some(reader) = self.current_reader()? {
+            return Ok(reader);
+        }
+        let _refresh = self.inner.reader_refresh.lock().await;
+        if let Some(reader) = self.current_reader()? {
+            return Ok(reader);
+        }
+        let cache = &self.inner.cache;
+        let check = cache.reader_check()?;
+        let checked = Instant::now();
+        let row = cache
+            .engine()
+            .check_origin(check.sql, [check.names, check.as_written, check.qualified])
+            .await
+            .map_err(Refusal::NotReady)?;
+        let excluded = row.first().map(String::as_str).unwrap_or("");
+        let reader = Reader::checked_at(excluded, check.version, checked);
+        *self
+            .inner
+            .reader
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(reader.clone());
+        Ok(reader)
+    }
+
+    /// The reader as checked against the catalog the engine serves by
+    /// now, when it was; `None` when it must be checked first.
+    fn current_reader(&self) -> Result<Option<Reader>, Refusal> {
+        let version = self
+            .inner
+            .cache
+            .catalog_version()
+            .ok_or_else(|| Refusal::NotReady("the engine is not running".to_owned()))?;
+        Ok(self
+            .inner
+            .reader
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .filter(|reader| reader.is_current(&version))
+            .cloned())
+    }
+
+    /// As far as a read gets on the caller's thread, with no I/O: answered
+    /// from memory or unsupported, or what is left for Streamgres's
+    /// runtime ([`Self::finish`]).
+    fn begin(&self, sql: &Sql, ttl: Option<Ttl>) -> Begun {
+        let reader = match self.current_reader() {
+            Ok(Some(reader)) => reader,
+            Ok(None) => return Begun::Unchecked,
+            Err(refusal) => return Begun::Refused(refusal),
+        };
+        let read = self
+            .inner
+            .cache
+            .encoded(&sql.text, &sql.binds, &reader, ttl);
+        match read {
+            Ok(rows) => Begun::Done((Ok(rows), Served::Memory, None)),
+            Err(refusal) => match self.unsupported(refusal) {
+                Ok(outcome) => Begun::Done(outcome),
+                Err(refusal) => Begun::Refused(refusal),
+            },
+        }
+    }
+
+    /// The outcome of an unsupported statement, which is an error; the refusal back otherwise, for the fallback.
+    fn unsupported(&self, refusal: Refusal) -> Result<Outcome, Refusal> {
+        match &refusal {
+            Refusal::Unsupported(_) => {
+                let reason = refusal.to_string();
+                Ok((
+                    Err(Error::Unsupported(reason.clone())),
+                    Served::Unsupported,
+                    Some(reason),
+                ))
+            }
+            _ => Err(refusal),
+        }
+    }
+
+    /// A degraded engine does not turn unsupported statements into implicit
+    /// Postgres reads. Source admission is single-flight and briefly memoized.
+    async fn validate_degraded(&self, sql: &Sql) -> Result<(), Refusal> {
+        let mut admission = self.inner.admission.lock().await;
+        if admission
+            .as_ref()
+            .is_none_or(|snapshot| snapshot.checked.elapsed() >= Duration::from_millis(250))
+        {
+            let engine = self.inner.cache.engine();
+            let catalog = engine.origin_catalog().await.map_err(Refusal::NotReady)?;
+            let check = super::ReaderCheck::of(&catalog);
+            let checked = Instant::now();
+            let row = engine
+                .check_origin(check.sql, [check.names, check.as_written, check.qualified])
+                .await
+                .map_err(Refusal::NotReady)?;
+            let excluded = row
+                .first()
+                .ok_or_else(|| Refusal::NotReady("admission check returned no row".into()))?;
+            let reader = Reader::checked_at(excluded, check.version, checked);
+            *admission = Some(Admission {
+                catalog,
+                reader,
+                checked: Instant::now(),
+            });
+        }
+        if let Some(snapshot) = admission.as_ref() {
+            self.inner
+                .cache
+                .validate(&sql.text, &sql.binds, &snapshot.catalog, &snapshot.reader)
+        } else {
+            Err(Refusal::NotReady("admission is unavailable".into()))
+        }
+    }
+
+    /// The rest of a read [`Self::begin`] left, on Streamgres's runtime:
+    /// the reader checked, and the fallback.
+    async fn finish(self, sql: Arc<Sql>, ttl: Option<Ttl>, begun: Begun) -> Outcome {
+        let refusal = match begun {
+            Begun::Done(outcome) => return outcome,
+            Begun::Refused(refusal) => refusal,
+            Begun::Unchecked => match self.read_cache(&sql, ttl).await {
+                Ok(rows) => return (Ok(rows), Served::Memory, None),
+                Err(refusal) => match self.unsupported(refusal) {
+                    Ok(outcome) => return outcome,
+                    Err(refusal) => refusal,
+                },
+            },
+        };
+        if matches!(refusal, Refusal::NotReady(_))
+            && let Err(admission) = self.validate_degraded(&sql).await
+        {
+            return match self.unsupported(admission) {
+                Ok(outcome) => outcome,
+                Err(reason) => (
+                    Err(Error::NotReady(reason.to_string())),
+                    Served::Failed,
+                    Some(reason.to_string()),
+                ),
+            };
+        }
+        let reason = refusal.to_string();
+        let read = self.fall_back(sql).await;
+        let served = if read.is_ok() {
+            Served::Postgres
+        } else {
+            Served::Failed
+        };
+        (read, served, Some(reason))
+    }
+
+    /// One read, awaited: a memory hit on the caller's thread, anything
+    /// else on Streamgres's runtime.
+    async fn traced(
+        &self,
+        sql: Sql,
+        ttl: Option<Ttl>,
+        at: &'static Location<'static>,
+        traced: bool,
+    ) -> (Result<Rows, Error>, Option<Trace>) {
+        let started = Instant::now();
+        let begun = self.begin(&sql, ttl);
+        if let Begun::Done(outcome) = begun {
+            return self.record(&sql, at, started, outcome, traced);
+        }
+        let sql = Arc::new(sql);
+        let lib = self.clone();
+        let request = sql.clone();
+        let outcome = Task::new(
+            self.inner.io.handle().spawn(lib.finish(request, ttl, begun)),
+        )
+        .join()
+        .await
+        .unwrap_or_else(|error| ended(&error.to_string()));
+        self.record(&sql, at, started, outcome, traced)
+    }
+
+    /// Logs a read memory did not answer, and returns its rows with, when `traced`, its trace.
+    fn record(
+        &self,
+        sql: &Sql,
+        at: &'static Location<'static>,
+        started: Instant,
+        (read, served, reason): Outcome,
+        traced: bool,
+    ) -> (Result<Rows, Error>, Option<Trace>) {
+        let took = started.elapsed();
+        if served != Served::Memory && enabled(Level::Debug) {
+            log_debug!(
+                "query {} at {at}: {served} in {took:?}: {}",
+                QueryId::of(&sql.text, &sql.binds),
+                reason.as_deref().unwrap_or("")
+            );
+        }
+        if !traced {
+            return (read, None);
+        }
+        let trace = Trace {
+            served,
+            reason: reason.or_else(|| read.as_ref().err().map(ToString::to_string)),
+            rows: read.as_ref().map_or(0, Rows::len),
+            took,
+            lag: self.inner.cache.status().lag,
+        };
+        (read, Some(trace))
+    }
+
+    /// The rows from memory, or why not. A read of a query still loading
+    /// does not wait for it: the fallback answers it.
+    async fn read_cache(&self, sql: &Sql, ttl: Option<Ttl>) -> Result<Rows, Refusal> {
+        let reader = self.reader().await?;
+        self.inner
+            .cache
+            .encoded(&sql.text, &sql.binds, &reader, ttl)
+    }
+
+    /// The rows from the fallback, for a read the cache refused.
+    async fn fall_back(&self, sql: Arc<Sql>) -> Result<Rows, Error> {
+        let cache = &self.inner.cache;
+        let permits = self.inner.permits.clone();
+        let Ok(Ok(permit)) = tokio::time::timeout(FALLBACK_WAIT, permits.acquire_owned()).await
+        else {
+            cache.count_fallback(false);
+            return Err(Error::Busy);
+        };
+        let read = cache
+            .engine()
+            .read_origin(sql, FALLBACK_TIMEOUT, true, permit)
+            .await;
+        cache.count_fallback(read.is_ok());
+        read.map_err(Error::Origin)
+    }
+}
+
+/// A read of [`Streamgres::load_and_sync`]: await it for the rows, or [`LoadAndSync::wait`] for them in synchronous code.
+#[must_use = "a read does nothing until it is awaited"]
+pub struct LoadAndSync<'a> {
+    lib: &'a Streamgres,
+    sql: Sql,
+    ttl: Option<Ttl>,
+    at: &'static Location<'static>,
+}
+
+impl<'a> LoadAndSync<'a> {
+    /// Keeps the query this long after its last read, overriding the
+    /// default. Of several reads of one query, the
+    /// longest ttl stands.
+    pub fn ttl(mut self, ttl: impl Into<Ttl>) -> Self {
+        self.ttl = Some(ttl.into());
+        self
+    }
+
+    /// The place in the application the read is made from, passed on by the Diesel adapter from its own caller.
+    #[cfg_attr(not(feature = "diesel"), allow(dead_code))]
+    pub(crate) fn called_at(mut self, at: &'static Location<'static>) -> Self {
+        self.at = at;
+        self
+    }
+
+    /// The read with its [`Trace`]: who answered it, why memory did not if it did not, and how long it took; the trace comes back whether the read succeeded or not.
+    ///
+    /// ```no_run
+    /// # async fn run(sg: streamgres::Streamgres) {
+    /// use streamgres::{Served, Sql};
+    ///
+    /// let (rows, trace) = sg.load_and_sync(Sql::new("SELECT id FROM tickets")).with_trace().await;
+    /// if trace.served != Served::Memory {
+    ///     println!("{trace}");
+    /// }
+    /// # let _ = rows;
+    /// # }
+    /// ```
+    pub fn with_trace(self) -> WithTrace<'a> {
+        WithTrace(self)
+    }
+
+    /// The read for synchronous code: the rows, this thread blocked until
+    /// they are here. A memory hit returns at once; any other read is
+    /// made on Streamgres's runtime. Needs no runtime of the caller's.
+    ///
+    /// For synchronous code only: in async code, a `LocalSet` included, use
+    /// `.await`. Tokio panics when a read that must wait blocks inside a
+    /// `LocalSet` on a multi-thread runtime.
+    ///
+    /// ```no_run
+    /// use streamgres::{Config, Sql, Streamgres};
+    ///
+    /// # fn run() -> Result<(), streamgres::Error> {
+    /// let sg = Streamgres::start(Config::new("postgres://app@localhost/app")).wait()?;
+    /// let rows = sg.load_and_sync(Sql::new("SELECT id FROM tickets")).wait()?;
+    /// # let _ = rows;
+    /// sg.shutdown().wait();
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn wait(self) -> Result<Rows, Error> {
+        block_on(self.into_future())
+    }
+}
+
+impl<'a> IntoFuture for LoadAndSync<'a> {
+    type Output = Result<Rows, Error>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send + 'a>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move { self.lib.traced(self.sql, self.ttl, self.at, false).await.0 })
+    }
+}
+
+/// A read with its trace ([`LoadAndSync::with_trace`]): await it for both.
+#[must_use = "a read does nothing until it is awaited"]
+pub struct WithTrace<'a>(LoadAndSync<'a>);
+
+impl WithTrace<'_> {
+    /// The read and its trace for synchronous code
+    /// ([`LoadAndSync::wait`]); likewise for synchronous code only.
+    pub fn wait(self) -> (Result<Rows, Error>, Trace) {
+        block_on(self.into_future())
+    }
+}
+
+impl<'a> IntoFuture for WithTrace<'a> {
+    type Output = (Result<Rows, Error>, Trace);
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send + 'a>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        let LoadAndSync { lib, sql, ttl, at } = self.0;
+        Box::pin(async move {
+            let (read, trace) = lib.traced(sql, ttl, at, true).await;
+            (read, trace.expect("a traced read has a trace"))
+        })
+    }
+}
+
+/// Stops `cache` on `runtime`'s blocking threads, off the caller's.
+async fn stop(runtime: &tokio::runtime::Handle, cache: Arc<Cache>) {
+    let _ = runtime.spawn_blocking(move || cache.stop()).await;
+}
+
+/// The rows, who answered, and why the engine did not when it did not.
+type Outcome = (Result<Rows, Error>, Served, Option<String>);
+
+/// A read as far as [`Streamgres::begin`] took it.
+enum Begun {
+    Done(Outcome),
+    /// Refused, for the fallback.
+    Refused(Refusal),
+    /// The reader must be checked before the engine is asked.
+    Unchecked,
+}
+
+/// A read whose task on Streamgres's runtime ended without an answer.
+fn ended(reason: &str) -> Outcome {
+    (
+        Err(Error::Origin(SessionError::Other(format!(
+            "the read ended: {reason}"
+        )))),
+        Served::Failed,
+        None,
+    )
+}
+
+/// An operation of Streamgres's: a future to await or spawn, or
+/// [`Op::wait`] for it in synchronous code. Either way its I/O runs on
+/// Streamgres's own runtime.
+#[must_use = "an operation does nothing until it is awaited or waited for"]
+pub struct Op<'a, T>(Pin<Box<dyn Future<Output = T> + Send + 'a>>);
+
+impl<'a, T> Op<'a, T> {
+    fn new(work: impl Future<Output = T> + Send + 'a) -> Self {
+        Op(Box::pin(work))
+    }
+
+    /// Blocks this thread until the operation is done.
+    ///
+    /// For synchronous code only: in async code, a `LocalSet` included, use
+    /// `.await`. Tokio panics when a read that must wait blocks inside a
+    /// `LocalSet` on a multi-thread runtime.
+    pub fn wait(self) -> T {
+        block_on(self.0)
+    }
+}
+
+impl<T> Future for Op<'_, T> {
+    type Output = T;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<T> {
+        self.0.as_mut().poll(cx)
+    }
+}
+
+/// Runs `work` to completion on this thread, which sleeps while it waits.
+/// Only for Streamgres's own futures and those built on them: they do
+/// their I/O on Streamgres's runtime and need no reactor of the caller's.
+/// What is ready at once (a memory hit) returns before any blocking
+/// machinery, so it works anywhere, a `LocalSet` included. Otherwise, on
+/// a multi-thread Tokio worker, the worker's other tasks move off first,
+/// so they are not held up. That move is impossible inside a `LocalSet` on
+/// a multi-thread runtime, where its tasks are pinned to this thread, so
+/// Tokio panics there: async code awaits instead of calling this.
+pub(crate) fn block_on<F: Future>(work: F) -> F::Output {
+    let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut work = std::pin::pin!(work);
+    if let std::task::Poll::Ready(output) = work.as_mut().poll(&mut context) {
+        return output;
+    }
+    let mut run = || loop {
+        std::thread::park();
+        if let std::task::Poll::Ready(output) = work.as_mut().poll(&mut context) {
+            return output;
+        }
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(run)
+        }
+        _ => run(),
+    }
+}
+
+/// A waker that unparks the thread that made it.
+struct Unpark(std::thread::Thread);
+
+impl std::task::Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}

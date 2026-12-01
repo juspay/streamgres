@@ -1,73 +1,89 @@
-//! # Streamgres
+//! A query cache for PostgreSQL that keeps its results correct on its own.
 //!
-//! A sync engine: clients subscribe to read queries over a WebSocket and
-//! keep receiving incremental updates to those queries as the underlying
-//! data changes — instead of polling, a client gets only the delta (the
-//! rows that entered or left its result set).
+//! Each query read through [`Streamgres::load_and_sync`] is kept in memory as a live result. Streamgres follows
+//! Postgres's change feed and applies every committed write to the results it affects, so repeat reads come from
+//! memory and there is no invalidation code to write.
 //!
-//! The core mechanism is **Incremental View Maintenance (IVM)**: every
-//! subscription is a materialized view, every write is routed to exactly
-//! the views it affects, and each affected view is patched with
-//! [`model::DataFrameOperation`]s rather than recomputed.
+//! ```no_run
+//! use streamgres::{Config, Sql, Streamgres};
 //!
-//! # Module map
+//! # async fn run() -> Result<(), streamgres::Error> {
+//! let sg = Streamgres::start(Config::new("postgres://app@localhost/app")).await?;
 //!
-//! | Module | What lives there |
-//! |--------|------------------|
-//! | [`model`] | The data model: values, schema, queries, and the row/operation wire vocabulary. What everything else speaks. |
-//! | [`ivm`] | The engine: query registration, write routing (`search_impacted_queries`), delta computation (`incremental_update`), operation counters — plus the multi-table join layer ([`ivm::MultiTableIVM`]) and the read requests ([`ivm::Fetch`]) it records instead of reading storage itself. |
-//! | [`sync`] | Running an engine against a source: positions, the asynchronous [`sync::Storage`] seam, the single-owner [`sync::Runtime`] that lands reads against the write stream, the two drivers ([`sync::Service`] answers on an [`sync::Event`] stream), and PostgreSQL ([`sync::pg`], whose [`sync::pg::threads`] wires feed, storage and driver into one engine side). |
-//! | [`parser`] | SQL text → query model: schema-aware parsing against a [`parser::Catalog`]. |
-//! | [`client`] | The client side: the WebSocket server the sync client connects to, the sync protocol, the AST translation, and each client group's view. It drives the engine only through [`sync::Service`]'s two channels. |
-//! | [`log`] | The leveled log the binary and the client side write to. |
-//! | [`stats`] | The server's own measurements: per-stage latency histograms and counters, served at `/stats`. |
-//! | [`profile`] | Continuous CPU and heap profiling pushed to Pyroscope, when `STREAMGRES_PYROSCOPE_URL` asks for it. |
+//! // The first read goes to Postgres; the ones after it come from memory.
+//! let rows = sg
+//!     .load_and_sync(Sql::new("SELECT id, status FROM tickets WHERE org_id = $1").bind(7i64))
+//!     .await?;
+//! for row in rows.iter() {
+//!     // Cells come in Postgres's binary format; `None` is NULL.
+//!     let _id = row.bytes(0);
+//! }
+//! sg.shutdown().await;
+//! # Ok(())
+//! # }
+//! ```
 //!
-//! The demo binary (`src/main.rs`) runs a scripted scenario — SQL text in,
-//! routed operations out — and prints, per write, which subscriptions were
-//! found and what the routing cost.
+//! Synchronous code ends the same calls with `.wait()` instead of `.await`; no Tokio runtime is needed.
 //!
-//! # Roadmap
+//! # Setting up PostgreSQL
 //!
-//! 1. ✅ Query/value/dataframe model, IVM v1 (single table)
-//! 2. ✅ SQL parser producing [`model::SingleTableReadQuery`] / [`model::WriteQuery`]
-//!    (single-table; see its module docs for the v1 restrictions)
-//! 3. ✅ Multi-table LEFT JOINs over the single-table engine
-//!    ([`ivm::MultiTableIVM`]; programmatic specs — parser `JOIN` syntax
-//!    still pending)
-//! 4. ✅ `ORDER BY` / `LIMIT` windows, twin sharing, in-place condition
-//!    edits, and the benchmark harness (`src/bin/bench.rs`)
-//! 5. ✅ Asynchronous storage and the runtime: the engine records reads,
-//!    the runtime lands them against the write stream by one rule
-//!    ([`sync::Runtime`]); PostgreSQL storage positioned by WAL location
-//!    or transaction id and a `test_decoding` change-feed poller
-//!    ([`sync::pg`]), with live tests and a bench scenario
-//! 6. ✅ `INNER` edges, the streaming `pgoutput` consumer, and the sync
-//!    protocol (v51) over WebSockets ([`client`]) against an unmodified
-//!    client of the protocol, with the engine reached only through [`sync::Service`]
-//! 7. ✅ Windows below the root (a `related` node's `ORDER BY` / `LIMIT`
-//!    as a window per parent row) and the join planner (every edge with a
-//!    driver, the inner edge evaluated from either side; the driver chosen
-//!    by counting, cached per tree; refusal past the limit)
-//!    ([`client::plan`], [`model::Join`])
-//! 8. ✅ The pipeline as threads: `Send` values and shared row images, the
-//!    feed thread decoding, the engine thread routing alone, a reads pool
-//!    (one round trip per read), group threads that serialize each row
-//!    once and assemble pokes as bytes, translation and planning on the
-//!    connection, per-stage histograms at `/stats` ([`stats`])
-//! 9. History across reconnects, so a client that missed changes resumes
-//!    instead of starting a fresh sync
-//! 10. Batching of one write's narrowed reads, parser `JOIN` syntax,
-//!     table sharding of the engine across threads
+//! An administrator sets `wal_level = logical` and creates the publication Streamgres streams, once:
+//!
+//! ```sql
+//! CREATE PUBLICATION streamgres FOR TABLES IN SCHEMA public;
+//! ```
+//!
+//! [`Streamgres::start`] returns [`Error::Setup`] with the SQL to run when the publication is missing or does not
+//! cover the configured schemas. Streamgres creates nothing else in the database except its replication slots,
+//! named `streamgres_slot_*` and `streamgres_snap_*`.
+//!
+//! # The API
+//!
+//! - [`Config`]: the database URL, and optionally the schemas, pool size, memory limit, default ttl and start timeout.
+//! - [`Streamgres`]: [`start`](Streamgres::start), [`load_and_sync`](Streamgres::load_and_sync),
+//!   [`status`](Streamgres::status) and [`shutdown`](Streamgres::shutdown).
+//! - [`LoadAndSync`]: one read, with [`ttl`](LoadAndSync::ttl) and [`with_trace`](LoadAndSync::with_trace).
+//! - [`Rows`], [`Row`] and [`Column`]: the answer, each cell in Postgres's binary format.
+//! - [`Trace`] and [`Status`]: who answered a read, and the engine's health.
+//!
+//! # Feature flags
+//!
+//! - `diesel`: `load_and_sync` on Diesel queries, in the `diesel` module. Pins Diesel to `=2.3.14`.
+//! - `server`: the WebSocket sync server and its binaries.
+//!
+//! The other public modules are the engine's internals, used by the server, the benches and the tests. They are
+//! hidden from these docs and are not part of the supported API.
 
+mod cache;
+pub use cache::{
+    Column, Config, Error, LoadAndSync, Op, Param, Row, Rows, Served, SessionError, Sql, Status,
+    Streamgres, Trace, Ttl, WithTrace,
+};
+#[cfg(feature = "diesel")]
+pub mod diesel;
+#[cfg(feature = "server")]
+#[doc(hidden)]
 pub mod client;
+mod compose;
+#[doc(hidden)]
 pub mod ivm;
+#[doc(hidden)]
 pub mod log;
+#[doc(hidden)]
 pub mod metric;
+#[doc(hidden)]
 pub mod model;
+#[cfg(feature = "server")]
+#[doc(hidden)]
 pub mod otel;
+#[doc(hidden)]
 pub mod parser;
+#[cfg(feature = "server")]
+#[doc(hidden)]
 pub mod profile;
+#[doc(hidden)]
 pub mod shutdown;
+#[doc(hidden)]
 pub mod stats;
+#[doc(hidden)]
 pub mod sync;

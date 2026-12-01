@@ -29,7 +29,7 @@ use crate::sync::SyncStats;
 const BUCKETS: usize = 1 + 64 * 4;
 
 /// The legacy metric prefix keeps existing dashboards working by default.
-const DEFAULT_METRICS_PREFIX: &str = "xyne_sync";
+const DEFAULT_METRICS_PREFIX: &str = "streamgres";
 
 /// A distribution of durations in microseconds (or of counts), four
 /// buckets per octave.
@@ -547,6 +547,7 @@ impl Stats {
     }
 
     /// Fresh measurements behind a shared handle, using `prefix` for metric names.
+    #[cfg(feature = "server")]
     pub(crate) fn shared_with_metric_prefix(prefix: String) -> Arc<Self> {
         Arc::new(Self::with_metric_prefix(prefix))
     }
@@ -1894,68 +1895,68 @@ mod tests {
                 .to_owned()
         };
         assert_eq!(
-            line("xyne_sync_hydrate_seconds_bucket{kind=\"cold\",le=\"0.0025\"}"),
-            "xyne_sync_hydrate_seconds_bucket{kind=\"cold\",le=\"0.0025\"} 1"
+            line("streamgres_hydrate_seconds_bucket{kind=\"cold\",le=\"0.0025\"}"),
+            "streamgres_hydrate_seconds_bucket{kind=\"cold\",le=\"0.0025\"} 1"
         );
         assert_eq!(
-            line("xyne_sync_hydrate_seconds_bucket{kind=\"cold\",le=\"0.025\"}"),
-            "xyne_sync_hydrate_seconds_bucket{kind=\"cold\",le=\"0.025\"} 3"
+            line("streamgres_hydrate_seconds_bucket{kind=\"cold\",le=\"0.025\"}"),
+            "streamgres_hydrate_seconds_bucket{kind=\"cold\",le=\"0.025\"} 3"
         );
         assert_eq!(
-            line("xyne_sync_hydrate_seconds_bucket{kind=\"cold\",le=\"+Inf\"}"),
-            "xyne_sync_hydrate_seconds_bucket{kind=\"cold\",le=\"+Inf\"} 4"
+            line("streamgres_hydrate_seconds_bucket{kind=\"cold\",le=\"+Inf\"}"),
+            "streamgres_hydrate_seconds_bucket{kind=\"cold\",le=\"+Inf\"} 4"
         );
         assert_eq!(
-            line("xyne_sync_hydrate_seconds_count{kind=\"cold\"}"),
-            "xyne_sync_hydrate_seconds_count{kind=\"cold\"} 4"
+            line("streamgres_hydrate_seconds_count{kind=\"cold\"}"),
+            "streamgres_hydrate_seconds_count{kind=\"cold\"} 4"
         );
         assert_eq!(
-            line("xyne_sync_hydrate_seconds_sum{kind=\"cold\"}"),
-            "xyne_sync_hydrate_seconds_sum{kind=\"cold\"} 0.426"
+            line("streamgres_hydrate_seconds_sum{kind=\"cold\"}"),
+            "streamgres_hydrate_seconds_sum{kind=\"cold\"} 0.426"
         );
         assert_eq!(
-            line("xyne_sync_read_rows_bucket{le=\"100\"}"),
-            "xyne_sync_read_rows_bucket{le=\"100\"} 1"
+            line("streamgres_read_rows_bucket{le=\"100\"}"),
+            "streamgres_read_rows_bucket{le=\"100\"} 1"
         );
         assert_eq!(
-            line("xyne_sync_read_rows_bucket{le=\"50\"}"),
-            "xyne_sync_read_rows_bucket{le=\"50\"} 0"
+            line("streamgres_read_rows_bucket{le=\"50\"}"),
+            "streamgres_read_rows_bucket{le=\"50\"} 0"
         );
         assert_eq!(
-            line("xyne_sync_transforms_total{result=\"hit\"}"),
-            "xyne_sync_transforms_total{result=\"hit\"} 3"
+            line("streamgres_transforms_total{result=\"hit\"}"),
+            "streamgres_transforms_total{result=\"hit\"} 3"
         );
         assert_eq!(
-            line("xyne_sync_connections_open "),
-            "xyne_sync_connections_open 7"
+            line("streamgres_connections_open "),
+            "streamgres_connections_open 7"
         );
         assert_eq!(
-            line("xyne_sync_subscriptions "),
-            "xyne_sync_subscriptions 12"
+            line("streamgres_subscriptions "),
+            "streamgres_subscriptions 12"
         );
         assert_eq!(
-            line("xyne_sync_rows_held{table=\"messages\"}"),
-            "xyne_sync_rows_held{table=\"messages\"} 900"
+            line("streamgres_rows_held{table=\"messages\"}"),
+            "streamgres_rows_held{table=\"messages\"} 900"
         );
         assert_eq!(
-            line("xyne_sync_core_cpu_seconds_total{core=\"3\"}"),
-            "xyne_sync_core_cpu_seconds_total{core=\"3\"} 1.5"
+            line("streamgres_core_cpu_seconds_total{core=\"3\"}"),
+            "streamgres_core_cpu_seconds_total{core=\"3\"} 1.5"
         );
         assert_eq!(
-            line("xyne_sync_thread_core_cpu_seconds_total{"),
-            "xyne_sync_thread_core_cpu_seconds_total{thread=\"engine\",core=\"3\"} 1.5"
+            line("streamgres_thread_core_cpu_seconds_total{"),
+            "streamgres_thread_core_cpu_seconds_total{thread=\"engine\",core=\"3\"} 1.5"
         );
         assert_eq!(
-            line("xyne_sync_thread_core{"),
-            "xyne_sync_thread_core{thread=\"engine\",tid=\"4242\"} 3"
+            line("streamgres_thread_core{"),
+            "streamgres_thread_core{thread=\"engine\",tid=\"4242\"} 3"
         );
         assert_eq!(
-            line("xyne_sync_thread_migrations_total{"),
-            "xyne_sync_thread_migrations_total{thread=\"engine\"} 7"
+            line("streamgres_thread_migrations_total{"),
+            "streamgres_thread_migrations_total{thread=\"engine\"} 7"
         );
         let cumulative: Vec<u64> = text
             .lines()
-            .filter(|line| line.starts_with("xyne_sync_hydrate_seconds_bucket{kind=\"cold\""))
+            .filter(|line| line.starts_with("streamgres_hydrate_seconds_bucket{kind=\"cold\""))
             .map(|line| line.rsplit(' ').next().unwrap().parse().unwrap())
             .collect();
         assert!(
@@ -1963,7 +1964,7 @@ mod tests {
             "{cumulative:?}"
         );
         assert_eq!(
-            text.matches("# TYPE xyne_sync_engine_step_seconds histogram")
+            text.matches("# TYPE streamgres_engine_step_seconds histogram")
                 .count(),
             1,
             "one TYPE line per metric"
@@ -1976,12 +1977,12 @@ mod tests {
 
     #[test]
     fn metric_names_use_the_configured_prefix() {
-        let stats = Stats::with_metric_prefix("streamgres".to_owned());
+        let stats = Stats::with_metric_prefix("acme".to_owned());
         stats.transform_hits.fetch_add(1, Ordering::Relaxed);
         let text = stats.prometheus();
-        assert!(text.contains("streamgres_transforms_total{result=\"hit\"} 1"));
-        assert!(text.contains("# TYPE streamgres_engine_step_seconds histogram"));
-        assert!(!text.contains("xyne_sync_"));
+        assert!(text.contains("acme_transforms_total{result=\"hit\"} 1"));
+        assert!(text.contains("# TYPE acme_engine_step_seconds histogram"));
+        assert!(!text.contains("streamgres_"));
     }
 
     #[test]
@@ -2074,10 +2075,10 @@ mod tests {
         assert_eq!(refused[0].1.kind, "read_limit");
         assert_eq!(refused.len(), 6);
         let text = stats.prometheus();
-        assert!(text.contains("xyne_sync_queries_refused_total{reason=\"read_limit\"} 2"));
-        assert!(text.contains("xyne_sync_queries_refused_total{reason=\"read_timeout\"} 1"));
-        assert!(text.contains("xyne_sync_queries_refused_total{reason=\"plan_limit\"} 1"));
-        assert!(text.contains("xyne_sync_queries_refused_total{reason=\"unsupported\"} 2"));
+        assert!(text.contains("streamgres_queries_refused_total{reason=\"read_limit\"} 2"));
+        assert!(text.contains("streamgres_queries_refused_total{reason=\"read_timeout\"} 1"));
+        assert!(text.contains("streamgres_queries_refused_total{reason=\"plan_limit\"} 1"));
+        assert!(text.contains("streamgres_queries_refused_total{reason=\"unsupported\"} 2"));
         let json = stats.json();
         assert_eq!(json["refused_queries"][0]["name"], "kbRoot");
         assert_eq!(json["refused_queries"][0]["reason"], read);
@@ -2123,13 +2124,13 @@ mod tests {
         assert_eq!(heavy[0].1.table, "conversations");
 
         let text = stats.prometheus();
-        assert!(text.contains("xyne_sync_read_row_limit 1000\n"));
-        assert!(text.contains("xyne_sync_reads_near_limit_total{over=\"50\"} 4\n"));
-        assert!(text.contains("xyne_sync_reads_near_limit_total{over=\"80\"} 2\n"));
+        assert!(text.contains("streamgres_read_row_limit 1000\n"));
+        assert!(text.contains("streamgres_reads_near_limit_total{over=\"50\"} 4\n"));
+        assert!(text.contains("streamgres_reads_near_limit_total{over=\"80\"} 2\n"));
         assert!(text.contains(
-            "xyne_sync_query_read_rows_max{name=\"channelMessages\",table=\"conversations\"} 900\n"
+            "streamgres_query_read_rows_max{name=\"channelMessages\",table=\"conversations\"} 900\n"
         ));
-        assert!(text.contains("xyne_sync_query_heavy_reads_total{name=\"kbRoot\"} 1\n"));
+        assert!(text.contains("streamgres_query_heavy_reads_total{name=\"kbRoot\"} 1\n"));
         let json = stats.json();
         assert_eq!(json["heavy_queries"][0]["percent_of_limit"], 90);
         assert_eq!(json["gauges"]["read_row_limit"], 1_000);

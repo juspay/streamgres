@@ -1,0 +1,7 @@
+/target/
+.env
+
+__pycache__/
+
+# Postgres's data from `nix run .#desk` or `nix run .#postgres`.
+.desk-pg/
