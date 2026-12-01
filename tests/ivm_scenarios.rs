@@ -1866,30 +1866,215 @@ fn pending_donor_falls_back_to_own_read() {
     assert_eq!(requests.len(), 2, "one read per registration");
 }
 
-/// A donor whose full read set the frontier but covers fewer rows than
+/// A donor whose read set a live frontier but covers fewer rows than
 /// `2 × child_limit` is not eligible: the child falls back to its own
-/// snapshot read rather than trusting a short buffer.
+/// snapshot read rather than trusting a short buffer.  The donor limit
+/// is larger than the child's, so this is the `covers` rule and not the
+/// limit-adjacency filter rejecting the donor outright.
 #[test]
 fn under_covering_donor_falls_back_to_own_read() {
     let tickets = table("tickets");
     let mut engine = SingleTableIVM::new();
 
-    // Donor LIMIT 2 → read limit 2×2 = 4.  Land exactly 4 rows (full
-    // read) so the frontier is set; only 3 rows sit strictly inside it,
-    // far short of 2×20 = 40.
-    let (donor, _) = engine.register_query(windowed_query(&tickets, 2));
+    // Donor LIMIT 15 → read limit 2×15 = 30.  Land 18 rows with a
+    // worst_read at the last one: the frontier is live at that row, so
+    // 17 rows sit strictly inside it — past the donor's own limit of 15
+    // (no refill) but short of 2×10 = 20 for a child LIMIT 10.
+    let (donor, _) = engine.register_query(windowed_query(&tickets, 15));
     let requests = engine.take_requests();
     assert_eq!(requests.len(), 1);
-    engine.land_fetch(&requests[0], &fetch_rows(&tickets, 1..=4));
+    assert_eq!(requests[0].query.limit, 30, "snapshot read is 2 × limit");
+    let rows = fetch_rows(&tickets, 1..=18);
+    let worst = rows.last().unwrap().1.clone();
+    engine.land_read(&requests[0], &rows, Some(&worst));
     assert!(!engine.is_pending(donor), "donor read landed");
+    assert!(
+        engine.frontier_of(donor).is_some(),
+        "the landed worst row left a live frontier"
+    );
 
-    // Child LIMIT 20 needs 2×20 = 40 covered rows; donor has ~3.
-    let (child, _) = engine.register_query(windowed_query(&tickets, 20));
+    // Child LIMIT 10 needs 2×10 = 20 covered rows; donor has 17.
+    let (child, _) = engine.register_query(windowed_query(&tickets, 10));
     assert!(
         engine.is_pending(child),
-        "child fell back: donor covers only a few rows, needs 40"
+        "child fell back: donor covers 17 rows, needs 20"
     );
     assert_eq!(engine.stats().snapshots_shared, 0, "no donor sharing");
+}
+
+/// A donor whose live frontier covers at least `2 × child_limit` rows is
+/// eligible even though storage has more rows beyond its frontier: the
+/// happy path of the `covers` rule, not the storage-exhausted shortcut.
+#[test]
+fn live_frontier_donor_that_covers_serves_the_child() {
+    let tickets = table("tickets");
+    let storage = Rc::new(MemoryStorage::new());
+    let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+    let names = Names::default();
+
+    // Exactly 30 rows: the donor's LIMIT 15 full-reads 2×15 = 30, so
+    // its worst row is read and the frontier stays live at it — storage
+    // may hold nothing more, but the window does not know that.  29
+    // rows sit strictly inside the frontier, covering 2×10 = 20.
+    for id in 1..=30 {
+        storage.apply(&insert(&tickets, id, &[("points", (id * 10).into())]));
+    }
+
+    names.register(&mut ivm, "donor", windowed_query(&tickets, 15));
+    let reads = ivm.engine().stats().storage_reads;
+    assert_eq!(reads, 1, "donor issued one snapshot read");
+
+    let snapshot = names.register(&mut ivm, "child", windowed_query(&tickets, 10));
+    assert_eq!(
+        ivm.engine().stats().snapshots_shared,
+        1,
+        "child shared the donor's live-frontier rows"
+    );
+    assert_eq!(
+        ivm.engine().stats().storage_reads,
+        reads,
+        "child issued no storage read of its own"
+    );
+    assert_eq!(snapshot.len(), 10, "the client sees its limit");
+}
+
+/// Donor selection walks the shape index from the child's limit up: the
+/// closest covering donor first, a larger one only if the closest does
+/// not cover, and an unbounded donor (`u32::MAX`) only as a last resort.
+/// Each donor holds a different number of rows, so the child's `ops_add`
+/// delta — one per row tagged onto it — is the winning donor's held
+/// count.
+#[test]
+fn closest_covering_donor_is_preferred() {
+    let tickets = table("tickets");
+    let storage = Rc::new(MemoryStorage::new());
+    let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+    let names = Names::default();
+
+    for id in 1..=200 {
+        storage.apply(&insert(&tickets, id, &[("points", (id * 10).into())]));
+    }
+
+    // Near: LIMIT 25 → full-reads 50 and holds 50 behind a live frontier.
+    names.register(&mut ivm, "near", windowed_query(&tickets, 25));
+    // Far: LIMIT 50 → full-reads 100 and holds 100.
+    names.register(&mut ivm, "far", windowed_query(&tickets, 50));
+    // Unbounded: holds every one of the 200 rows.
+    let unbounded = SingleTableReadQuery {
+        table: tickets.name.clone(),
+        filter: Where::AND(vec![]),
+        order_by: vec![OrderBy::new("id", Order::ASC)],
+        limit: u32::MAX,
+    };
+    names.register(&mut ivm, "unbounded", unbounded);
+
+    // Child LIMIT 10 needs 2×10 = 20 covered rows.  All three donors
+    // cover it (50, 100, 200 held); the closest — "near" — must win.
+    let ops_before = ivm.engine().stats().ops_add;
+    let snapshot = names.register(&mut ivm, "child", windowed_query(&tickets, 10));
+    let tagged = ivm.engine().stats().ops_add - ops_before;
+    assert_eq!(
+        tagged,
+        50,
+        "the closest donor's 50 rows are tagged, not the far donor's 100 or the unbounded donor's 200"
+    );
+    assert_eq!(ivm.engine().stats().snapshots_shared, 1);
+    assert_eq!(snapshot.len(), 10);
+}
+
+/// A closer donor that does not cover is skipped for a farther one that
+/// does — `find_donor` wants the closest **eligible** donor, not merely
+/// the next limit up.
+#[test]
+fn under_covering_near_donor_yields_to_a_far_covering_one() {
+    let tickets = table("tickets");
+    let mut engine = SingleTableIVM::new();
+
+    // Near: LIMIT 15, full-reads 30 but lands only 18 with a live
+    // frontier at the last → 17 covered, short of 2×10 = 20.
+    let (near, _) = engine.register_query(windowed_query(&tickets, 15));
+    let mut requests = engine.take_requests();
+    assert_eq!(requests.len(), 1);
+    let rows = fetch_rows(&tickets, 1..=18);
+    let worst = rows.last().unwrap().1.clone();
+    engine.land_read(&requests[0], &rows, Some(&worst));
+    assert!(!engine.is_pending(near));
+    assert!(engine.frontier_of(near).is_some(), "near's frontier is live");
+
+    // Far: LIMIT 40, full-reads 80 but lands 30 short → storage
+    // exhausted (no frontier), so it holds every matching row and
+    // covers the child whatever `covers` would say.
+    let (far, _) = engine.register_query(windowed_query(&tickets, 40));
+    requests = engine.take_requests();
+    assert_eq!(requests.len(), 1, "far does not use near (near does not cover)");
+    engine.land_fetch(&requests[0], &fetch_rows(&tickets, 1..=30));
+    assert!(!engine.is_pending(far));
+    assert!(
+        engine.frontier_of(far).is_none(),
+        "far's short read left storage exhausted"
+    );
+
+    // Child LIMIT 10 needs 20 covered rows: near has 17 and is skipped;
+    // far is exhausted and must serve it.
+    let ops_before = engine.stats().ops_add;
+    let (child, _) = engine.register_query(windowed_query(&tickets, 10));
+    let tagged = engine.stats().ops_add - ops_before;
+    assert_eq!(engine.stats().snapshots_shared, 1, "child shared");
+    assert!(!engine.is_pending(child), "child issued no read of its own");
+    assert_eq!(
+        tagged,
+        30,
+        "the far donor's 30 rows are tagged, not the near donor's 18"
+    );
+}
+
+/// An unbounded donor is a last resort: any finite donor that covers the
+/// child wins, even one with more held rows than the unbounded donor
+/// would need to copy.  Only when no finite donor covers does the
+/// unbounded one serve the child.
+#[test]
+fn unbounded_donor_is_a_last_resort() {
+    let tickets = table("tickets");
+    let mut engine = SingleTableIVM::new();
+
+    // Finite: LIMIT 20, full-reads 40 and lands 22 with a live frontier
+    // → 21 covered rows, just enough for a child LIMIT 10 (needs 20).
+    // Registered before the unbounded one so it is not itself served
+    // from it (an unbounded donor would hand it only 12 rows).
+    let (finite, _) = engine.register_query(windowed_query(&tickets, 20));
+    let mut requests = engine.take_requests();
+    assert_eq!(requests.len(), 1);
+    let rows = fetch_rows(&tickets, 1..=22);
+    let worst = rows.last().unwrap().1.clone();
+    engine.land_read(&requests[0], &rows, Some(&worst));
+    assert!(!engine.is_pending(finite));
+    assert!(engine.frontier_of(finite).is_some());
+
+    // Unbounded: holds all 12 rows — fewer than the finite donor would
+    // tag, so only the "closest eligible, not cheapest copy" rule can
+    // prefer the finite one.
+    let unbounded = SingleTableReadQuery {
+        table: tickets.name.clone(),
+        filter: Where::AND(vec![]),
+        order_by: vec![OrderBy::new("id", Order::ASC)],
+        limit: u32::MAX,
+    };
+    let (full, _) = engine.register_query(unbounded);
+    requests = engine.take_requests();
+    assert_eq!(requests.len(), 1, "unbounded cannot take a finite donor");
+    engine.land_fetch(&requests[0], &fetch_rows(&tickets, 1..=12));
+    assert!(!engine.is_pending(full));
+
+    // The finite donor covers and must win over the unbounded one.
+    let ops_before = engine.stats().ops_add;
+    let (child, _) = engine.register_query(windowed_query(&tickets, 10));
+    let tagged = engine.stats().ops_add - ops_before;
+    assert_eq!(engine.stats().snapshots_shared, 1);
+    assert!(!engine.is_pending(child));
+    assert_eq!(
+        tagged, 22,
+        "the finite donor's 22 rows are tagged, not the unbounded donor's 12"
+    );
 }
 
 /// A donor that unregisters removes its shape entry: a new child of the

@@ -1281,6 +1281,16 @@ impl SingleTableIVM {
         self.windows.get(&sub).is_some_and(Window::capped)
     }
 
+    /// The coverage frontier of `sub`'s window — the worst order value
+    /// still counted as covered, beyond which storage may hold rows this
+    /// window has not fetched — or `None` when storage is exhausted or
+    /// `sub` has no window.  The inspection view of a donor's readiness:
+    /// `Some` means the donor is covering only up to its frontier, `None`
+    /// means it holds every matching row.
+    pub fn frontier_of(&self, sub: SubId) -> Option<Vec<Value>> {
+        self.windows.get(&sub)?.frontier()
+    }
+
     /// The state of `sub`'s page, and the window's in words (held rows,
     /// frontier, whether a read is out): what an audit of the join layer
     /// compares its gates with. `None` for a subscription that is not a

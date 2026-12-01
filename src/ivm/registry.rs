@@ -409,7 +409,9 @@ impl SingleTableIVM {
     /// A registered subscription with the same shape (table, filter and
     /// order) but a **larger** limit, whose held rows are sufficient to
     /// serve `child` without a storage read.  Walks the shape index from
-    /// the largest limit down, returning the first donor that is:
+    /// the smallest larger limit up — the closest donor first, so the
+    /// fewest held rows are tagged and evicted — returning the first
+    /// donor that is:
     ///
     /// 1. not a page (page accounting differs — Phase 2),
     /// 2. settled — no read in flight (a pending donor has cleared its
@@ -418,6 +420,10 @@ impl SingleTableIVM {
     /// 3. covering — either unbounded (holds every matching row) or its
     ///    window covers at least `2 × child.limit` rows strictly inside
     ///    the frontier.
+    ///
+    /// Unbounded donors (`u32::MAX`) are sorted last in the index and so
+    /// are a last resort: they hold every matching row and cost the most
+    /// to copy when any finite donor already covers the child.
     fn find_donor(
         &self,
         child: &SingleTableReadQuery,
@@ -430,7 +436,7 @@ impl SingleTableIVM {
         let limits = self.by_shape.get(&shape)?;
         let child_capacity = (child.limit as usize).saturating_mul(2);
 
-        for (_, subs) in limits.range(child.limit + 1..).rev() {
+        for (_, subs) in limits.range(child.limit + 1..) {
             for &donor in subs {
                 if donor == exclude {
                     continue;
