@@ -1,64 +1,78 @@
 {
   description = "Streamgres, a query cache for PostgreSQL, and its ticket desk example";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    flake-parts.url = "github:hercules-ci/flake-parts";
+    process-compose-flake.url = "github:Platonic-Systems/process-compose-flake";
+    services-flake.url = "github:juspay/services-flake";
+  };
 
-  outputs = { self, nixpkgs }:
-    let
+  outputs = inputs:
+    inputs.flake-parts.lib.mkFlake { inherit inputs; } {
       systems = [ "aarch64-darwin" "x86_64-darwin" "x86_64-linux" "aarch64-linux" ];
-      each = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-    in
-    {
-      packages = each (pkgs: {
-        # The ticket desk, built from this checkout.
-        desk = pkgs.rustPlatform.buildRustPackage {
-          pname = "ticket-desk";
-          version = "0.1.0";
-          src = pkgs.lib.fileset.toSource {
-            root = ./.;
-            fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./tests ./examples ./scripts/sql ./README.md ];
+      imports = [ inputs.process-compose-flake.flakeModule ];
+
+      perSystem = { self', pkgs, lib, ... }:
+        let
+          database = "ticketdesk";
+          port = 54329;
+
+          # Postgres 17 for the desk: logical replication on, and the `streamgres` publication in the `ticketdesk` database.
+          postgres = {
+            imports = [ inputs.services-flake.processComposeModules.default ];
+            services.postgres.pg = {
+              enable = true;
+              package = pkgs.postgresql_17;
+              dataDir = ".desk-pg";
+              superuser = "postgres";
+              inherit port;
+              settings = {
+                wal_level = "logical";
+                max_replication_slots = 16;
+                max_wal_senders = 16;
+              };
+              initialDatabases = [{
+                name = database;
+                schemas = [ (pkgs.writeText "publication.sql" "CREATE PUBLICATION streamgres FOR TABLES IN SCHEMA public;") ];
+              }];
+            };
+            # process-compose's own API server would take the desk's port 8080; stop the desk before Postgres so it drops its slot.
+            cli.options = { no-server = true; ordered-shutdown = true; };
           };
-          cargoLock.lockFile = ./Cargo.lock;
-          cargoBuildFlags = [ "-p" "ticket-desk" ];
-          doCheck = false;
-          meta.mainProgram = "desk";
-        };
+        in
+        {
+          packages.ticket-desk = pkgs.rustPlatform.buildRustPackage {
+            pname = "ticket-desk";
+            version = "0.1.0";
+            src = lib.fileset.toSource {
+              root = ./.;
+              fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./tests ./examples ./scripts/sql ./README.md ];
+            };
+            cargoLock.lockFile = ./Cargo.lock;
+            cargoBuildFlags = [ "-p" "ticket-desk" ];
+            doCheck = false;
+            meta.mainProgram = "desk";
+          };
 
-        # A local Postgres 17 for the desk: logical replication on, the `ticketdesk` database and the `streamgres` publication.
-        postgres = pkgs.writeShellApplication {
-          name = "desk-postgres";
-          runtimeInputs = [ pkgs.postgresql_17 ];
-          text = ''
-            data="''${DESK_PGDATA:-$PWD/.desk-pg}"
-            port="''${DESK_PGPORT:-54329}"
-            if [ ! -s "$data/PG_VERSION" ]; then
-              initdb -D "$data" -U postgres --auth=trust --encoding=UTF8 --locale=C >/dev/null
-            fi
-            postgres -D "$data" -p "$port" -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
-              -c wal_level=logical -c max_replication_slots=16 -c max_wal_senders=16 &
-            pid=$!
-            trap 'kill -INT "$pid"; wait "$pid"; exit 0' INT TERM
-            until pg_isready -q -h 127.0.0.1 -p "$port" -U postgres -d postgres; do sleep 0.2; done
-            sql() { psql -q -h 127.0.0.1 -p "$port" -U postgres "$@"; }
-            if [ -z "$(sql -tAc "SELECT 1 FROM pg_database WHERE datname = 'ticketdesk'")" ]; then
-              sql -c "CREATE DATABASE ticketdesk"
-            fi
-            sql -d ticketdesk -c "DO \$\$ BEGIN CREATE PUBLICATION streamgres FOR TABLES IN SCHEMA public; EXCEPTION WHEN duplicate_object THEN NULL; END \$\$;"
-            echo "Postgres is up at postgresql://postgres@127.0.0.1:$port/ticketdesk (data in $data); Ctrl-C stops it."
-            wait "$pid"
-          '';
-        };
-      });
+          # `nix run`: Postgres, then the desk on http://127.0.0.1:8080 once Postgres is healthy.
+          process-compose.default = {
+            imports = [ postgres ];
+            settings.processes.desk = {
+              command = lib.getExe self'.packages.ticket-desk;
+              environment.DATABASE_URL = "postgresql://postgres@127.0.0.1:${toString port}/${database}";
+              depends_on.pg.condition = "process_healthy";
+              # The desk stops Streamgres, and drops its replication slot, on Ctrl-C.
+              shutdown.signal = 2;
+            };
+          };
 
-      apps = each (pkgs: {
-        postgres = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.postgres}/bin/desk-postgres"; };
-        desk = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.desk}/bin/desk"; };
-      });
+          # `nix run .#postgres`: Postgres alone, for running the desk with cargo.
+          process-compose.postgres = postgres;
 
-      devShells = each (pkgs: {
-        default = pkgs.mkShell {
-          packages = [ pkgs.cargo pkgs.rustc pkgs.clippy pkgs.rustfmt pkgs.postgresql_17 ];
+          devShells.default = pkgs.mkShell {
+            packages = [ pkgs.cargo pkgs.rustc pkgs.clippy pkgs.rustfmt pkgs.postgresql_17 ];
+          };
         };
-      });
     };
 }

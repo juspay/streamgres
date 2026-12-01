@@ -4,14 +4,26 @@ A support desk whose every read goes through an embedded Streamgres. Writes go t
 
 ## Run it
 
-Two commands from the repository root, in two terminals:
+From the repository root:
 
 ```sh
-nix run .#postgres   # Postgres 17 on 127.0.0.1:54329 with logical replication, the ticketdesk database and the streamgres publication
-nix run .#desk       # the desk on http://127.0.0.1:8080
+nix run
 ```
 
-The desk creates its tables and seed data on first start. Postgres keeps its data in `.desk-pg/` and stops on Ctrl-C. `DATABASE_URL` and `DESK_LISTEN` point the desk elsewhere. Without nix, `cargo run --release -p ticket-desk` runs it against the same database.
+[services-flake](https://github.com/juspay/services-flake) starts Postgres 17 on 127.0.0.1:54329 with logical replication, the `ticketdesk` database and the `streamgres` publication. Once Postgres is healthy, the desk starts on http://127.0.0.1:8080 and creates its tables and seed data.
+
+- Postgres keeps its data in `.desk-pg/` in the current directory.
+- Ctrl-C, or `q` in the terminal UI, stops the desk first, which drops its replication slot, and then Postgres.
+- `nix run -- -t=false` runs without the terminal UI.
+
+To work on the desk with cargo, run Postgres alone and the desk from the checkout:
+
+```sh
+nix run .#postgres
+nix develop -c cargo run --release -p ticket-desk
+```
+
+`DATABASE_URL` and `DESK_LISTEN` point the desk elsewhere.
 
 ## What to try
 
