@@ -27,3 +27,6 @@ zigcc
 # Paper build logs
 paper/*.log
 results/
+
+# The desk's local Postgres from `nix run .#postgres`.
+.desk-pg/

@@ -15,7 +15,7 @@ The library is one call, `load_and_sync`, on SQL and, with the `diesel` feature,
 | The seam to the engine: `trait Engine`, `Instance`, the supervisor | `src/cache/engine.rs` | `pub(crate)` |
 | The Postgres engine behind the seam: start, feed, slot, sampling, origin reads | `src/sync/embed.rs` (`PgEngine`) | Private |
 | Diesel adapter: `q.load_and_sync(&sg)` (`.await` it, or `.wait()`), `.with_trace()` | `src/diesel.rs`, `src/diesel/row.rs` | Public as `streamgres::diesel`, behind the `diesel` feature |
-| Ticket desk: the adapter's showcase and test bed | `examples/ticket-desk` | Example |
+| Ticket desk: a small showcase of the whole API | `examples/ticket-desk` | Example |
 
 - The cache reaches the engine only through `trait Engine`. It imports nothing from the engine's threads, feed or storage.
 - The cache uses two pure Postgres helpers: the binary codec (`sync::pg::binary`, for encoding rows) and SQL quoting (`sync::pg::sql`, for the reader check).
@@ -297,18 +297,15 @@ Left out, for separate PRs:
 
 ## 11. The ticket desk
 
-- One `diesel-async` pool for writes and direct reads, and one `Streamgres` with its own pool and runtime. No libpq, no per-connection tracking.
-- The blocking trait is tested apart: a plain thread with no runtime, sync Diesel writes, reads from memory and the fallback, a write followed, an unsupported error, and async reads polled by a non-Tokio executor.
-- 25 shapes, each with its expected verdict:
-  - memory: `card`, `queue_cards`, `queue_count`, `comment_authors` and the always-empty `nothing`;
-  - Postgres at run time: shapes returning a `timestamptz`, until it is encoded, and raw SQL;
-  - unsupported (an error): shapes comparing or ordering by a `timestamptz`, returning `bytea`, `text[]` or `interval`, or using `ILIKE`, `@>`, `DISTINCT` or `MAX`.
-- The desk's ticket list reads `queue_cards`.
-- Organizations are read with `.ttl(Ttl::Forever)`.
-- Every answer in the UI carries its trace. The Queries tab groups the shapes by verdict and shows `sg.status()`.
-- "Wait until memory shows it" on a write reads the change back through Streamgres, and succeeds only when memory returns the new value.
-- Lab experiments: `widen`, `new-type`, `drop`, `connection`, `slot`, `transaction`. Each migration writes one ticket after it, so the engine notices it and restarts. The fault experiments find this process's slot through `sg.status().slot`.
-- Verification fails on a mismatch, an error, or a verdict other than the expected one. A 30-second run under 2,654 writes made 21,875 comparisons with no mismatches and no errors.
+- A small showcase of the whole API: `nix run .#postgres` starts Postgres with the publication, and `nix run .#desk` runs the desk on http://127.0.0.1:8080.
+- One `diesel-async` pool for writes, and one `Streamgres` with its own pool and runtime for every read. No libpq.
+- Every `Config` setting is set. The organizations are warmed at start with `.wait()` from a blocking task, and kept with `Ttl::Forever`.
+- Diesel reads: the queue (an enum bind, ordered by priority, `LIMIT`), per-status counts (`COUNT(*)`), a ticket with its agent and its comments with their authors (`LEFT JOIN`). Each is read with `.ttl(..)` and `.with_trace()`.
+- Raw SQL: the page sends any statement with JSON parameters, bound through `Sql::bind`, read with `Ttl::Immediate`, and decoded cell by cell from `Rows`, `Row` and `Column`.
+- Every answer carries its trace. A failure names the Streamgres `Error` behind it.
+- A status change is written to Postgres, then read back through Streamgres until memory shows it, and the page reports how long that took.
+- A background writer, switched on from the page, makes a write every 300 ms. The status panel shows `sg.status()`.
+- Ctrl-C stops the server and calls `sg.shutdown()`, which drops the replication slot.
 
 ## 12. Known limits of v1
 
