@@ -681,9 +681,23 @@ async fn start_fails_clearly_on_a_bad_database_url() {
             Ok(lib) => {
                 let (read, trace) = lib.load_and_sync(Sql::new("SELECT 1")).with_trace().await;
                 eprintln!("{what}: started degraded in {:?}, running={}, a read: {trace} {read:?}", took.elapsed(), lib.status().running);
+                // Only a database that may still come up starts degraded.
+                assert_eq!(what, "a closed port", "{what} should fail the start");
                 lib.shutdown().await;
             }
-            Err(error) => eprintln!("{what}: {error:?} in {:?}", took.elapsed()),
+            Err(error) => {
+                eprintln!("{what}: {error} in {:?}", took.elapsed());
+                let expected = match what {
+                    "a wrong password" => "28P01",
+                    "a missing database" => "3D000",
+                    _ => "DSN",
+                };
+                assert!(
+                    matches!(&error, Error::Stopped(reason) if reason.contains(expected)),
+                    "{what}: {error:?}"
+                );
+                assert!(took.elapsed() < Duration::from_secs(1), "{what} failed fast");
+            }
         }
     }
 }

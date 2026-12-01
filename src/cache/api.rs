@@ -271,7 +271,7 @@ struct TypeRegistry {
 }
 
 impl Streamgres {
-    /// Starts Streamgres with `config`, waiting up to its start timeout for the engine; an unready engine still starts with reads going to Postgres, a missing or partial publication is [`Error::Setup`].
+    /// Starts Streamgres with `config`, waiting up to its start timeout for the engine; an unready engine still starts with reads going to Postgres, a missing or partial publication is [`Error::Setup`], and a wrong password or a missing role or database is [`Error::Stopped`].
     pub fn start(config: Config) -> Op<'static, Result<Streamgres, Error>> {
         Op::new(async move {
             let io = Arc::new(Io::new().map_err(Error::Stopped)?);
@@ -288,6 +288,10 @@ impl Streamgres {
     /// Starts Streamgres on `io`, which it then runs on, its own pool included.
     async fn start_on(config: Config, io: Arc<Io>) -> Result<Streamgres, Error> {
         let pool = OwnPool::new(&config.pg.dsn, config.max_connections).map_err(Error::Stopped)?;
+        // A configuration that can never connect fails the start; a database that is only not up yet does not.
+        if let Ok(Some(reason)) = tokio::time::timeout(config.cache.start_timeout, pool.refused_for_good()).await {
+            return Err(Error::Stopped(format!("cannot connect to Postgres: {reason}")));
+        }
         let connections = Arc::new(OnRuntime {
             connections: Arc::new(pool),
             runtime: io.handle().clone(),
