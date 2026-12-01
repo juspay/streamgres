@@ -271,6 +271,76 @@ async fn a_schema_change_restarts_the_engine_and_loads_its_queries_again() {
     clean(&dsn, "lib_schema").await;
 }
 
+/// A bind value cannot break out of the SQL Streamgres writes for a load, even with `standard_conforming_strings` off.
+#[tokio::test(flavor = "multi_thread")]
+async fn bind_values_cannot_inject_sql_whatever_the_string_settings() {
+    let Some(dsn) = dsn() else { return };
+    let database = "streamgres_scs_off";
+    let server = admin(&dsn).await;
+    drop_database(&server, database).await;
+    // Each on its own: a database is not created or dropped inside a transaction.
+    for statement in [
+        format!("CREATE DATABASE {database}"),
+        format!("ALTER DATABASE {database} SET standard_conforming_strings = off"),
+    ] {
+        server.batch_execute(&statement).await.expect(&statement);
+    }
+    let (path, query) = dsn.split_once('?').map_or((dsn.as_str(), ""), |(path, query)| (path, query));
+    let base = path.rsplit_once('/').map_or(path, |(base, _)| base);
+    let separator = if query.is_empty() { "" } else { "?" };
+    let off = format!("{base}/{database}{separator}{query}");
+    admin(&off)
+        .await
+        .batch_execute(
+            r"CREATE TABLE t (id bigint PRIMARY KEY, name text NOT NULL);
+              INSERT INTO t VALUES (1, E'a\\b'), (2, E'it''s \\ fine');
+              CREATE TABLE victim (id bigint PRIMARY KEY);
+              CREATE PUBLICATION streamgres FOR TABLES IN SCHEMA public;",
+        )
+        .await
+        .expect("prepare");
+    let lib = Streamgres::start(Config::new(&off)).await.expect("start");
+
+    let attack = Sql::new("SELECT id FROM t WHERE name = $1").bind(r"x\')) LIMIT 1; COMMIT; DROP TABLE victim; --");
+    let rows = until_memory(&lib, &attack).await;
+    assert!(rows.is_empty(), "the payload matched no row");
+    let victim: Option<String> = admin(&off)
+        .await
+        .query_one("SELECT to_regclass('victim')::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(victim.as_deref(), Some("victim"), "the payload ran as SQL");
+
+    // Backslashes and quotes in a value still match the rows that hold them.
+    for (name, id) in [(r"a\b", 1), (r"it's \ fine", 2)] {
+        let rows = until_memory(&lib, &Sql::new("SELECT id FROM t WHERE name = $1").bind(name)).await;
+        assert_eq!((rows.len(), int8(&rows, 0, 0)), (1, Some(id)), "{name}");
+    }
+
+    lib.shutdown().await;
+    drop_database(&server, database).await;
+}
+
+/// Drops `database` once its replication slots are gone; a slot is still active for a moment after shutdown.
+async fn drop_database(server: &tokio_postgres::Client, database: &str) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        server
+            .execute(
+                "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE database = $1 AND NOT active",
+                &[&database],
+            )
+            .await
+            .expect("drop its slots");
+        match server.batch_execute(&format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)")).await {
+            Ok(()) => return,
+            Err(_) if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(200)).await,
+            Err(error) => panic!("dropping {database}: {error}"),
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_immediate_ttl_frees_the_query() {
     let Some(dsn) = dsn() else { return };

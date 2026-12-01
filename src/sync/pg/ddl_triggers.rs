@@ -112,11 +112,7 @@ fn notice(app_shard: &str, rest: &str) -> String {
 
 /// Quoting independent of the connection's standard_conforming_strings.
 fn setup_literal(value: &str) -> String {
-    if value.contains('\\') {
-        format!("E{}", quote_literal(&value.replace('\\', "\\\\")))
-    } else {
-        quote_literal(value)
-    }
+    quote_literal(value)
 }
 
 /// One function of the trigger stack: its name, argument types, body and

@@ -397,7 +397,7 @@ fn meta_json(rng: &mut XorShift64, bytes: usize) -> String {
 
 /// `text` as a SQL string literal.
 fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    streamgres::sync::pg::sql::quote_literal(text)
 }
 
 // ---------------------------------------------------------------------------
