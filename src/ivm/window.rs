@@ -1501,7 +1501,7 @@ impl SingleTableIVM {
                 window.insert(value, key.clone());
                 window.enroll(key);
             }
-            present_before && !matches_after && window.needs_refill()
+            present_before && window.needs_refill()
         };
         let table = match self.select_queries.get(&sub) {
             Some(query) => query.table.clone(),
