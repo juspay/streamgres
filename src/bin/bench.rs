@@ -6,7 +6,7 @@
 //! cargo run --release --bin bench
 //! ```
 //!
-//! Six scenarios, each printed as a compact table:
+//! The scenarios, each printed as a compact table:
 //!
 //! 1. **Routing scale** — `tickets` subscriptions drawn from a small
 //!    filter vocabulary (so conditions are shared across subscriptions) at
@@ -44,6 +44,13 @@
 //!    out (PostgreSQL's "unchanged" for an out-of-line value), on rows a
 //!    subscription holds (completed from the frame) and on rows moving
 //!    into a subscription that nobody holds (read again by key).
+//! 8. **LIMIT variants** — a newest-first feed (`tickets ORDER BY id
+//!    DESC`), alone and with `LEFT JOIN users`, under one subscription at
+//!    each of several limits, sixteen identical ones, and four or sixteen
+//!    that differ only in their limit; inserts at the top, a mix of
+//!    inserts and deletes at the top, and deletes at the top. Reports
+//!    engine time per write (storage reads left out) and the reads and
+//!    refills asked for.
 //! 5. **Postgres** (only when `STREAMGRES_PG_DSN` names a database with
 //!    `wal_level = logical` and `bench` in its name, since the scenario
 //!    replaces its `users` and `tickets` tables) — the same join over real tables: a
@@ -482,6 +489,9 @@ impl BenchTable {
 struct BenchStorage {
     tables: RefCell<HashMap<TableName, BenchTable>>,
     position: Cell<Lsn>,
+    /// Time spent answering reads, so a scenario can take it out of the
+    /// engine time it reports.
+    read_time: Cell<Duration>,
 }
 
 impl BenchStorage {
@@ -604,8 +614,11 @@ impl Storage for BenchStorage {
     /// [`BenchStorage::rows`], positioned where the driver advanced the
     /// store to; ready at once.
     async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError> {
+        let started = Instant::now();
+        let rows = self.rows(query);
+        self.read_time.set(self.read_time.get() + started.elapsed());
         Ok(Snapshot {
-            rows: self.rows(query),
+            rows,
             at: self.position.get(),
         })
     }
@@ -1440,6 +1453,9 @@ fn main() {
     }
     if wanted("join") {
         left_join();
+    }
+    if wanted("limits") {
+        limit_variants();
     }
     if wanted("xyne") {
         production_query_workload();
@@ -2947,4 +2963,148 @@ async fn pg_partial(dsn: &str) -> Vec<Vec<String>> {
         .batch_execute(&format!("DROP TABLE IF EXISTS {table}"))
         .await;
     rows
+}
+
+const LV_ROWS: i64 = 20_000;
+const LV_WRITES: usize = 5_000;
+const LV_TOP: usize = 50;
+
+/// `tickets ORDER BY id DESC LIMIT limit`, with `LEFT JOIN users ON
+/// assigned_to = users.id` when `join`: a newest-first feed.
+fn lv_spec(limit: u32, join: bool) -> MultiTableReadQuery {
+    let root = SingleTableReadQuery::new(
+        tickets_table().name,
+        Where::AND(vec![]),
+        OrderBy::new("id", Order::DESC),
+        limit,
+    );
+    let joins = match join {
+        true => vec![Join::left(
+            MultiTableReadQuery::single(unbounded(&users_table(), Where::AND(vec![]))),
+            "assigned_to",
+            "id",
+        )],
+        false => Vec::new(),
+    };
+    MultiTableReadQuery::new(root, joins)
+}
+
+/// One measured workload of the limit-variants scenario.
+struct LvRun {
+    engine: Duration,
+    reads: u64,
+    refills: u64,
+    ops: u64,
+}
+
+/// Load a fresh engine, register one subscription per entry of `limits`,
+/// and route [`LV_WRITES`] writes: inserts at the top of the feed, or
+/// (`churn`) a coin flip between that and deleting one of the newest
+/// [`LV_TOP`] rows, which every subscription shows.
+fn lv_run(limits: &[u32], join: bool, mode: u8) -> LvRun {
+    let mut rng = XorShift64::new(SEED ^ 8);
+    let storage = Rc::new(BenchStorage::default());
+    for user in 0..USERS {
+        storage.apply(&user_insert(user, 0));
+    }
+    let mut alive: Vec<i64> = Vec::with_capacity(LV_ROWS as usize + LV_WRITES);
+    for id in 0..LV_ROWS {
+        storage.apply(&Ticket::random(&mut rng, id).insert());
+        alive.push(id);
+    }
+    let mut ivm: Multi = Local::new(MultiTableIVM::new(), storage.clone());
+    for &limit in limits {
+        ivm.register_query(lv_spec(limit, join));
+    }
+    let tickets_table = tickets_table();
+    let before = ivm.engine().stats().clone();
+    let read_before = storage.read_time.get();
+    let mut next_id = LV_ROWS;
+    let mut elapsed = Duration::ZERO;
+    let mut ops = 0u64;
+    for _ in 0..LV_WRITES {
+        let deleting = match mode {
+            0 => false,
+            1 => rng.below(2) == 1,
+            _ => true,
+        };
+        let write = if deleting {
+            let position = alive.len() - 1 - rng.index(LV_TOP.min(alive.len()));
+            delete(&tickets_table, key(alive.remove(position)))
+        } else {
+            let ticket = Ticket::random(&mut rng, next_id);
+            alive.push(next_id);
+            next_id += 1;
+            ticket.insert()
+        };
+        storage.apply(&write);
+        let started = Instant::now();
+        let deltas = ivm.incremental_update(&write);
+        elapsed += started.elapsed();
+        ops += deltas
+            .iter()
+            .map(|delta| delta.target_count() as u64)
+            .sum::<u64>();
+    }
+    let stats = ivm.engine().stats().diff(&before);
+    LvRun {
+        engine: elapsed.saturating_sub(storage.read_time.get() - read_before),
+        reads: stats.storage_reads,
+        refills: stats.window_refills,
+        ops,
+    }
+}
+
+/// Scenario 8: what subscriptions that differ only in `LIMIT` cost per
+/// write, against one subscription at the largest of their limits (the
+/// least a single shared window would still do).
+fn limit_variants() {
+    println!(
+        "\n== 8. LIMIT variants of one feed: tickets ORDER BY id DESC, {LV_ROWS} rows, {LV_WRITES} writes per run =="
+    );
+    let configs: Vec<(String, Vec<u32>)> = vec![
+        ("1 sub L=50".into(), vec![50]),
+        ("1 sub L=200".into(), vec![200]),
+        ("1 sub L=800".into(), vec![800]),
+        ("16 subs, all L=800".into(), vec![800; 16]),
+        ("4 subs L=50..200".into(), (1..=4).map(|i| i * 50).collect()),
+        (
+            "16 subs L=50..800".into(),
+            (1..=16).map(|i| i * 50).collect(),
+        ),
+    ];
+    let mut rows = Vec::new();
+    for join in [false, true] {
+        for mode in [0u8, 1, 2] {
+            for (label, limits) in &configs {
+                let run = lv_run(limits, join, mode);
+                rows.push(vec![
+                    if join {
+                        "LEFT JOIN users"
+                    } else {
+                        "single table"
+                    }
+                    .to_owned(),
+                    ["insert top", "insert/delete top", "delete top"][mode as usize].to_owned(),
+                    label.clone(),
+                    two(run.engine.as_secs_f64() * 1e6 / LV_WRITES as f64),
+                    one(run.reads as f64 * 1000.0 / LV_WRITES as f64),
+                    run.refills.to_string(),
+                    one(run.ops as f64 / LV_WRITES as f64),
+                ]);
+            }
+        }
+    }
+    print_table(
+        &[
+            "shape",
+            "workload",
+            "subscriptions",
+            "engine us/write",
+            "reads/1k writes",
+            "refills",
+            "ops/write",
+        ],
+        &rows,
+    );
 }
