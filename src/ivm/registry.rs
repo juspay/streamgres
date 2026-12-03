@@ -95,12 +95,15 @@ impl SingleTableIVM {
                 .register(sub, dnf, &mut self.stats);
         }
         let shares = page.is_none_or(|spec| spec.whole);
+        let mut donor_shared = false;
         let twin = if shares {
             self.identical_subscription(&select_query, sub).or_else(|| {
                 // Donor sharing is for plain queries only — a page's
                 // admission accounting differs (Phase 2).
                 if page.is_none() {
-                    self.find_donor(&select_query, sub)
+                    let donor = self.find_donor(&select_query);
+                    donor_shared = donor.is_some();
+                    donor
                 } else {
                     None
                 }
@@ -126,6 +129,9 @@ impl SingleTableIVM {
         match twin {
             Some(twin) => {
                 self.stats.snapshots_shared += 1;
+                if donor_shared {
+                    self.stats.donors_shared += 1;
+                }
                 let table = self.select_queries[&sub].table.clone();
                 ops.extend(
                     self.share_rows(sub, twin, &table)
@@ -424,11 +430,7 @@ impl SingleTableIVM {
     /// Unbounded donors (`u32::MAX`) are sorted last in the index and so
     /// are a last resort: they hold every matching row and cost the most
     /// to copy when any finite donor already covers the child.
-    fn find_donor(
-        &self,
-        child: &SingleTableReadQuery,
-        exclude: SubId,
-    ) -> Option<SubId> {
+    fn find_donor(&self, child: &SingleTableReadQuery) -> Option<SubId> {
         if !window::windowed(child) {
             return None;
         }
@@ -436,11 +438,10 @@ impl SingleTableIVM {
         let limits = self.by_shape.get(&shape)?;
         let child_capacity = (child.limit as usize).saturating_mul(2);
 
+        // The child is not in the index yet (inserted after this
+        // lookup), and the range starts past its own limit besides.
         for (_, subs) in limits.range(child.limit + 1..) {
             for &donor in subs {
-                if donor == exclude {
-                    continue;
-                }
                 if self.windows.get(&donor).is_some_and(Window::is_page) {
                     continue;
                 }
