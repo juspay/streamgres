@@ -1064,17 +1064,23 @@ impl Pool {
         let limit = self.timeout();
         let work = async {
             let client = self.acquire().await?;
-            let statement = if driver_knows {
-                None
-            } else {
-                match client.prepare(sql).await {
-                    Ok(statement) => Some(statement),
-                    Err(error) => {
-                        self.release(client);
-                        return Err(self.read_error(what, error));
-                    }
-                }
-            };
+            if !driver_knows {
+                client
+                    .batch_execute(&setup)
+                    .await
+                    .map_err(|error| self.read_error(what, error))?;
+                let statement = client
+                    .prepare(sql)
+                    .await
+                    .map_err(|error| self.read_error(what, error))?;
+                let rows = self.read_rows(&client, what, sql, Some(&statement)).await?;
+                client
+                    .batch_execute("COMMIT")
+                    .await
+                    .map_err(|error| self.read_error(what, error))?;
+                self.release(client);
+                return Ok(rows);
+            }
             // The three are pipelined, so they race. `try_join!` would
             // report whichever failed first — when the statement timeout
             // fires, `COMMIT` often reports "current transaction is aborted"
@@ -1087,7 +1093,7 @@ impl Pool {
                     .await
                     .map_err(|error| self.read_error(what, error))
             };
-            let rows = self.read_rows(&client, what, sql, statement.as_ref());
+            let rows = self.read_rows(&client, what, sql, None);
             let commit = async {
                 client
                     .batch_execute("COMMIT")
