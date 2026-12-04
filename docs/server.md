@@ -220,7 +220,7 @@ Tests against a real PostgreSQL run when `XYNE_SYNC_PG_DSN` is set, and report
 themselves skipped otherwise:
 
 ```bash
-STREAMGRES_PG_DSN=postgresql://postgres@localhost:5432/streamgres cargo test --test pg_live
+STREAMGRES_PG_DSN=postgresql://postgres@localhost:5432/streamgres cargo test --test live_pg
 ```
 
 `scripts/` holds the end-to-end checks:
@@ -280,7 +280,7 @@ storage.apply(&write);                          // commit first,
 let deltas = ivm.incremental_update(&write);    // then route
 ```
 
-`tests/pg_live.rs` shows the same engine running against PostgreSQL with the
+`tests/live/pg.rs` shows the same engine running against PostgreSQL with the
 streaming change feed.
 
 ### Layout

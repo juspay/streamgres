@@ -13,8 +13,8 @@
 //! subscribers.
 //!
 //! Run with `cargo run`. The assertable version of this scenario lives in
-//! `tests/ivm_scenarios.rs`; the parser's own tests live in
-//! `src/parser/mod.rs`.
+//! `tests/scenarios/ivm.rs`; the parser's own tests live in
+//! `tests/unit/parser.rs` and `src/parser/select_tests.rs`.
 
 use std::rc::Rc;
 use streamgres::ivm::{IvmStats, SingleTableIVM, SubId};

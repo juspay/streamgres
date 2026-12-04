@@ -79,7 +79,7 @@ unrelated files in the same pull request.
 | Routing index | `src/ivm/index.rs`, `src/ivm/columns.rs` | Expect the demo and benchmark counters to move; say how in the PR |
 | Windows (`ORDER BY` / `LIMIT`) | `src/ivm/` | |
 | Joins | `src/ivm/multi.rs` | |
-| Snapshot reads, change feed | `src/sync/`, `src/sync/pg/` | Cover with `tests/pg_live.rs` or `tests/sync_interleaving.rs` |
+| Snapshot reads, change feed | `src/sync/`, `src/sync/pg/` | Cover with `tests/live/pg.rs` or `tests/scenarios/sync_interleaving.rs` |
 | Wire protocol, server, client groups | `src/client/` | Keep compatibility with the `@rocicorp/zero` 1.9 client (sync protocol v51) |
 | SQL parser | `src/parser/` | |
 | Model types | `src/model/` | Open an issue first |
@@ -87,11 +87,14 @@ unrelated files in the same pull request.
 ### Tests
 
 - Every behaviour change comes with a test that fails without it.
-- Engine behaviour belongs in the scenario tests (`tests/ivm_scenarios.rs`,
-  `tests/multi_table_scenarios.rs`, `tests/gated_pages.rs`).
-- Anything that touches PostgreSQL, snapshots or the change feed needs a live
-  test in `tests/pg_live.rs` or `tests/schema_changes.rs`.
-- `tests/streamgres_queries/` is a suite of production-application queries.
+- Where a test goes:
+  - `src/<module>_tests.rs` (or `tests.rs` in a module's folder): unit tests that need the module's private items, declared by one `#[cfg(test)] mod tests;` line in the module.
+  - `tests/unit/`: unit tests that need only the public API, at the same path as the module they test.
+  - `tests/scenarios/`: engine behaviour on in-memory storage (`ivm.rs`, `multi_table.rs`, `gated_pages.rs`, `schema_changes.rs`, ...).
+  - `tests/live/`: anything that touches PostgreSQL, snapshots or the change feed (`pg.rs`, `library*.rs`, `diesel_*.rs`); skipped without `STREAMGRES_PG_DSN`.
+  - `tests/perf/`: ignored tests that print timings.
+  - `tests/support/`: helpers the test binaries share.
+- `tests/conformance/` is a suite of production-application queries.
   A change that makes one of them fail or get refused needs a
   reason in the pull request.
 
