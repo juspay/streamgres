@@ -55,8 +55,6 @@
 //! hidden from these docs and are not part of the supported API.
 
 mod cache;
-#[allow(deprecated)]
-pub use cache::LoadAndSync;
 pub use cache::{
     Column, Config, Error, LoadLive, Op, Param, Row, Rows, Served, SessionError, Sql, Status,
     Streamgres, Trace, Ttl, WithTrace,

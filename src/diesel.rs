@@ -88,25 +88,6 @@ pub trait LoadLive: AsQuery + Sized {
 
 impl<T: AsQuery> LoadLive for T {}
 
-/// The former name of [`LoadLive`], kept so 0.1.0 code still builds.
-#[deprecated(since = "0.1.1", note = "renamed to `LoadLive`, with `.load_live(&sg)`")]
-pub trait LoadAndSync: LoadLive {
-    /// The former name of [`LoadLive::load_live`].
-    #[deprecated(since = "0.1.1", note = "renamed to `load_live`")]
-    #[track_caller]
-    fn load_and_sync<'a, U>(self, lib: &'a Streamgres) -> Load<'a, Self::SqlType, U>
-    where
-        Self::Query: QueryFragment<Pg> + QueryId + Send + 'a,
-        Self::SqlType: CompatibleType<U, Pg>,
-        U: FromSqlRow<<Self::SqlType as CompatibleType<U, Pg>>::SqlType, Pg>,
-    {
-        self.load_live(lib)
-    }
-}
-
-#[allow(deprecated)]
-impl<T: AsQuery> LoadAndSync for T {}
-
 /// A read of [`LoadLive::load_live`]: await it for the rows, or
 /// [`Load::wait`] for them in synchronous code.
 #[must_use = "a read does nothing until it is awaited"]

@@ -38,8 +38,6 @@ pub(crate) use crate::sync::pg::connections::Bind;
 pub use crate::sync::pg::connections::SessionError;
 #[cfg(any(feature = "diesel", test))]
 pub(crate) use api::block_on;
-#[allow(deprecated)]
-pub use api::LoadAndSync;
 pub use api::{Config, Error, LoadLive, Op, Param, Sql, Streamgres, WithTrace};
 pub(crate) use config::CacheConfig;
 pub use config::Ttl;

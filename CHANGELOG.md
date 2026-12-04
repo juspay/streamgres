@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+### Removed
+
+- The deprecated names `Streamgres::load_and_sync`, `streamgres::LoadAndSync` and `streamgres::diesel::LoadAndSync`: use `load_live` and `LoadLive`.
+
 ## 0.1.1
 
 ### Changed
@@ -8,7 +14,7 @@
 
 ### Deprecated
 
-- `Streamgres::load_and_sync`, `streamgres::LoadAndSync` and `streamgres::diesel::LoadAndSync` still work and forward to the new names, with a deprecation warning. They will be removed in 0.2.0.
+- `Streamgres::load_and_sync`, `streamgres::LoadAndSync` and `streamgres::diesel::LoadAndSync` still work and forward to the new names, with a deprecation warning. Removed in 0.1.2.
 
 ## 0.1.0
 

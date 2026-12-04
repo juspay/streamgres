@@ -393,13 +393,6 @@ impl Streamgres {
         }
     }
 
-    /// The former name of [`Streamgres::load_live`], kept so 0.1.0 code still builds.
-    #[deprecated(since = "0.1.1", note = "renamed to `load_live`")]
-    #[track_caller]
-    pub fn load_and_sync(&self, sql: Sql) -> LoadLive<'_> {
-        self.load_live(sql)
-    }
-
     /// The OIDs of a database type and of its array type, as Streamgres last read them; for the Diesel adapter.
     #[cfg_attr(not(feature = "diesel"), allow(dead_code))]
     pub(crate) fn type_oids(&self, name: &str, schema: Option<&str>) -> Option<(u32, u32)> {
@@ -736,10 +729,6 @@ impl Streamgres {
         read.map_err(Error::Origin)
     }
 }
-
-/// The former name of [`LoadLive`], kept so 0.1.0 code still builds.
-#[deprecated(since = "0.1.1", note = "renamed to `LoadLive`")]
-pub type LoadAndSync<'a> = LoadLive<'a>;
 
 /// A read of [`Streamgres::load_live`]: await it for the rows, or [`LoadLive::wait`] for them in synchronous code.
 #[must_use = "a read does nothing until it is awaited"]
