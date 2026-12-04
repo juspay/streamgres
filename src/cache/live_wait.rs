@@ -180,7 +180,7 @@ enum Drive {
 
 /// Waits for one read of `sql`, driven as `drive` says, counting polls.
 fn waited(lib: &Streamgres, sql: Sql, drive: Drive) -> Waited {
-    let (future, polls) = counted(lib.load_and_sync(sql).with_trace());
+    let (future, polls) = counted(lib.load_live(sql).with_trace());
     let started = Instant::now();
     let (rows, trace) = match drive {
         Drive::Wait => block_on(future),
@@ -251,7 +251,7 @@ fn a_plain_thread_sleeps_until_woken() {
 
     // The public `.wait()` is the same `block_on` over the same future.
     let started = Instant::now();
-    let rows = lib.load_and_sync(slow(&dsn, schema)).wait().expect("waited read");
+    let rows = lib.load_live(slow(&dsn, schema)).wait().expect("waited read");
     assert_eq!(rows.len(), 1);
     assert!(started.elapsed() >= SLEEP);
 
@@ -335,7 +335,7 @@ async fn await_on_tokio_frees_the_thread() {
     let miss_sql = slow(&dsn, schema);
     let (miss, ticked) = tokio::spawn(async move {
         let before = ticks.load(Ordering::Relaxed);
-        let (future, polls) = counted(reader.load_and_sync(miss_sql).with_trace());
+        let (future, polls) = counted(reader.load_live(miss_sql).with_trace());
         let started = Instant::now();
         let (rows, trace) = future.await;
         let miss = Waited {
@@ -356,13 +356,13 @@ async fn await_on_tokio_frees_the_thread() {
 
     let sql = kept(schema);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while lib.load_and_sync(sql.clone()).with_trace().await.1.served != Served::Memory {
+    while lib.load_live(sql.clone()).with_trace().await.1.served != Served::Memory {
         assert!(Instant::now() < deadline, "never answered from memory");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let mut hit = None;
     for _ in 0..3 {
-        let (future, polls) = counted(lib.load_and_sync(sql.clone()).with_trace());
+        let (future, polls) = counted(lib.load_live(sql.clone()).with_trace());
         let (rows, trace) = future.await;
         let read = Waited {
             rows: rows.expect("read"),
@@ -406,13 +406,13 @@ async fn a_warm_hit_waits_inside_a_local_set() {
     let lib = Streamgres::start(config).await.expect("start");
     let sql = kept(schema);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while lib.load_and_sync(sql.clone()).with_trace().await.1.served != Served::Memory {
+    while lib.load_live(sql.clone()).with_trace().await.1.served != Served::Memory {
         assert!(Instant::now() < deadline, "never answered from memory");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let local = tokio::task::LocalSet::new();
     let (rows, trace) = local
-        .run_until(async { lib.load_and_sync(sql.clone()).with_trace().wait() })
+        .run_until(async { lib.load_live(sql.clone()).with_trace().wait() })
         .await;
     assert_eq!(rows.expect("warm read").len(), 1);
     assert_eq!(trace.served, Served::Memory, "{trace}");

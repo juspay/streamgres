@@ -99,7 +99,7 @@ async fn measure(
     let query = move |group: i64| Sql::new(&*text).bind(group);
     for group in 0..GROUPS {
         let deadline = Instant::now() + Duration::from_secs(30);
-        while lib.load_and_sync(query(group)).with_trace().await.1.served != Served::Memory {
+        while lib.load_live(query(group)).with_trace().await.1.served != Served::Memory {
             if Instant::now() > deadline {
                 return Err(format!("group {group} never warmed").into());
             }
@@ -125,7 +125,7 @@ async fn measure(
                     let mut group = caller as i64 % GROUPS;
                     while Instant::now() < until {
                         let at = Instant::now();
-                        lib.load_and_sync(query(group)).wait().expect("read");
+                        lib.load_live(query(group)).wait().expect("read");
                         own.push(at.elapsed());
                         group = (group + 1) % GROUPS;
                     }
@@ -147,7 +147,7 @@ async fn measure(
                     let mut group = caller as i64 % GROUPS;
                     while Instant::now() < until {
                         let at = Instant::now();
-                        lib.load_and_sync(query(group)).await.expect("read");
+                        lib.load_live(query(group)).await.expect("read");
                         own.push(at.elapsed());
                         group = (group + 1) % GROUPS;
                         // Warm reads can complete without yielding.

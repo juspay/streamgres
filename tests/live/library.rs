@@ -1,4 +1,4 @@
-//! The library against a live Postgres: `load_and_sync` answers from
+//! The library against a live Postgres: `load_live` answers from
 //! memory once a query is kept, follows writes, falls back for what the
 //! engine cannot answer, and cleans up on shutdown.
 //!
@@ -97,7 +97,7 @@ fn text(rows: &Rows, row: usize, column: usize) -> Option<String> {
 async fn until_memory(lib: &Streamgres, sql: &Sql) -> Rows {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let (rows, trace) = lib.load_and_sync(sql.clone()).with_trace().await;
+        let (rows, trace) = lib.load_live(sql.clone()).with_trace().await;
         if trace.served == Served::Memory {
             return rows.expect("a read from memory");
         }
@@ -113,7 +113,7 @@ async fn until_memory(lib: &Streamgres, sql: &Sql) -> Rows {
 async fn eventually(lib: &Streamgres, sql: &Sql, done: impl Fn(&Rows) -> bool) -> Rows {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let rows = lib.load_and_sync(sql.clone()).await.expect("read");
+        let rows = lib.load_live(sql.clone()).await.expect("read");
         if done(&rows) {
             return rows;
         }
@@ -143,7 +143,7 @@ async fn a_query_is_loaded_kept_current_and_answered_from_memory() {
     )
     .bind(1i64);
     let rows = lib
-        .load_and_sync(by_merchant.clone())
+        .load_live(by_merchant.clone())
         .await
         .expect("first read");
     assert_eq!(rows.len(), 2);
@@ -159,7 +159,7 @@ async fn a_query_is_loaded_kept_current_and_answered_from_memory() {
         (Some(10), Some("success".into()))
     );
     let answered = lib.status().memory_hits;
-    lib.load_and_sync(by_merchant.clone())
+    lib.load_live(by_merchant.clone())
         .await
         .expect("a later read");
     assert!(lib.status().memory_hits > answered, "a later read is a hit");
@@ -184,7 +184,7 @@ async fn a_query_is_loaded_kept_current_and_answered_from_memory() {
         r#"SELECT "payments"."id", "merchants"."name" FROM "lib_live"."payments" INNER JOIN "lib_live"."merchants" ON "merchants"."id" = "payments"."merchant_id" WHERE "merchants"."region" = $1 ORDER BY "payments"."id""#,
     )
     .bind("us");
-    lib.load_and_sync(joined.clone())
+    lib.load_live(joined.clone())
         .ttl(Ttl::Forever)
         .await
         .expect("join");
@@ -200,7 +200,7 @@ async fn a_query_is_loaded_kept_current_and_answered_from_memory() {
         r#"SELECT "payments"."amount" FROM "lib_live"."payments" WHERE "payments"."id" = $1"#,
     )
     .bind(10i64);
-    let rows = lib.load_and_sync(amounts).await.expect("numeric read");
+    let rows = lib.load_live(amounts).await.expect("numeric read");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows.columns()[0].type_oid(), 1700, "Postgres's own numeric");
     assert!(
@@ -258,12 +258,12 @@ async fn a_schema_change_restarts_the_engine_and_loads_its_queries_again() {
     }
     // The kept query loads again on its own; give it time before its first read after the restart.
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let (rows, trace) = lib.load_and_sync(names.clone()).with_trace().await;
+    let (rows, trace) = lib.load_live(names.clone()).with_trace().await;
     assert_eq!(trace.served, Served::Memory, "{trace}");
     let rows = rows.expect("names");
     assert_eq!(rows.len(), 3);
     assert_eq!(text(&rows, 2, 1).as_deref(), Some("c"));
-    let (read, trace) = lib.load_and_sync(notes).with_trace().await;
+    let (read, trace) = lib.load_live(notes).with_trace().await;
     assert!(matches!(read, Err(Error::Unsupported(_))), "{read:?}");
     assert_eq!(trace.served, Served::Unsupported);
     lib.shutdown().await;
@@ -354,7 +354,7 @@ async fn an_immediate_ttl_frees_the_query() {
     let flags = Sql::new(r#"SELECT "flags"."id", "flags"."name" FROM "lib_ttl"."flags""#);
     let deadline = Instant::now() + Duration::from_secs(10);
     let rows = loop {
-        let (rows, trace) = lib.load_and_sync(flags.clone()).ttl(Ttl::Immediate).with_trace().await;
+        let (rows, trace) = lib.load_live(flags.clone()).ttl(Ttl::Immediate).with_trace().await;
         if trace.served == Served::Memory {
             break rows.expect("a read from memory");
         }
@@ -385,7 +385,7 @@ async fn reads_are_traced_and_counted_in_the_status() {
     let codes = Sql::new(
         r#"SELECT "rates"."id", "rates"."code" FROM "lib_inspect"."rates" ORDER BY "rates"."id""#,
     );
-    let (rows, trace) = lib.load_and_sync(codes.clone()).with_trace().await;
+    let (rows, trace) = lib.load_live(codes.clone()).with_trace().await;
     assert_eq!(rows.expect("read").len(), 2);
     assert_eq!(trace.served, Served::Postgres, "{trace}");
     assert!(
@@ -397,7 +397,7 @@ async fn reads_are_traced_and_counted_in_the_status() {
     );
     assert_eq!(trace.rows, 2);
     until_memory(&lib, &codes).await;
-    let (_, trace) = lib.load_and_sync(codes.clone()).with_trace().await;
+    let (_, trace) = lib.load_live(codes.clone()).with_trace().await;
     assert_eq!(trace.served, Served::Memory, "{trace}");
     assert!(trace.reason.is_none(), "{trace}");
     assert!(trace.lag.is_some(), "{trace:?}");
@@ -409,7 +409,7 @@ async fn reads_are_traced_and_counted_in_the_status() {
     assert!(status.memory_hits >= 2 && status.fallbacks >= 1, "{status:?}");
 
     let rates = Sql::new(r#"SELECT "rates"."rate" FROM "lib_inspect"."rates""#);
-    let (rows, trace) = lib.load_and_sync(rates.clone()).with_trace().await;
+    let (rows, trace) = lib.load_live(rates.clone()).with_trace().await;
     assert_eq!(rows.expect("fallback read").len(), 2);
     assert_eq!(trace.served, Served::Postgres);
     assert!(
@@ -422,7 +422,7 @@ async fn reads_are_traced_and_counted_in_the_status() {
     // Once loaded, the numeric column still cannot be sent from memory, and the trace says why.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let (rows, trace) = lib.load_and_sync(rates.clone()).with_trace().await;
+        let (rows, trace) = lib.load_live(rates.clone()).with_trace().await;
         assert_eq!(rows.expect("numeric encoding still uses fallback").len(), 2);
         assert_eq!(trace.served, Served::Postgres);
         if trace.reason.as_deref().is_some_and(|reason| reason.contains("encode")) {
@@ -472,11 +472,11 @@ async fn output_order_and_local_retention_follow_each_read() {
     until_memory(&lib, &point).await;
     // Install the local answer, then upgrade its ttl without yielding to
     // the supervisor (which would invalidate the thread-local lease).
-    lib.load_and_sync(point.clone())
+    lib.load_live(point.clone())
         .await
         .expect("warm local answer");
     let (_, trace) = lib
-        .load_and_sync(point.clone())
+        .load_live(point.clone())
         .ttl(Ttl::Forever)
         .with_trace()
         .await;
@@ -485,7 +485,7 @@ async fn output_order_and_local_retention_follow_each_read() {
         "SELECT *, 42 AS extra FROM lib_reuse.parents",
         "SELECT COUNT(*), 42 AS extra FROM lib_reuse.parents",
     ] {
-        let (rows, trace) = lib.load_and_sync(Sql::new(sql)).with_trace().await;
+        let (rows, trace) = lib.load_live(Sql::new(sql)).with_trace().await;
         assert_eq!(trace.served, Served::Unsupported, "{trace}");
         assert!(
             matches!(rows, Err(Error::Unsupported(_))),
@@ -510,7 +510,7 @@ async fn cancelled_fallback_keeps_its_concurrency_permit() {
     let held = lock(&dsn, "lib_cancel.t").await;
     // A first read goes to Postgres, where the lock holds it; eight of them take every fallback turn.
     for id in 0..8 {
-        let read = lib.load_and_sync(Sql::new(format!("SELECT id FROM lib_cancel.t WHERE id = {id}")));
+        let read = lib.load_live(Sql::new(format!("SELECT id FROM lib_cancel.t WHERE id = {id}")));
         assert!(
             tokio::time::timeout(Duration::from_millis(300), read)
                 .await
@@ -518,7 +518,7 @@ async fn cancelled_fallback_keeps_its_concurrency_permit() {
         );
     }
     let busy = lib
-        .load_and_sync(Sql::new("SELECT id FROM lib_cancel.t WHERE id = 99"))
+        .load_live(Sql::new("SELECT id FROM lib_cancel.t WHERE id = 99"))
         .await;
     assert!(
         matches!(busy, Err(Error::Busy)),
@@ -526,7 +526,7 @@ async fn cancelled_fallback_keeps_its_concurrency_permit() {
     );
     held.batch_execute("ROLLBACK").await.expect("unlock");
     assert_eq!(
-        lib.load_and_sync(Sql::new("SELECT id FROM lib_cancel.t WHERE id = 99"))
+        lib.load_live(Sql::new("SELECT id FROM lib_cancel.t WHERE id = 99"))
             .await
             .expect("turn returned")
             .len(),
@@ -585,7 +585,7 @@ async fn row_security_is_excluded_and_enabling_it_invalidates_memory() {
     .await;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let (result, trace) = lib.load_and_sync(sql.clone()).with_trace().await;
+        let (result, trace) = lib.load_live(sql.clone()).with_trace().await;
         if matches!(result, Err(Error::Unsupported(_))) {
             assert_eq!(trace.served, Served::Unsupported);
             break;
@@ -599,7 +599,7 @@ async fn row_security_is_excluded_and_enabling_it_invalidates_memory() {
     lib.shutdown().await;
     let lib = start(&dsn, "lib_rls").await;
     assert!(matches!(
-        lib.load_and_sync(sql).await,
+        lib.load_live(sql).await,
         Err(Error::Unsupported(_))
     ));
     lib.shutdown().await;
@@ -623,7 +623,7 @@ async fn unsupported_policy_does_not_depend_on_engine_readiness() {
     .await
     .expect("a start that does not wait for the engine");
     let (result, trace) = lib
-        .load_and_sync(Sql::new("SELECT 42 AS value"))
+        .load_live(Sql::new("SELECT 42 AS value"))
         .with_trace()
         .await;
     assert!(matches!(result, Err(Error::Unsupported(_))));
@@ -662,7 +662,7 @@ async fn startup_refuses_a_partial_publication_and_does_not_wait_for_readiness()
         .await
         .expect("a start that does not wait for the engine");
     let (read, trace) = unready
-        .load_and_sync(Sql::new("SELECT id FROM lib_ready.t"))
+        .load_live(Sql::new("SELECT id FROM lib_ready.t"))
         .with_trace()
         .await;
     assert_eq!(read.expect("Postgres answers").len(), 0);
@@ -694,7 +694,7 @@ async fn cancelled_queued_fallback_never_executes() {
         .map(|id| {
             let lib = lib.clone();
             tokio::spawn(async move {
-                lib.load_and_sync(Sql::new(format!("SELECT id FROM lib_queue.t WHERE id = {id}")))
+                lib.load_live(Sql::new(format!("SELECT id FROM lib_queue.t WHERE id = {id}")))
                     .await
             })
         })
@@ -705,7 +705,7 @@ async fn cancelled_queued_fallback_never_executes() {
     let queued_lib = lib.clone();
     let queued = tokio::spawn(async move {
         queued_lib
-            .load_and_sync(Sql::new("SELECT id FROM lib_queue.u WHERE id = 1"))
+            .load_live(Sql::new("SELECT id FROM lib_queue.u WHERE id = 1"))
             .await
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -720,7 +720,7 @@ async fn cancelled_queued_fallback_never_executes() {
         .map(|id| {
             let lib = lib.clone();
             tokio::spawn(async move {
-                lib.load_and_sync(Sql::new(format!("SELECT id FROM lib_queue.v WHERE id = {id}")))
+                lib.load_live(Sql::new(format!("SELECT id FROM lib_queue.v WHERE id = {id}")))
                     .await
             })
         })
@@ -748,7 +748,7 @@ async fn encoding_refusal_is_plan_scoped_and_never_counted_as_memory() {
     let before = lib.status().memory_hits;
     let mut last = None;
     for _ in 0..3 {
-        let (result, trace) = lib.load_and_sync(amount.clone()).with_trace().await;
+        let (result, trace) = lib.load_live(amount.clone()).with_trace().await;
         result.unwrap();
         assert_eq!(trace.served, Served::Postgres);
         last = Some(trace);
@@ -759,7 +759,7 @@ async fn encoding_refusal_is_plan_scoped_and_never_counted_as_memory() {
         last.reason.as_deref().is_some_and(|reason| reason.contains("encode")),
         "{last}"
     );
-    let (result, trace) = lib.load_and_sync(id).with_trace().await;
+    let (result, trace) = lib.load_live(id).with_trace().await;
     result.unwrap();
     assert_eq!(
         trace.served,
@@ -795,10 +795,10 @@ async fn blocking_operations_work_on_a_current_thread_runtime() {
         .wait()
         .unwrap();
     let block = Sql::new("SELECT id FROM lib_block.t");
-    let (fallback, trace) = lib.load_and_sync(block.clone()).with_trace().wait();
+    let (fallback, trace) = lib.load_live(block.clone()).with_trace().wait();
     assert_eq!(fallback.unwrap().len(), 1);
     assert_eq!(trace.served, Served::Postgres, "the first read waits on Postgres");
-    let rows = lib.load_and_sync(block).wait().unwrap();
+    let rows = lib.load_live(block).wait().unwrap();
     assert_eq!(rows.len(), 1);
     lib.shutdown().wait();
     clean(&dsn, "lib_block").await;
@@ -823,7 +823,7 @@ async fn oversized_binds_do_not_bypass_the_unsupported_policy() {
     let before = lib.status();
     let unsupported =
         Sql::new("SELECT id FROM lib_budget.t WHERE name ILIKE $1").bind(large.as_str());
-    let (read, trace) = lib.load_and_sync(unsupported).with_trace().await;
+    let (read, trace) = lib.load_live(unsupported).with_trace().await;
     assert!(matches!(read, Err(Error::Unsupported(_))), "{read:?}");
     assert_eq!(trace.served, Served::Unsupported);
     let after = lib.status();
@@ -837,7 +837,7 @@ async fn oversized_binds_do_not_bypass_the_unsupported_policy() {
     // its column: decided by the types alone, without reading the value.
     let before = lib.status();
     let mistyped = Sql::new("SELECT id FROM lib_budget.t WHERE id = $1").bind(large.as_str());
-    let (read, trace) = lib.load_and_sync(mistyped).with_trace().await;
+    let (read, trace) = lib.load_live(mistyped).with_trace().await;
     assert!(matches!(read, Err(Error::Unsupported(_))), "{read:?}");
     assert_eq!(trace.served, Served::Unsupported);
     let after = lib.status();
@@ -847,7 +847,7 @@ async fn oversized_binds_do_not_bypass_the_unsupported_policy() {
     );
 
     let supported = Sql::new("SELECT id FROM lib_budget.t WHERE name = $1").bind(large.as_str());
-    let (read, trace) = lib.load_and_sync(supported).with_trace().await;
+    let (read, trace) = lib.load_live(supported).with_trace().await;
     assert_eq!(read.expect("Postgres answers").len(), 0);
     assert_eq!(trace.served, Served::Postgres);
 
@@ -936,7 +936,7 @@ async fn fallback_timeouts_are_structured_in_the_public_error() {
     let lib = start(&dsn, "lib_origin").await;
     let held = lock(&dsn, "lib_origin.t").await;
     let read = lib
-        .load_and_sync(Sql::new("SELECT id FROM lib_origin.t"))
+        .load_live(Sql::new("SELECT id FROM lib_origin.t"))
         .await;
     assert!(
         matches!(read, Err(Error::Origin(SessionError::Timeout(_)))),

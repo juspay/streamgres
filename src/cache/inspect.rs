@@ -1,4 +1,4 @@
-//! What Streamgres can say about one read ([`super::LoadAndSync::with_trace`]).
+//! What Streamgres can say about one read ([`super::LoadLive::with_trace`]).
 
 use std::hash::{Hash, Hasher};
 use std::time::Duration;

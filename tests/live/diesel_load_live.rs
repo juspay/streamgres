@@ -11,7 +11,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use diesel::prelude::*;
-use streamgres::diesel::LoadAndSync;
+use streamgres::diesel::LoadLive;
 use streamgres::{Config, Error as StreamgresError, Served, Streamgres, Ttl};
 
 #[derive(diesel::sql_types::SqlType, diesel::query_builder::QueryId)]
@@ -158,8 +158,8 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
     };
     // A type created after start is looked up again and the statement renders, so the error is Streamgres refusing a SELECT with no FROM, not a failed type lookup.
     for read in [
-        fresh().load_and_sync::<String>(&lib).await,
-        fresh().load_and_sync::<String>(&lib).with_trace().await.0,
+        fresh().load_live::<String>(&lib).await,
+        fresh().load_live::<String>(&lib).with_trace().await.0,
     ] {
         let Err(diesel::result::Error::QueryBuilderError(error)) = read else {
             panic!("expected Streamgres's refusal: {read:?}");
@@ -179,7 +179,7 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
             .select(Ticket::as_select())
     };
     let open: Vec<Ticket> = open_for_team(1)
-        .load_and_sync(&lib)
+        .load_live(&lib)
         .await
         .expect("first read");
     assert_eq!(
@@ -187,7 +187,7 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
         vec![1, 4],
         "the first read, from Postgres while the query loads"
     );
-    let open = until_memory(|| open_for_team(1).load_and_sync(&lib).with_trace()).await;
+    let open = until_memory(|| open_for_team(1).load_live(&lib).with_trace()).await;
     assert_eq!(
         open.iter().map(|ticket| ticket.id).collect::<Vec<_>>(),
         vec![1, 4]
@@ -201,7 +201,7 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
         .expect("write");
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let open: Vec<Ticket> = open_for_team(1).load_and_sync(&lib).await.expect("read");
+        let open: Vec<Ticket> = open_for_team(1).load_live(&lib).await.expect("read");
         if open.len() == 3 {
             break;
         }
@@ -215,7 +215,7 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
             .filter(teams::name.eq("support"))
             .order(tickets::id)
             .select((tickets::title, teams::name))
-            .load_and_sync(&lib)
+            .load_live(&lib)
             .ttl(Ttl::Forever)
             .with_trace()
     })
@@ -231,7 +231,7 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
             .filter(a.field(tickets::id).eq(1i64))
             .filter(b.field(tickets::id).eq(4i64))
             .select((a.field(tickets::id), b.field(tickets::id)))
-            .load_and_sync(&lib)
+            .load_live(&lib)
             .with_trace()
     })
     .await;
@@ -243,7 +243,7 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
             .limit(2)
             .offset(1)
             .select(tickets::id)
-            .load_and_sync(&lib)
+            .load_live(&lib)
             .with_trace()
     })
     .await;
@@ -254,13 +254,13 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
             .filter(tickets::priority.ge(2))
             .order(tickets::priority.desc())
             .select(tickets::id)
-            .load_and_sync(&lib)
+            .load_live(&lib)
             .with_trace()
     })
     .await;
     assert_eq!(urgent, vec![3, 1]);
 
-    let (rows, trace) = open_for_team(1).load_and_sync(&lib).with_trace().await;
+    let (rows, trace) = open_for_team(1).load_live(&lib).with_trace().await;
     let trace = trace.expect("a rendered read has a trace");
     assert_eq!(rows.expect("read").len(), 3);
     assert_eq!(trace.served, Served::Memory, "{trace}");

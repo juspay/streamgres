@@ -13,7 +13,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use streamgres::diesel::LoadAndSync;
+use streamgres::diesel::LoadLive;
 use streamgres::{Config, Streamgres, Ttl};
 
 use crate::db::{Pool, Status};
@@ -33,7 +33,7 @@ impl App {
         let sg = Streamgres::start(config).await.map_err(|e| format!("Streamgres: {e}"))?;
         let warm = sg.clone();
         // A blocking caller ends the same read with `.wait()` instead of `.await`.
-        let orgs = tokio::task::spawn_blocking(move || reads::orgs_query().load_and_sync::<db::Org>(&warm).ttl(Ttl::Forever).wait())
+        let orgs = tokio::task::spawn_blocking(move || reads::orgs_query().load_live::<db::Org>(&warm).ttl(Ttl::Forever).wait())
             .await.map_err(|e| e.to_string())?.map_err(|e| format!("warming the organizations: {e}"))?;
         println!("Streamgres started; {} organizations warmed", orgs.len());
         let app = App { sg, pool, writer: Arc::default() };

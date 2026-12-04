@@ -44,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The first read goes to Postgres; the ones after it come from memory.
     let rows = sg
-        .load_and_sync(Sql::new("SELECT id, status FROM tickets WHERE org_id = $1").bind(7i64))
+        .load_live(Sql::new("SELECT id, status FROM tickets WHERE org_id = $1").bind(7i64))
         .await?;
 
     for row in rows.iter() {
@@ -78,15 +78,15 @@ slot, which it drops on shutdown.
 
 ### Diesel
 
-Enable the `diesel` feature and call `load_and_sync` where you would call `load`:
+Enable the `diesel` feature and call `load_live` where you would call `load`:
 
 ```rust
-use streamgres::diesel::LoadAndSync;
+use streamgres::diesel::LoadLive;
 
 let tickets: Vec<Ticket> = tickets::table
     .filter(tickets::org_id.eq(7))
     .select(Ticket::as_select())
-    .load_and_sync(&sg)
+    .load_live(&sg)
     .await?;
 ```
 
@@ -100,7 +100,7 @@ thread. No Tokio runtime is needed:
 
 ```rust
 let sg = Streamgres::start(Config::new(database_url)).wait()?;
-let rows = sg.load_and_sync(Sql::new("SELECT * FROM tickets")).wait()?;
+let rows = sg.load_live(Sql::new("SELECT * FROM tickets")).wait()?;
 ```
 
 ### How long a query is kept
@@ -112,8 +112,8 @@ unread for its ttl:
 use std::time::Duration;
 use streamgres::Ttl;
 
-sg.load_and_sync(sql.clone()).ttl(Duration::from_secs(60)).await?;
-sg.load_and_sync(sql).ttl(Ttl::Forever).await?;
+sg.load_live(sql.clone()).ttl(Duration::from_secs(60)).await?;
+sg.load_live(sql).ttl(Ttl::Forever).await?;
 ```
 
 When memory is full, the least recently read queries are dropped first.
@@ -123,7 +123,7 @@ When memory is full, the least recently read queries are dropped first.
 `with_trace` returns the rows together with a trace of the read:
 
 ```rust
-let (rows, trace) = sg.load_and_sync(sql).with_trace().await;
+let (rows, trace) = sg.load_live(sql).with_trace().await;
 
 // Memory, or Postgres with the reason memory could not answer.
 println!("{:?} {:?} in {:?}", trace.served, trace.reason, trace.took);
@@ -165,7 +165,7 @@ the [documentation](https://docs.rs/streamgres).
 
 ## Feature flags
 
-* `diesel`: `load_and_sync` on Diesel queries. Pins Diesel to `=2.3.14`.
+* `diesel`: `load_live` on Diesel queries. Pins Diesel to `=2.3.14`.
 * `server`: the WebSocket sync server, installed with
   `cargo install streamgres --features server`.
 
