@@ -1,4 +1,4 @@
-//! The library's API: [`Config`], [`Streamgres::start`], and its one read ([`Streamgres::load_and_sync`]).
+//! The library's API: [`Config`], [`Streamgres::start`], and its one read ([`Streamgres::load_live`]).
 
 use std::collections::HashMap;
 use std::future::{Future, IntoFuture};
@@ -269,7 +269,7 @@ impl Config {
 ///
 /// # async fn run() -> Result<(), streamgres::Error> {
 /// let sg = Streamgres::start(Config::new("postgres://app@localhost/app")).await?;
-/// let rows = sg.load_and_sync(Sql::new("SELECT id FROM tickets WHERE org_id = $1").bind(7i64)).await?;
+/// let rows = sg.load_live(Sql::new("SELECT id FROM tickets WHERE org_id = $1").bind(7i64)).await?;
 /// println!("{} tickets", rows.len());
 /// sg.shutdown().await;
 /// # Ok(())
@@ -379,18 +379,25 @@ impl Streamgres {
     /// goes to the fallback, as does every read until the query has
     /// loaded; from then on the engine keeps its rows current and reads
     /// come from memory, until the query has gone unread for its ttl
-    /// ([`LoadAndSync::ttl`]). A read while the engine is not ready goes to
+    /// ([`LoadLive::ttl`]). A read while the engine is not ready goes to
     /// the fallback; a statement Streamgres can never answer, such as one
     /// with `GROUP BY` or a function, is [`Error::Unsupported`] and never
     /// reaches Postgres.
     #[track_caller]
-    pub fn load_and_sync(&self, sql: Sql) -> LoadAndSync<'_> {
-        LoadAndSync {
+    pub fn load_live(&self, sql: Sql) -> LoadLive<'_> {
+        LoadLive {
             lib: self,
             sql,
             ttl: None,
             at: Location::caller(),
         }
+    }
+
+    /// The former name of [`Streamgres::load_live`], kept so 0.1.0 code still builds.
+    #[deprecated(since = "0.1.1", note = "renamed to `load_live`")]
+    #[track_caller]
+    pub fn load_and_sync(&self, sql: Sql) -> LoadLive<'_> {
+        self.load_live(sql)
     }
 
     /// The OIDs of a database type and of its array type, as Streamgres last read them; for the Diesel adapter.
@@ -730,16 +737,20 @@ impl Streamgres {
     }
 }
 
-/// A read of [`Streamgres::load_and_sync`]: await it for the rows, or [`LoadAndSync::wait`] for them in synchronous code.
+/// The former name of [`LoadLive`], kept so 0.1.0 code still builds.
+#[deprecated(since = "0.1.1", note = "renamed to `LoadLive`")]
+pub type LoadAndSync<'a> = LoadLive<'a>;
+
+/// A read of [`Streamgres::load_live`]: await it for the rows, or [`LoadLive::wait`] for them in synchronous code.
 #[must_use = "a read does nothing until it is awaited"]
-pub struct LoadAndSync<'a> {
+pub struct LoadLive<'a> {
     lib: &'a Streamgres,
     sql: Sql,
     ttl: Option<Ttl>,
     at: &'static Location<'static>,
 }
 
-impl<'a> LoadAndSync<'a> {
+impl<'a> LoadLive<'a> {
     /// Keeps the query this long after its last read, overriding the
     /// default. Of several reads of one query, the
     /// longest ttl stands.
@@ -761,7 +772,7 @@ impl<'a> LoadAndSync<'a> {
     /// # async fn run(sg: streamgres::Streamgres) {
     /// use streamgres::{Served, Sql};
     ///
-    /// let (rows, trace) = sg.load_and_sync(Sql::new("SELECT id FROM tickets")).with_trace().await;
+    /// let (rows, trace) = sg.load_live(Sql::new("SELECT id FROM tickets")).with_trace().await;
     /// if trace.served != Served::Memory {
     ///     println!("{trace}");
     /// }
@@ -785,7 +796,7 @@ impl<'a> LoadAndSync<'a> {
     ///
     /// # fn run() -> Result<(), streamgres::Error> {
     /// let sg = Streamgres::start(Config::new("postgres://app@localhost/app")).wait()?;
-    /// let rows = sg.load_and_sync(Sql::new("SELECT id FROM tickets")).wait()?;
+    /// let rows = sg.load_live(Sql::new("SELECT id FROM tickets")).wait()?;
     /// # let _ = rows;
     /// sg.shutdown().wait();
     /// # Ok(())
@@ -796,7 +807,7 @@ impl<'a> LoadAndSync<'a> {
     }
 }
 
-impl<'a> IntoFuture for LoadAndSync<'a> {
+impl<'a> IntoFuture for LoadLive<'a> {
     type Output = Result<Rows, Error>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send + 'a>>;
 
@@ -805,13 +816,13 @@ impl<'a> IntoFuture for LoadAndSync<'a> {
     }
 }
 
-/// A read with its trace ([`LoadAndSync::with_trace`]): await it for both.
+/// A read with its trace ([`LoadLive::with_trace`]): await it for both.
 #[must_use = "a read does nothing until it is awaited"]
-pub struct WithTrace<'a>(LoadAndSync<'a>);
+pub struct WithTrace<'a>(LoadLive<'a>);
 
 impl WithTrace<'_> {
     /// The read and its trace for synchronous code
-    /// ([`LoadAndSync::wait`]); likewise for synchronous code only.
+    /// ([`LoadLive::wait`]); likewise for synchronous code only.
     pub fn wait(self) -> (Result<Rows, Error>, Trace) {
         block_on(self.into_future())
     }
@@ -822,7 +833,7 @@ impl<'a> IntoFuture for WithTrace<'a> {
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send + 'a>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        let LoadAndSync { lib, sql, ttl, at } = self.0;
+        let LoadLive { lib, sql, ttl, at } = self.0;
         Box::pin(async move {
             let (read, trace) = lib.traced(sql, ttl, at, true).await;
             (read, trace.expect("a traced read has a trace"))

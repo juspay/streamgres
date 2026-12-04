@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use diesel::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
-use streamgres::diesel::LoadAndSync;
+use streamgres::diesel::LoadLive;
 use streamgres::{Error, Rows, Served, Sql, Streamgres, Trace, Ttl};
 
 use crate::db::{Agent, Comment, Org, Status, Ticket, agents, comments, organizations, tickets};
@@ -42,7 +42,7 @@ fn diesel_failure(error: diesel::result::Error, trace: Option<Value>) -> Failure
 /// One Diesel read through Streamgres, kept for `$ttl` after its last read, with its trace.
 macro_rules! traced {
     ($query:expr, $sg:expr, $ttl:expr) => {{
-        let (rows, trace) = $query.load_and_sync($sg).ttl($ttl).with_trace().await;
+        let (rows, trace) = $query.load_live($sg).ttl($ttl).with_trace().await;
         let trace = trace.as_ref().map(trace_json);
         rows.map(|data| Answer { data, trace: trace.clone().unwrap_or(Value::Null) }).map_err(|e| diesel_failure(e, trace))
     }};
@@ -102,7 +102,7 @@ pub async fn raw(sg: &Streamgres, text: &str, params: &[Value]) -> Read<Value> {
             other => return Err(Failure { kind: "params", message: format!("cannot bind {other}"), trace: None }),
         };
     }
-    let (rows, trace) = sg.load_and_sync(sql).ttl(Ttl::Immediate).with_trace().await;
+    let (rows, trace) = sg.load_live(sql).ttl(Ttl::Immediate).with_trace().await;
     let trace = trace_json(&trace);
     match rows {
         Ok(rows) => Ok(Answer { data: table(&rows), trace }),

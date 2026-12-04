@@ -59,7 +59,7 @@ async fn matches_memory(lib: &Streamgres, client: &tokio_postgres::Client, sql: 
     let expected = postgres(client, sql).await;
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        let (rows, trace) = lib.load_and_sync(Sql::new(sql)).with_trace().await;
+        let (rows, trace) = lib.load_live(Sql::new(sql)).with_trace().await;
         if trace.served == Served::Memory
             && let Ok(rows) = rows
         {
@@ -151,7 +151,7 @@ async fn library_join_plans_match_postgres_and_follow_writes() {
     let sql=Sql::new("SELECT e.id,m.id FROM lib_joins.people e JOIN lib_joins.people m ON e.manager=m.id WHERE e.name=$1 AND m.name=$2 ORDER BY e.id").bind("bob").bind("alice");
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        let (rows, trace) = lib.load_and_sync(sql.clone()).with_trace().await;
+        let (rows, trace) = lib.load_live(sql.clone()).with_trace().await;
         if trace.served == Served::Memory {
             assert_eq!(rows.unwrap().len(), 1);
             break;
@@ -170,7 +170,7 @@ async fn library_join_plans_match_postgres_and_follow_writes() {
         let expected=postgres(&client,expected_sql).await;
         let deadline=Instant::now()+Duration::from_secs(8);
         loop {
-            let (rows,trace)=lib.load_and_sync(query.clone()).with_trace().await;
+            let (rows,trace)=lib.load_live(query.clone()).with_trace().await;
             if trace.served==Served::Memory {
                 assert_eq!(answer(rows.unwrap()),expected,"{}",query.text());break;
             }

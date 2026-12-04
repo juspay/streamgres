@@ -1,28 +1,28 @@
 //! Diesel queries answered by an embedded [`Streamgres`], behind the `diesel` feature.
 //!
-//! [`LoadAndSync::load_and_sync`] goes where `.load(&mut conn)` would on a
+//! [`LoadLive::load_live`] goes where `.load(&mut conn)` would on a
 //! query an application wants kept in memory:
 //!
 //! ```ignore
-//! use streamgres::diesel::LoadAndSync;
+//! use streamgres::diesel::LoadLive;
 //!
 //! let configs: Vec<MerchantConfig> = merchant_config::table
 //!     .filter(merchant_config::merchant_id.eq(&merchant_id))
 //!     .select(MerchantConfig::as_select())
-//!     .load_and_sync(&sg)
+//!     .load_live(&sg)
 //!     .ttl(Duration::from_secs(300))
 //!     .await?;
 //! ```
 //!
 //! The query is rendered and its binds collected exactly as Diesel would
-//! send them, and handed to [`Streamgres::load_and_sync`]. The rows come
+//! send them, and handed to [`Streamgres::load_live`]. The rows come
 //! back in Postgres's binary format, whether from memory or from the
 //! fallback's read of Postgres, and are read through the same `FromSql`
 //! as a row from Postgres. It needs no connection of the application's:
 //! the same call serves Diesel and `diesel-async` code alike.
 //!
 //! Synchronous Diesel code ends the same read with [`Load::wait`]
-//! instead of `.await`: `query.load_and_sync(&sg).wait()`. The thread
+//! instead of `.await`: `query.load_live(&sg).wait()`. The thread
 //! sleeps while Postgres answers, as it would on `libpq`.
 //!
 //! What stays on Diesel: every write, every read inside a transaction
@@ -60,7 +60,7 @@ use crate::{Error as StreamgresError, Rows, SessionError, Sql, Streamgres, Trace
 use row::CachedRow;
 
 /// Reading a Diesel query through Streamgres.
-pub trait LoadAndSync: AsQuery + Sized {
+pub trait LoadLive: AsQuery + Sized {
     /// The rows `.load(conn)` would return. When Streamgres keeps the
     /// query they come from memory; when it does not yet, it loads the
     /// query, answers from its rows and keeps them current from then on,
@@ -69,7 +69,7 @@ pub trait LoadAndSync: AsQuery + Sized {
     /// [`Error::Unsupported`](crate::Error::Unsupported) inside, and never
     /// reaches Postgres.
     #[track_caller]
-    fn load_and_sync<'a, U>(self, lib: &'a Streamgres) -> Load<'a, Self::SqlType, U>
+    fn load_live<'a, U>(self, lib: &'a Streamgres) -> Load<'a, Self::SqlType, U>
     where
         Self::Query: QueryFragment<Pg> + QueryId + Send + 'a,
         Self::SqlType: CompatibleType<U, Pg>,
@@ -86,9 +86,28 @@ pub trait LoadAndSync: AsQuery + Sized {
     }
 }
 
+impl<T: AsQuery> LoadLive for T {}
+
+/// The former name of [`LoadLive`], kept so 0.1.0 code still builds.
+#[deprecated(since = "0.1.1", note = "renamed to `LoadLive`, with `.load_live(&sg)`")]
+pub trait LoadAndSync: LoadLive {
+    /// The former name of [`LoadLive::load_live`].
+    #[deprecated(since = "0.1.1", note = "renamed to `load_live`")]
+    #[track_caller]
+    fn load_and_sync<'a, U>(self, lib: &'a Streamgres) -> Load<'a, Self::SqlType, U>
+    where
+        Self::Query: QueryFragment<Pg> + QueryId + Send + 'a,
+        Self::SqlType: CompatibleType<U, Pg>,
+        U: FromSqlRow<<Self::SqlType as CompatibleType<U, Pg>>::SqlType, Pg>,
+    {
+        self.load_live(lib)
+    }
+}
+
+#[allow(deprecated)]
 impl<T: AsQuery> LoadAndSync for T {}
 
-/// A read of [`LoadAndSync::load_and_sync`]: await it for the rows, or
+/// A read of [`LoadLive::load_live`]: await it for the rows, or
 /// [`Load::wait`] for them in synchronous code.
 #[must_use = "a read does nothing until it is awaited"]
 pub struct Load<'a, ST, U> {
@@ -140,8 +159,8 @@ impl<'a, ST, U> Load<'a, ST, U> {
         sql: Sql,
         ttl: Option<Ttl>,
         at: &'static Location<'static>,
-    ) -> crate::LoadAndSync<'a> {
-        let read = lib.load_and_sync(sql).called_at(at);
+    ) -> crate::LoadLive<'a> {
+        let read = lib.load_live(sql).called_at(at);
         match ttl {
             Some(ttl) => read.ttl(ttl),
             None => read,

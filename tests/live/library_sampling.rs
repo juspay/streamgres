@@ -47,7 +47,7 @@ async fn a_saturated_pool_leaves_warm_queries_in_memory() {
 
     let warm = Sql::new("SELECT id FROM lib_sample.t");
     let deadline = Instant::now() + Duration::from_secs(10);
-    while lib.load_and_sync(warm.clone()).with_trace().await.1.served != Served::Memory {
+    while lib.load_live(warm.clone()).with_trace().await.1.served != Served::Memory {
         assert!(Instant::now() < deadline, "never answered from memory");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -59,7 +59,7 @@ async fn a_saturated_pool_leaves_warm_queries_in_memory() {
         .expect("lock");
     let holder = {
         let lib = lib.clone();
-        tokio::spawn(async move { lib.load_and_sync(Sql::new("SELECT id FROM lib_sample.slow")).await })
+        tokio::spawn(async move { lib.load_live(Sql::new("SELECT id FROM lib_sample.slow")).await })
     };
     let unlock = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(4)).await;
@@ -68,7 +68,7 @@ async fn a_saturated_pool_leaves_warm_queries_in_memory() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let until = Instant::now() + Duration::from_secs(3);
     while Instant::now() < until {
-        let (read, trace) = lib.load_and_sync(warm.clone()).with_trace().await;
+        let (read, trace) = lib.load_live(warm.clone()).with_trace().await;
         assert_eq!(trace.served, Served::Memory, "{trace}");
         assert_eq!(read.unwrap().len(), 1);
         tokio::time::sleep(Duration::from_millis(100)).await;

@@ -1,7 +1,7 @@
 //! The engine inside an application: reads answered from rows the engine
 //! keeps current, by SQL and bind parameters.
 //!
-//! [`Streamgres`] is the library's one handle, started from a [`Config`]. [`Streamgres::load_and_sync`]
+//! [`Streamgres`] is the library's one handle, started from a [`Config`]. [`Streamgres::load_live`]
 //! answers a statement from memory when the engine keeps its query, and
 //! otherwise registers the query and serves this read from the fallback;
 //! from then on the engine keeps the rows current from the change feed, and
@@ -38,7 +38,9 @@ pub(crate) use crate::sync::pg::connections::Bind;
 pub use crate::sync::pg::connections::SessionError;
 #[cfg(any(feature = "diesel", test))]
 pub(crate) use api::block_on;
-pub use api::{Config, Error, LoadAndSync, Op, Param, Sql, Streamgres, WithTrace};
+#[allow(deprecated)]
+pub use api::LoadAndSync;
+pub use api::{Config, Error, LoadLive, Op, Param, Sql, Streamgres, WithTrace};
 pub(crate) use config::CacheConfig;
 pub use config::Ttl;
 pub(crate) use engine::{Engine, EngineError, Instance, SendFuture, Serve, TypeOid};

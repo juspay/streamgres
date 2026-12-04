@@ -38,8 +38,8 @@ nix develop -c cargo run --release
 |---|---|
 | `Config::new`, `schemas`, `max_connections`, `max_memory`, `default_ttl`, `start_timeout` | `lib.rs`, `config` |
 | `Streamgres::start`, `status`, `shutdown` | `lib.rs` |
-| `query.load_and_sync(&sg)` with `.ttl`, `.with_trace`, `.await` and `.wait()` | `reads.rs`; `.wait()` warms the organizations at start |
-| `sg.load_and_sync(Sql::new(..).bind(..))`, `Rows`, `Row`, `Column`, `Trace` | `reads.rs`, `raw` |
+| `query.load_live(&sg)` with `.ttl`, `.with_trace`, `.await` and `.wait()` | `reads.rs`; `.wait()` warms the organizations at start |
+| `sg.load_live(Sql::new(..).bind(..))`, `Rows`, `Row`, `Column`, `Trace` | `reads.rs`, `raw` |
 | `Ttl::Forever`, `Ttl::Immediate`, a `Duration` ttl | `reads.rs` |
 | `Error` variants, from Diesel errors too | `reads.rs`, `kind` |
 

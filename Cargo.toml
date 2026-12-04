@@ -3,7 +3,7 @@ members = ["examples/ticket-desk"]
 
 [package]
 name = "streamgres"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -17,6 +17,7 @@ include = [
     "src/**/*",
     "Cargo.toml",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "scripts/sql/ddl-triggers.sql",
     "tests/conformance/catalog.rs",
@@ -32,7 +33,7 @@ features = ["diesel"]
 # with no HTTP stack, no WebSocket server, no profiler, no allocator of its own.
 # The `server` feature adds the Zero sync protocol over WebSockets, telemetry
 # export, continuous profiling, and the `server`, `bench` and `load` binaries.
-# The `diesel` feature adds `streamgres::diesel`: `.load_and_sync(&sg)` on a Diesel query.
+# The `diesel` feature adds `streamgres::diesel`: `.load_live(&sg)` on a Diesel query.
 default = []
 diesel = ["dep:diesel"]
 server = [
@@ -191,8 +192,8 @@ name = "live_library_startup"
 path = "tests/live/library_startup.rs"
 
 [[test]]
-name = "live_diesel_load_and_sync"
-path = "tests/live/diesel_load_and_sync.rs"
+name = "live_diesel_load_live"
+path = "tests/live/diesel_load_live.rs"
 required-features = ["diesel"]
 
 [[test]]

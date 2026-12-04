@@ -165,7 +165,7 @@ async fn custom_type_binds_keep_their_oid_on_the_default_pool() {
     let sql = Sql::new("SELECT id FROM lib_oid.t WHERE state = $1")
         .bind_raw(state, Some(b"open".to_vec()));
 
-    let (read, trace) = lib.load_and_sync(sql).with_trace().await;
+    let (read, trace) = lib.load_live(sql).with_trace().await;
     assert_eq!(trace.served, Served::Postgres, "{trace}");
     let rows = read.expect("the fallback types the bind by its OID");
     assert_eq!((rows.len(), int8(&rows, 0, 0)), (1, Some(1)));

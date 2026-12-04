@@ -1,20 +1,20 @@
 # Streamgres library: implementation decisions
 
-The library is one call, `load_and_sync`, on SQL and, with the `diesel` feature, on a Diesel query. This file records how that call behaves, what is set in `Config`, how queries are kept and evicted, which connections it uses, what the engine answers exactly, and how a read is traced. Each decision says what it is, why, and what it costs. The questions still open are listed at the end.
+The library is one call, `load_live`, on SQL and, with the `diesel` feature, on a Diesel query. This file records how that call behaves, what is set in `Config`, how queries are kept and evicted, which connections it uses, what the engine answers exactly, and how a read is traced. Each decision says what it is, why, and what it costs. The questions still open are listed at the end.
 
 ## 1. Shape
 
 | Piece | Where | Visibility |
 |---|---|---|
-| `Config`, `Streamgres`, `Sql`, `Param`, `LoadAndSync`, `WithTrace`, `Op`, `Rows`, `Row`, `Column`, `Ttl`, `Error`, `SessionError`, `Status` | `src/cache/api.rs`, `config.rs`, `rows.rs`, `metrics.rs`, `src/sync/pg/connections.rs` | Public, at the crate root (`streamgres::…`); the `cache` module is private |
+| `Config`, `Streamgres`, `Sql`, `Param`, `LoadLive`, `WithTrace`, `Op`, `Rows`, `Row`, `Column`, `Ttl`, `Error`, `SessionError`, `Status` | `src/cache/api.rs`, `config.rs`, `rows.rs`, `metrics.rs`, `src/sync/pg/connections.rs` | Public, at the crate root (`streamgres::…`); the `cache` module is private |
 | `Trace`, `Served` | `src/cache/inspect.rs` | Public |
-| `Sql::bind_raw`, `LoadAndSync::called_at`, `Streamgres::type_oids`, `Streamgres::refresh_types`, `Rows::raw`, `Row::cells`, `block_on` | `src/cache/api.rs`, `rows.rs` | `pub(crate)`: for the Diesel adapter |
+| `Sql::bind_raw`, `LoadLive::called_at`, `Streamgres::type_oids`, `Streamgres::refresh_types`, `Rows::raw`, `Row::cells`, `block_on` | `src/cache/api.rs`, `rows.rs` | `pub(crate)`: for the Diesel adapter |
 | Streamgres's own pool and connections: `Session`, `Lease`, `OwnPool` | `src/sync/pg/connections.rs` | Private to the library API |
 | The query cache: kept queries, ttl, budgets, reuse, admission, encoding | `src/cache.rs`, `src/cache/state.rs`, `rows.rs`, `parse.rs`, `local.rs`, `reader.rs` | Private |
 | Result composition: joins, post-filters, ordering, projection, paging | `src/compose.rs` | Private |
 | The seam to the engine: `trait Engine`, `Instance`, the supervisor | `src/cache/engine.rs` | `pub(crate)` |
 | The Postgres engine behind the seam: start, feed, slot, sampling, origin reads | `src/sync/embed.rs` (`PgEngine`) | Private |
-| Diesel adapter: `q.load_and_sync(&sg)` (`.await` it, or `.wait()`), `.with_trace()` | `src/diesel.rs`, `src/diesel/row.rs` | Public as `streamgres::diesel`, behind the `diesel` feature |
+| Diesel adapter: `q.load_live(&sg)` (`.await` it, or `.wait()`), `.with_trace()` | `src/diesel.rs`, `src/diesel/row.rs` | Public as `streamgres::diesel`, behind the `diesel` feature |
 | Ticket desk: a small showcase of the whole API | `examples/ticket-desk` | Example |
 
 - The cache reaches the engine only through `trait Engine`. It imports nothing from the engine's threads, feed or storage.
@@ -30,14 +30,14 @@ The library is one call, `load_and_sync`, on SQL and, with the `diesel` feature,
 let sg = Streamgres::start(Config::new(database_url).schemas(["public"])).await?;
 
 let rows: Rows = sg
-    .load_and_sync(Sql::new("SELECT … WHERE merchant_id = $1").bind(mid))
+    .load_live(Sql::new("SELECT … WHERE merchant_id = $1").bind(mid))
     .ttl(Ttl::Forever)
     .await?;
 
 let cfg: Vec<MerchantConfig> = merchant_config::table
     .filter(merchant_config::merchant_id.eq(mid))
     .select(MerchantConfig::as_select())
-    .load_and_sync(&sg)
+    .load_live(&sg)
     .ttl(Duration::from_secs(300))
     .await?;
 ```
@@ -50,21 +50,21 @@ let sg = Streamgres::start(Config::new(database_url)).wait()?;
 let cfg: Vec<MerchantConfig> = merchant_config::table
     .filter(merchant_config::merchant_id.eq(mid))
     .select(MerchantConfig::as_select())
-    .load_and_sync(&sg)
+    .load_live(&sg)
     .ttl(Duration::from_secs(300))
     .wait()?;
 ```
 
 | Async | Blocking |
 |---|---|
-| `.load_and_sync(&sg).await` | `.load_and_sync(&sg).wait()` |
-| `.load_and_sync(&sg).ttl(ttl).await` | `.load_and_sync(&sg).ttl(ttl).wait()` |
-| `.load_and_sync(&sg).with_trace().await` | `.load_and_sync(&sg).with_trace().wait()` |
+| `.load_live(&sg).await` | `.load_live(&sg).wait()` |
+| `.load_live(&sg).ttl(ttl).await` | `.load_live(&sg).ttl(ttl).wait()` |
+| `.load_live(&sg).with_trace().await` | `.load_live(&sg).with_trace().wait()` |
 | `Streamgres::start(config).await`, `shutdown().await` | `Streamgres::start(config).wait()`, `shutdown().wait()` |
 
 - `.wait()` runs the same future as `.await`, parking the calling thread until Streamgres's runtime wakes it. On a multi-thread Tokio worker it moves the worker's other tasks off first (`block_in_place`).
 - Every I/O runs on Streamgres's own runtime, so waiting never needs the caller's runtime and cannot deadlock it, a current-thread runtime included.
-- Core reads have the same pair: await `sg.load_and_sync(sql)`, or call `.wait()` on it.
+- Core reads have the same pair: await `sg.load_live(sql)`, or call `.wait()` on it.
 
 | Case | What happens |
 |---|---|
@@ -220,10 +220,10 @@ Diesel reads continue to return `QueryResult`. Known SQLSTATE values map to the 
 
 | Call | What it gives | Cost |
 |---|---|---|
-| `sg.load_and_sync(sql).with_trace().await` / `q.load_and_sync(&sg).with_trace().await` | The rows and a `Trace`: who answered (`Memory`, `Postgres`, `Unsupported`, `Failed`), why not memory, rows, time taken and the lag at the time of the read. Core tracing returns a trace even when execution fails. Diesel tracing returns `None` for the trace if rendering or parameter metadata lookup fails before execution. | Builds the trace for that read only. |
+| `sg.load_live(sql).with_trace().await` / `q.load_live(&sg).with_trace().await` | The rows and a `Trace`: who answered (`Memory`, `Postgres`, `Unsupported`, `Failed`), why not memory, rows, time taken and the lag at the time of the read. Core tracing returns a trace even when execution fails. Diesel tracing returns `None` for the trace if rendering or parameter metadata lookup fails before execution. | Builds the trace for that read only. |
 | `sg.status()` | Whether the engine runs, its replication slot, lag, the queries and memory it holds, and counts since start: memory hits, fallbacks, fallback errors, unsupported reads, evictions and restarts. | No I/O. |
 
-- The place of a read is captured with `#[track_caller]` on `load_and_sync`, and the adapter passes on its own caller's place; it appears in the debug log of a read that fell back.
+- The place of a read is captured with `#[track_caller]` on `load_live`, and the adapter passes on its own caller's place; it appears in the debug log of a read that fell back.
 - A read that falls back is logged at debug level with its query id, place and reason. `Sql` debug output contains only counts.
 - `cargo run --release --example warm_reads -- <dsn> [callers] [seconds] [async|blocking]` measures warm reads through the public API: it warms every query it times until memory answers it, runs concurrent callers that each stop at their own deadline, and reports throughput, p50 and p99 with the share memory answered, so a run that was not warm throughout shows it. Each run creates and owns uniquely named fixtures. Async readers yield periodically between measured reads, and a run fails if any caller records no samples.
 

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use diesel::prelude::*;
-use streamgres::diesel::LoadAndSync;
+use streamgres::diesel::LoadLive;
 use streamgres::{Config, Served, Streamgres, Ttl};
 
 diesel::table! {
@@ -164,7 +164,7 @@ fn readers(lib: &Streamgres, tasks: usize, threads: usize, seen: &Arc<Seen>, sto
                 let mut rng = Lcg(task as u64 + 1);
                 while !stop.load(Ordering::Relaxed) {
                     let grp = rng.next(GROUPS);
-                    let (read, trace) = of_group(grp).load_and_sync::<Item>(&lib).with_trace().await;
+                    let (read, trace) = of_group(grp).load_live::<Item>(&lib).with_trace().await;
                     seen.record(grp, read, trace.map(|trace| trace.served));
                     // A memory hit is ready at once and never yields, so the readers give the writer a turn.
                     tokio::task::yield_now().await;
@@ -179,7 +179,7 @@ fn readers(lib: &Streamgres, tasks: usize, threads: usize, seen: &Arc<Seen>, sto
                 let mut rng = Lcg(1000 + thread as u64);
                 while !stop.load(Ordering::Relaxed) {
                     let grp = rng.next(GROUPS);
-                    let (read, trace) = of_group(grp).load_and_sync::<Item>(&lib).ttl(Ttl::Forever).with_trace().wait();
+                    let (read, trace) = of_group(grp).load_live::<Item>(&lib).ttl(Ttl::Forever).with_trace().wait();
                     seen.record(grp, read, trace.map(|trace| trace.served));
                 }
             })
@@ -222,7 +222,7 @@ async fn converged(lib: &Streamgres, dsn: &str, limit: Duration) {
                 .iter()
                 .map(|row| Item { id: row.get(0), grp: row.get(1), v: row.get(2) })
                 .collect();
-            let (read, trace) = of_group(grp).load_and_sync::<Item>(lib).with_trace().await;
+            let (read, trace) = of_group(grp).load_live::<Item>(lib).with_trace().await;
             let served = trace.map(|trace| trace.served);
             if served == Some(Served::Memory) && read.as_ref().is_ok_and(|items| *items == truth) {
                 break;
@@ -333,10 +333,10 @@ async fn diesel_shutdown_under_load_hands_reads_to_postgres() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     stop_readers(&stop, handles).await;
     eprintln!("{}", seen.report("diesel shutdown under load"));
-    let (read, trace) = of_group(0).load_and_sync::<Item>(&lib).with_trace().await;
+    let (read, trace) = of_group(0).load_live::<Item>(&lib).with_trace().await;
     assert_eq!(trace.expect("a trace").served, Served::Postgres);
     assert_eq!(read.expect("Postgres answers").len() as i64, PER_GROUP);
-    let waited: Vec<Item> = of_group(1).load_and_sync(&lib).wait().expect("a waited read after shutdown");
+    let waited: Vec<Item> = of_group(1).load_live(&lib).wait().expect("a waited read after shutdown");
     assert_eq!(waited.len() as i64, PER_GROUP);
     assert_eq!(seen.torn.load(Ordering::Relaxed), 0);
     clean(&dsn).await;

@@ -1,5 +1,5 @@
 //! Synchronous Diesel code reading through Streamgres with no runtime of
-//! its own: `diesel::PgConnection` for writes, the same `load_and_sync`
+//! its own: `diesel::PgConnection` for writes, the same `load_live`
 //! ended with `.wait()` for reads, on a plain test thread.
 
 #[path = "../support/mod.rs"]
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
-use streamgres::diesel::LoadAndSync;
+use streamgres::diesel::LoadLive;
 use streamgres::{Config, Served, Streamgres, Ttl};
 
 diesel::table! {
@@ -92,7 +92,7 @@ fn sync_diesel_reads_need_no_runtime() {
     let direct: Vec<Ticket> = team().load(&mut conn).expect("Diesel's own read");
 
     // The first read registers the query and Postgres answers it.
-    let (first, trace) = team().load_and_sync::<Ticket>(&lib).with_trace().wait();
+    let (first, trace) = team().load_live::<Ticket>(&lib).with_trace().wait();
     assert_eq!(first.expect("first read"), direct);
     assert_ne!(trace.expect("a trace").served, Served::Memory);
 
@@ -101,7 +101,7 @@ fn sync_diesel_reads_need_no_runtime() {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let (rows, trace) = team()
-                .load_and_sync::<Ticket>(&lib)
+                .load_live::<Ticket>(&lib)
                 .ttl(Ttl::Forever)
                 .with_trace()
                 .wait();
@@ -114,10 +114,10 @@ fn sync_diesel_reads_need_no_runtime() {
         }
     };
     assert_eq!(until_memory(&|_| true), direct);
-    let plain: Vec<Ticket> = team().load_and_sync(&lib).wait().expect("plain read");
+    let plain: Vec<Ticket> = team().load_live(&lib).wait().expect("plain read");
     assert_eq!(plain, direct);
     let kept: Vec<Ticket> = team()
-        .load_and_sync(&lib)
+        .load_live(&lib)
         .ttl(Duration::from_secs(60))
         .wait()
         .expect("read with a ttl");
@@ -138,7 +138,7 @@ fn sync_diesel_reads_need_no_runtime() {
     let (refused, trace) = tickets::table
         .filter(tickets::title.ilike("%b%"))
         .select(Ticket::as_select())
-        .load_and_sync::<Ticket>(&lib)
+        .load_live::<Ticket>(&lib)
         .with_trace()
         .wait();
     assert!(refused.is_err());
@@ -149,7 +149,7 @@ fn sync_diesel_reads_need_no_runtime() {
         .filter(tickets::team_id.eq(1))
         .order(tickets::id)
         .select((tickets::title,))
-        .load_and_sync(&lib)
+        .load_live(&lib)
         .wait()
         .expect("a thread-local model");
     assert_eq!(titles.len(), changed.len());
@@ -157,13 +157,13 @@ fn sync_diesel_reads_need_no_runtime() {
 
     // The async read is awaitable on an executor that is not Tokio.
     let awaited: Vec<Ticket> =
-        block_on(team().load_and_sync(&lib).into_future()).expect("awaited read");
+        block_on(team().load_live(&lib).into_future()).expect("awaited read");
     assert_eq!(awaited, changed);
     let other_team = tickets::table
         .filter(tickets::team_id.eq(2))
         .select(Ticket::as_select());
     let fallback: Vec<Ticket> =
-        block_on(other_team.load_and_sync(&lib).into_future()).expect("awaited fallback read");
+        block_on(other_team.load_live(&lib).into_future()).expect("awaited fallback read");
     assert_eq!(fallback.len(), 1);
 
     lib.shutdown().wait();

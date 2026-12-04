@@ -44,7 +44,7 @@ async fn cached_reads_follow_database_local_revocation() {
     let sql = Sql::new(format!("SELECT id FROM {schema}.t"));
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        let (rows, trace) = lib.load_and_sync(sql.clone()).with_trace().await;
+        let (rows, trace) = lib.load_live(sql.clone()).with_trace().await;
         rows.expect("authorized read");
         if trace.served == Served::Memory {
             break;
@@ -60,7 +60,7 @@ async fn cached_reads_follow_database_local_revocation() {
     // With no ACL trigger, the reader's five-second authorization recheck finds the REVOKE.
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        let result = lib.load_and_sync(sql.clone()).await;
+        let result = lib.load_live(sql.clone()).await;
         if matches!(result, Err(Error::Unsupported(_))) {
             break;
         }

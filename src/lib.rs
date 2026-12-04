@@ -1,6 +1,6 @@
 //! A query cache for PostgreSQL that keeps its results correct on its own.
 //!
-//! Each query read through [`Streamgres::load_and_sync`] is kept in memory as a live result. Streamgres follows
+//! Each query read through [`Streamgres::load_live`] is kept in memory as a live result. Streamgres follows
 //! Postgres's change feed and applies every committed write to the results it affects, so repeat reads come from
 //! memory and there is no invalidation code to write.
 //!
@@ -12,7 +12,7 @@
 //!
 //! // The first read goes to Postgres; the ones after it come from memory.
 //! let rows = sg
-//!     .load_and_sync(Sql::new("SELECT id, status FROM tickets WHERE org_id = $1").bind(7i64))
+//!     .load_live(Sql::new("SELECT id, status FROM tickets WHERE org_id = $1").bind(7i64))
 //!     .await?;
 //! for row in rows.iter() {
 //!     // Cells come in Postgres's binary format; `None` is NULL.
@@ -40,23 +40,25 @@
 //! # The API
 //!
 //! - [`Config`]: the database URL, and optionally the schemas, pool size, memory limit, default ttl and start timeout.
-//! - [`Streamgres`]: [`start`](Streamgres::start), [`load_and_sync`](Streamgres::load_and_sync),
+//! - [`Streamgres`]: [`start`](Streamgres::start), [`load_live`](Streamgres::load_live),
 //!   [`status`](Streamgres::status) and [`shutdown`](Streamgres::shutdown).
-//! - [`LoadAndSync`]: one read, with [`ttl`](LoadAndSync::ttl) and [`with_trace`](LoadAndSync::with_trace).
+//! - [`LoadLive`]: one read, with [`ttl`](LoadLive::ttl) and [`with_trace`](LoadLive::with_trace).
 //! - [`Rows`], [`Row`] and [`Column`]: the answer, each cell in Postgres's binary format.
 //! - [`Trace`] and [`Status`]: who answered a read, and the engine's health.
 //!
 //! # Feature flags
 //!
-//! - `diesel`: `load_and_sync` on Diesel queries, in the `diesel` module. Pins Diesel to `=2.3.14`.
+//! - `diesel`: `load_live` on Diesel queries, in the `diesel` module. Pins Diesel to `=2.3.14`.
 //! - `server`: the WebSocket sync server and its binaries.
 //!
 //! The other public modules are the engine's internals, used by the server, the benches and the tests. They are
 //! hidden from these docs and are not part of the supported API.
 
 mod cache;
+#[allow(deprecated)]
+pub use cache::LoadAndSync;
 pub use cache::{
-    Column, Config, Error, LoadAndSync, Op, Param, Row, Rows, Served, SessionError, Sql, Status,
+    Column, Config, Error, LoadLive, Op, Param, Row, Rows, Served, SessionError, Sql, Status,
     Streamgres, Trace, Ttl, WithTrace,
 };
 #[cfg(feature = "diesel")]
