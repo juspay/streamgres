@@ -123,6 +123,20 @@ impl SingleTableIVM {
         {
             self.windows.insert(sub, window);
         }
+        // A plain windowed registration keeps a doubled buffer and then
+        // evicts to it: the rows past `2·limit` are tagged and thrown
+        // away again. Tag only the buffer plus the one row eviction will
+        // set the frontier to. A page keeps every row it holds (the gate
+        // may open on a rejected one), so it copies everything.
+        let take = if page.is_none() && window::windowed(&select_query) {
+            Some(
+                (select_query.limit as usize)
+                    .saturating_mul(2)
+                    .saturating_add(1),
+            )
+        } else {
+            None
+        };
         self.select_queries.insert(sub, select_query);
 
         let mut ops = Vec::new();
@@ -134,7 +148,7 @@ impl SingleTableIVM {
                 }
                 let table = self.select_queries[&sub].table.clone();
                 ops.extend(
-                    self.share_rows(sub, twin, &table)
+                    self.share_rows(sub, twin, &table, take)
                         .into_iter()
                         .map(|update| update.op),
                 );
@@ -502,15 +516,45 @@ impl SingleTableIVM {
         }
     }
 
-    /// Tag `sub` onto every row `from` holds, in one walk of `from`'s held
-    /// index, and return the `Add`s with the frame's images: what a twin
-    /// registration is served instead of a storage result.
-    fn share_rows(&mut self, sub: SubId, from: SubId, table: &TableName) -> Vec<SingleTableUpdate> {
-        let ids: Vec<RowId> = self
-            .held
-            .get(&from)
-            .map(|ids| ids.iter().copied().collect())
-            .unwrap_or_default();
+    /// Tag `sub` onto the rows `from` holds — every one of them when
+    /// `take` is `None`, otherwise the `take` best in order — and return
+    /// the `Add`s with the frame's images: what a twin registration is
+    /// served instead of a storage result. Taking only the best rows is
+    /// what a donor share copies: a child's buffer is its own doubled
+    /// buffer, and the one row past it is the one eviction turns into the
+    /// child's frontier.
+    fn share_rows(
+        &mut self,
+        sub: SubId,
+        from: SubId,
+        table: &TableName,
+        take: Option<usize>,
+    ) -> Vec<SingleTableUpdate> {
+        let ids: Vec<RowId> = match take {
+            Some(n) => match self.windows.get(&from) {
+                // The donor's window is the ordered view: take the best
+                // `n` and stop.
+                Some(window) => window
+                    .best_keys(n)
+                    .iter()
+                    .filter_map(|key| {
+                        self.frames.get(table).and_then(|frame| frame.id_of(key))
+                    })
+                    .collect(),
+                // No window (an unbounded donor): no order to cut by, so
+                // tag everything it holds.
+                None => self
+                    .held
+                    .get(&from)
+                    .map(|ids| ids.iter().copied().collect())
+                    .unwrap_or_default(),
+            },
+            None => self
+                .held
+                .get(&from)
+                .map(|ids| ids.iter().copied().collect())
+                .unwrap_or_default(),
+        };
         let Some(frame) = self.frames.get_mut(table) else {
             return Vec::new();
         };

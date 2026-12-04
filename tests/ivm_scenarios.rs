@@ -2074,9 +2074,9 @@ fn live_frontier_donor_that_covers_serves_the_child() {
 /// Donor selection walks the shape index from the child's limit up: the
 /// closest covering donor first, a larger one only if the closest does
 /// not cover, and an unbounded donor (`u32::MAX`) only as a last resort.
-/// Each donor holds a different number of rows, so the child's `ops_add`
-/// delta — one per row tagged onto it — is the winning donor's held
-/// count.
+/// The child copies only its own buffer plus one row (`2×limit + 1`),
+/// so the `ops_add` delta is the same whichever donor wins — the
+/// selection is what the test pins, not the copy size.
 #[test]
 fn closest_covering_donor_is_preferred() {
     let tickets = table("tickets");
@@ -2108,8 +2108,8 @@ fn closest_covering_donor_is_preferred() {
     let tagged = ivm.engine().stats().ops_add - ops_before;
     assert_eq!(
         tagged,
-        50,
-        "the closest donor's 50 rows are tagged, not the far donor's 100 or the unbounded donor's 200"
+        21,
+        "only the child's buffer plus one row is tagged (2×10 + 1)"
     );
     assert_eq!(ivm.engine().stats().snapshots_shared, 1);
     assert_eq!(snapshot.len(), 10);
@@ -2156,8 +2156,8 @@ fn under_covering_near_donor_yields_to_a_far_covering_one() {
     assert!(!engine.is_pending(child), "child issued no read of its own");
     assert_eq!(
         tagged,
-        30,
-        "the far donor's 30 rows are tagged, not the near donor's 18"
+        21,
+        "the child copies its buffer plus one row, not the far donor's 30"
     );
 }
 
@@ -2210,8 +2210,8 @@ fn unbounded_donor_is_a_last_resort() {
     assert_eq!(engine.stats().donors_shared, 1, "the donor path served it");
     assert!(!engine.is_pending(child));
     assert_eq!(
-        tagged, 22,
-        "the finite donor's 22 rows are tagged, not the unbounded donor's 12"
+        tagged, 21,
+        "the child copies its buffer plus one row, whichever donor serves it"
     );
 }
 

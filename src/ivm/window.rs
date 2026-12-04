@@ -456,6 +456,16 @@ impl Window {
         self.held.contains_key(key)
     }
 
+    /// The first `n` keys in best → worst order: the rows a
+    /// smaller-limit registration of the same shape needs, and no more.
+    pub(super) fn best_keys(&self, n: usize) -> Vec<DataFrameKey> {
+        self.entries
+            .iter()
+            .take(n)
+            .map(|(_, key)| key.clone())
+            .collect()
+    }
+
     /// Take one key out of the entries, leaving its page state as it is
     /// (an in-place re-insertion is about to put it back).
     fn detach(&mut self, key: &DataFrameKey) {
