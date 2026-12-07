@@ -191,9 +191,10 @@ jobs:
           cache-to: type=gha,mode=max,scope=server
 
       - name: Set up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22.23.4
+          # v4 has no switch to turn the package-manager cache off; v6 is the first that does.
           package-manager-cache: false
 
       - name: Start PostgreSQL and the collector
