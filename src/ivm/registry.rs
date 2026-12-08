@@ -443,7 +443,11 @@ impl SingleTableIVM {
     ///
     /// Unbounded donors (`u32::MAX`) are sorted last in the index and so
     /// are a last resort: they hold every matching row and cost the most
-    /// to copy when any finite donor already covers the child.
+    /// to copy when any finite donor already covers the child.  An
+    /// unbounded donor is used only when its held count is small enough
+    /// that copying is cheaper than a storage read — at most the `2 ×
+    /// child.limit + 1` rows the child would tag.  A large unbounded
+    /// donor is skipped: the child issues its own storage read instead.
     fn find_donor(&self, child: &SingleTableReadQuery) -> Option<SubId> {
         if !window::windowed(child) {
             return None;
@@ -451,6 +455,10 @@ impl SingleTableIVM {
         let shape = child.shape();
         let limits = self.by_shape.get(&shape)?;
         let child_capacity = (child.limit as usize).saturating_mul(2);
+        // The maximum number of rows a donor share will tag (buffer + one
+        // for the frontier); an unbounded donor larger than this is more
+        // expensive to copy from than a storage read.
+        let child_take = child_capacity.saturating_add(1);
 
         // The child is not in the index yet (inserted after this
         // lookup), and the range starts past its own limit besides.
@@ -466,11 +474,13 @@ impl SingleTableIVM {
                     None => {
                         // No window means either LIMIT 0 (useless) or
                         // unbounded (holds every matching row).
-                        if self
+                        let unbounded = self
                             .select_queries
                             .get(&donor)
-                            .is_some_and(|q| q.limit == u32::MAX)
-                        {
+                            .is_some_and(|q| q.limit == u32::MAX);
+                        let held_count =
+                            self.held.get(&donor).map_or(0, |ids| ids.len());
+                        if unbounded && held_count <= child_take {
                             return Some(donor);
                         }
                     }

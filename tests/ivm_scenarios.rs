@@ -1918,7 +1918,8 @@ fn deletions_after_sharing_refill_the_childs_window() {
 }
 
 /// An unbounded donor (`LIMIT u32::MAX`) has no window and holds every
-/// matching row: a finite child of the same shape is always served
+/// matching row.  When its held count is small enough (at most
+/// `2×child.limit + 1`), a finite child of the same shape is served
 /// without a storage read.
 #[test]
 fn unbounded_donor_serves_finite_child() {
@@ -1927,7 +1928,8 @@ fn unbounded_donor_serves_finite_child() {
     let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
     let names = Names::default();
 
-    for id in 1..=30 {
+    // 10 rows: within the child's 2×5+1 = 11 copy budget.
+    for id in 1..=10 {
         storage.apply(&insert(&tickets, id, &[("points", (id * 10).into())]));
     }
 
@@ -1944,6 +1946,43 @@ fn unbounded_donor_serves_finite_child() {
     assert_eq!(ivm.engine().stats().snapshots_shared, 1);
     assert_eq!(ivm.engine().stats().storage_reads, reads, "no extra read");
     assert_eq!(snapshot.len(), 5);
+}
+
+/// An unbounded donor that holds more rows than the child would copy
+/// (`2×child.limit + 1`) is skipped: the child issues its own storage
+/// read rather than copying a large list.
+#[test]
+fn large_unbounded_donor_is_skipped() {
+    let tickets = table("tickets");
+    let storage = Rc::new(MemoryStorage::new());
+    let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+    let names = Names::default();
+
+    // 30 rows: well past the child's 2×5+1 = 11 copy budget.
+    for id in 1..=30 {
+        storage.apply(&insert(&tickets, id, &[("points", (id * 10).into())]));
+    }
+
+    let unbounded = SingleTableReadQuery {
+        table: tickets.name.clone(),
+        filter: Where::AND(vec![]),
+        order_by: vec![OrderBy::new("id", Order::ASC)],
+        limit: u32::MAX,
+    };
+    names.register(&mut ivm, "unbounded", unbounded);
+    let reads = ivm.engine().stats().storage_reads;
+
+    names.register(&mut ivm, "child", windowed_query(&tickets, 5));
+    assert_eq!(
+        ivm.engine().stats().snapshots_shared,
+        0,
+        "unbounded donor was skipped"
+    );
+    assert_eq!(
+        ivm.engine().stats().storage_reads,
+        reads + 1,
+        "child issued its own storage read"
+    );
 }
 
 /// A child that arrives before any donor issues its own snapshot read.
