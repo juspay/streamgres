@@ -110,7 +110,9 @@ idle. PgBouncer's own pool settings control the PostgreSQL backend connections.
 `STREAMGRES_MASTER_PG_DSN` connects to the writable primary. On first startup,
 Streamgres creates the `<app>_<shard>` mutation schema, publication, DDL
 functions, and event triggers. Existing objects are validated without
-replacement; mismatches stop startup. A missing publication is created as
+replacement; mismatches stop startup. That includes DDL functions installed by
+another Streamgres version: after an upgrade that changes them, run `server
+print-ddl-triggers` on the primary before the new version starts. A missing publication is created as
 `FOR TABLES IN SCHEMA` the `STREAMGRES_SCHEMAS` schemas, with
 `publish_via_partition_root = true`. An existing one may have any shape:
 `FOR ALL TABLES`, schemas, tables listed one by one, or a mix. Startup
@@ -183,9 +185,9 @@ DDL in that transaction's WAL.
 - A served table that the publication streams with a row filter, or with a
   column list that leaves out a column, stops startup: its rows or columns
   could not be kept up to date. A list naming every column is fine.
-- Tables without a primary key are skipped with a startup warning. Columns of
-  types the wire format cannot carry (`bytea`) are skipped too, and the
-  startup log lists them.
+- Tables without a primary key are skipped with a startup warning, and so are
+  tables whose key has a column of a type the engine cannot key by. Columns of
+  types the engine does not interpret are carried as raw bytes.
 - Clients name a table bare in `public` (`tickets`) and as `schema.table`
   elsewhere (`billing.invoices`). When the schema or table name contains a
   `.` or `"`, both parts are double-quoted as in SQL: `public."a.b"` is
@@ -228,6 +230,18 @@ shipping a frontend that needs the change.
 
 The server sends the client's requests to your application server:
 
+- **Who a connection is.** Before a connection is sent anything, the server
+  posts an empty transform (`["transform", []]`) to `STREAMGRES_QUERY_URL`
+  with the connection's token and cookies. Your endpoint must answer with a
+  `QueryResponse` carrying `userID`: the user those credentials belong to,
+  or `null` when it serves the request without one. With Zero's server
+  helpers this is `handleQueryRequest({handler, schema, request, userID})`;
+  the older `handleQueryRequest(handler, schema, request)` returns no
+  `userID` and every connection is then refused. The connection is refused
+  with `Unauthorized` unless that `userID` is the one the client connected
+  with, and a client group belongs to the user of its first connection: no
+  other user's connection can join it. The check is made once, when the
+  connection opens.
 - **Queries.** A client asks for queries by name and arguments. The server
   posts them to `STREAMGRES_QUERY_URL`, forwarding the connection's cookies
   unless `STREAMGRES_FORWARD_COOKIES=false`, and receives query ASTs back.

@@ -255,6 +255,20 @@ fn function_signature(schema: &str, spec: &FunctionSpec) -> String {
     )
 }
 
+fn expected_result(name: &str) -> &'static str {
+    match name {
+        "get_trigger_context" => "record",
+        "notice_ignore" | "update_schemas" => "void",
+        "schema_specs" => "json",
+        "emit_ddl_start" | "emit_ddl_end" => "event_trigger",
+        _ => unreachable!("function specs come from the trigger template"),
+    }
+}
+
+fn expected_volatility(name: &str) -> &'static str {
+    if name == "schema_specs" { "s" } else { "v" }
+}
+
 async fn validate_triggers(
     tx: &Transaction<'_>,
     schema: &str,
@@ -277,18 +291,8 @@ async fn validate_triggers(
             .ok_or_else(|| {
                 format!("DDL trigger stack is incomplete: missing `{signature}`. {REINSTALL}")
             })?;
-        let result = match spec.name.as_str() {
-            "get_trigger_context" => "record",
-            "notice_ignore" | "update_schemas" => "void",
-            "schema_specs" => "json",
-            "emit_ddl_start" | "emit_ddl_end" => "event_trigger",
-            _ => unreachable!("function specs come from the trigger template"),
-        };
-        let volatility = if spec.name == "schema_specs" {
-            "s"
-        } else {
-            "v"
-        };
+        let result = expected_result(&spec.name);
+        let volatility = expected_volatility(&spec.name);
         if row.get::<_, String>(0) != spec.body
             || row.get::<_, String>(1) != volatility
             || row.get::<_, String>(2) != spec.language
@@ -615,6 +619,12 @@ async fn validate_table(tx: &Transaction<'_>, schema: &str, table: &str) -> Resu
 mod tests {
     use super::*;
 
+    /// DDL event triggers are database-wide, so two setups against the same
+    /// database interleave: one test's `DROP SCHEMA` fires the other's trigger
+    /// while it is reinstalling its functions. The DB tests take this instead
+    /// of racing.
+    static DB_SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[test]
     fn schema_snapshot_comparison_ignores_object_and_collection_order() {
         let stored = r#"{"indexes":[{"schema":"public","tableName":"b","name":"b_idx","unique":false,"columns":{"id":"ASC"}},{"columns":{"id":"ASC"},"name":"a_idx","tableName":"a","schema":"public","unique":false}],"tables":[{"schema":"public","name":"b","primaryKey":["id"],"columns":{"id":{"pos":1,"dataType":"int8"}}},{"columns":{"id":{"dataType":"int8","pos":1}},"primaryKey":["id"],"name":"a","schema":"public"}]}"#;
@@ -631,11 +641,6 @@ mod tests {
         assert!(!schema_snapshots_match(stored, reordered_index_columns).unwrap());
     }
 
-    /// Held by each test that installs a DDL trigger stack: the triggers
-    /// fire on every DDL in the database, so two such tests at once
-    /// deadlock on each other's tables.
-    static DATABASE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     /// A first start against a publication made beforehand, in any shape,
     /// succeeds and adds the mutation tables to it when it lacks them.
     #[tokio::test]
@@ -643,7 +648,7 @@ mod tests {
         let Ok(dsn) = std::env::var("STREAMGRES_SETUP_TEST_DSN") else {
             return;
         };
-        let _alone = DATABASE.lock().await;
+        let _guard = DB_SETUP.lock().await;
         let (client, connection) = tokio_postgres::connect(&dsn, NoTls).await.unwrap();
         let connection = tokio::spawn(connection);
         let tag = uuid::Uuid::new_v4().simple().to_string();
@@ -735,7 +740,7 @@ mod tests {
         let Ok(dsn) = std::env::var("STREAMGRES_SETUP_TEST_DSN") else {
             return;
         };
-        let _alone = DATABASE.lock().await;
+        let _guard = DB_SETUP.lock().await;
         let (client, connection) = tokio_postgres::connect(&dsn, NoTls).await.unwrap();
         let connection = tokio::spawn(connection);
         let tag = uuid::Uuid::new_v4().simple().to_string();
@@ -803,7 +808,7 @@ mod tests {
         let Ok(dsn) = std::env::var("STREAMGRES_SETUP_TEST_DSN") else {
             return;
         };
-        let _alone = DATABASE.lock().await;
+        let _guard = DB_SETUP.lock().await;
         let app = format!("sgtest{}", uuid::Uuid::new_v4().simple());
         let schema = format!("{app}_0");
         let publication = format!("{app}_pub");
@@ -996,8 +1001,251 @@ mod tests {
         );
         client
             .batch_execute(&format!(
-                "DROP PUBLICATION {}; DROP SCHEMA {} CASCADE",
+                "DROP PUBLICATION {}; DROP EVENT TRIGGER IF EXISTS {}; DROP EVENT TRIGGER IF EXISTS {}; DROP SCHEMA {} CASCADE",
                 quote_ident(&publication),
+                quote_ident(&format!("{app}_ddl_start_0")),
+                quote_ident(&format!("{app}_ddl_end_0")),
+                quote_ident(&schema)
+            ))
+            .await
+            .unwrap();
+        drop(client);
+        connection.await.unwrap().unwrap();
+    }
+
+    /// An installation whose trigger functions came from an older build is
+    /// refused, never rewritten by startup: two versions sharing a database
+    /// would otherwise rewrite each other's stack. The reinstall the refusal
+    /// names replaces the bodies and recomputes the stored schema snapshot
+    /// so the new fields land, after which startup accepts it and the next
+    /// `ensure` is a no-op.
+    #[tokio::test]
+    async fn an_older_trigger_stack_is_refused_until_reinstalled() {
+        let Ok(dsn) = std::env::var("STREAMGRES_SETUP_TEST_DSN") else {
+            return;
+        };
+        let _guard = DB_SETUP.lock().await;
+        let app = format!("sgupg{}", uuid::Uuid::new_v4().simple());
+        let schema = format!("{app}_0");
+        let publication = format!("{app}_pub");
+        let schemas = format!("public,{schema}");
+        let config = Config::from_lookup(|name| match name {
+            "STREAMGRES_PG_DSN" | "STREAMGRES_MASTER_PG_DSN" => Some(dsn.clone()),
+            "STREAMGRES_QUERY_URL" => Some("http://localhost/query".to_owned()),
+            "STREAMGRES_MUTATE_URL" => Some("http://localhost/push".to_owned()),
+            "STREAMGRES_APP_ID" => Some(app.clone()),
+            "STREAMGRES_SCHEMAS" => Some(schemas.clone()),
+            "STREAMGRES_PUBLICATION" => Some(publication.clone()),
+            _ => None,
+        })
+        .unwrap();
+        let specs = ddl_triggers::function_specs(&config.app_id, config.shard, &[&publication]);
+        let current_body = specs
+            .iter()
+            .find(|s| s.name == "schema_specs")
+            .expect("schema_specs is one of the seven")
+            .body
+            .clone();
+
+        // A domain-backed column, so the refreshed snapshot has something the
+        // older payload never carried: the resolved base type of a domain.
+        let (client, connection) = tokio_postgres::connect(&dsn, NoTls).await.unwrap();
+        let connection = tokio::spawn(connection);
+        let domain = format!("{app}_cents");
+        let ledger = format!("{app}_ledger");
+        client
+            .batch_execute(&format!(
+                "CREATE DOMAIN {domain} AS bigint;
+                 CREATE TABLE {ledger} (id bigint PRIMARY KEY, amount {domain});"
+            ))
+            .await
+            .unwrap();
+
+        // 1. Fresh install: the current stack is present and valid.
+        ensure(&dsn, &config).await.unwrap();
+
+        // 2. Overwrite `schema_specs` with an older body. The signature,
+        //    language, volatility and result stay the same — only the body
+        //    differs, which is exactly how a pre-upgrade install looks.
+        client
+            .batch_execute(&format!(
+                "CREATE OR REPLACE FUNCTION {}.\"schema_specs\"() \
+                 RETURNS JSON STABLE AS $$ \
+                   SELECT json_build_object('tables', '[]'::json, 'indexes', '[]'::json) \
+                 $$ LANGUAGE sql",
+                quote_ident(&schema)
+            ))
+            .await
+            .unwrap();
+        let stale: String = client
+            .query_one(
+                "SELECT prosrc FROM pg_proc WHERE proname = 'schema_specs' \
+                 AND pronamespace = to_regnamespace($1)",
+                &[&schema],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_ne!(stale, current_body, "the test really did install an older body");
+
+        // 3. Startup refuses it, naming the function and the reinstall, and
+        //    leaves it as it is; the reinstall, run by hand, is accepted.
+        let refused = ensure(&dsn, &config).await.unwrap_err();
+        assert!(refused.contains("schema_specs"), "{refused}");
+        assert!(refused.contains("server print-ddl-triggers"), "{refused}");
+        let untouched: String = client
+            .query_one(
+                "SELECT prosrc FROM pg_proc WHERE proname = 'schema_specs' \
+                 AND pronamespace = to_regnamespace($1)",
+                &[&schema],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(untouched, stale, "startup does not rewrite the stack");
+        client
+            .batch_execute(&ddl_triggers::trigger_stack_sql(
+                &config.app_id,
+                config.shard,
+                &[&config.publication],
+            ))
+            .await
+            .unwrap();
+        ensure(&dsn, &config).await.unwrap();
+
+        // 4. The body is the current one again.
+        let restored: String = client
+            .query_one(
+                "SELECT prosrc FROM pg_proc WHERE proname = 'schema_specs' \
+                 AND pronamespace = to_regnamespace($1)",
+                &[&schema],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(restored, current_body, "the reinstall restored the current body");
+
+        // 5. The stored snapshot was recomputed by the new function and now
+        //    carries the fields an older payload never had, so the engine and
+        //    the schema-change handler classify a domain the same way.
+        let refreshed: String = client
+            .query_one(
+                &format!(
+                    "SELECT current::text FROM {}.\"publishedSchema\"",
+                    quote_ident(&schema)
+                ),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let live: String = client
+            .query_one(
+                &format!("SELECT {}.schema_specs()::text", quote_ident(&schema)),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(
+            schema_snapshots_match(&refreshed, &live).unwrap(),
+            "the stored snapshot matches what the reinstalled function computes"
+        );
+        let parsed: Value = serde_json::from_str(&refreshed).unwrap();
+        let table = parsed["tables"]
+            .as_array()
+            .and_then(|tables| {
+                tables.iter().find(|t| t["name"].as_str() == Some(ledger.as_str()))
+            })
+            .expect("the ledger table is in the snapshot");
+        let amount = &table["columns"]["amount"];
+        assert_eq!(
+            amount["baseTypeOID"], 20,
+            "the refreshed snapshot resolves the domain to bigint's OID"
+        );
+        assert_eq!(
+            amount["isArray"], false,
+            "a domain over a scalar is not an array"
+        );
+        assert!(amount.get("baseSendsText").is_some());
+
+        // 6. A later migration on that table is recorded, not misread as a
+        //    type change — the thing that failed while startup and DDL
+        //    classified the domain differently.
+        client
+            .batch_execute(&format!(
+                "ALTER TABLE {ledger} ADD COLUMN note text DEFAULT 'ok'"
+            ))
+            .await
+            .unwrap();
+        let widened: bool = client
+            .query_one(
+                &format!(
+                    "SELECT EXISTS (
+                       SELECT 1 FROM {}.\"publishedSchema\",
+                            LATERAL jsonb_array_elements(current::jsonb->'tables') AS t(item)
+                       WHERE item->>'name' = $1
+                         AND item->'columns' ? 'note'
+                         AND item->'columns'->'amount'->>'baseTypeOID' = '20'
+                     )",
+                    quote_ident(&schema)
+                ),
+                &[&ledger],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(
+            widened,
+            "the reinstalled stack records an added column and keeps the domain's base type"
+        );
+
+        // 7. Idempotent: a further startup is a no-op, not another rewrite.
+        let before: String = client
+            .query_one(
+                &format!(
+                    "SELECT current::text FROM {}.\"publishedSchema\"",
+                    quote_ident(&schema)
+                ),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        ensure(&dsn, &config).await.unwrap();
+        let after: String = client
+            .query_one(
+                &format!(
+                    "SELECT current::text FROM {}.\"publishedSchema\"",
+                    quote_ident(&schema)
+                ),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(before, after, "a second startup does not rewrite the snapshot");
+
+        // 8. A body edited out from under an up-to-date install is refused
+        //    too: the check is not one-shot.
+        client
+            .batch_execute(&format!(
+                "CREATE OR REPLACE FUNCTION {}.\"schema_specs\"() \
+                 RETURNS JSON STABLE AS $$ SELECT NULL::json $$ LANGUAGE sql",
+                quote_ident(&schema)
+            ))
+            .await
+            .unwrap();
+        let refused = ensure(&dsn, &config).await.unwrap_err();
+        assert!(refused.contains("schema_specs"), "{refused}");
+
+        client
+            .batch_execute(&format!(
+                "DROP TABLE {ledger}; DROP DOMAIN {domain}; \
+                 DROP PUBLICATION {}; DROP EVENT TRIGGER IF EXISTS {}; DROP EVENT TRIGGER IF EXISTS {}; DROP SCHEMA {} CASCADE",
+                quote_ident(&publication),
+                quote_ident(&format!("{app}_ddl_start_0")),
+                quote_ident(&format!("{app}_ddl_end_0")),
                 quote_ident(&schema)
             ))
             .await
