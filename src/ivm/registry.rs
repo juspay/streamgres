@@ -6,6 +6,8 @@
 //! without a storage read) and the in-place condition edits the join
 //! layer uses for its set-valued `IN` leaves.
 
+use std::sync::Arc;
+
 use super::index::TableIndex;
 use super::window::{PageSpec, Window};
 use super::{FetchKind, SingleTableIVM, SingleTableUpdate, window};
@@ -98,8 +100,12 @@ impl SingleTableIVM {
         let mut donor_shared = false;
         let twin = if shares {
             self.identical_subscription(&select_query, sub).or_else(|| {
-                // Donor sharing is for plain queries only — a page's
-                // admission accounting differs (Phase 2).
+                // Donor sharing is for plain queries only. A page's held
+                // rows are its gate-admitted candidates, not the query's
+                // result set: the gate may still open on a rejected row,
+                // and its window counts those candidates apart, so a
+                // child that inherited the page's rows would inherit the
+                // wrong set.
                 if page.is_none() {
                     let donor = self.find_donor(&select_query);
                     donor_shared = donor.is_some();
@@ -123,12 +129,12 @@ impl SingleTableIVM {
         {
             self.windows.insert(sub, window);
         }
-        // A plain windowed registration keeps a doubled buffer and then
-        // evicts to it: the rows past `2·limit` are tagged and thrown
-        // away again. Tag only the buffer plus the one row eviction will
-        // set the frontier to. A page keeps every row it holds (the gate
-        // may open on a rejected one), so it copies everything.
-        let take = if page.is_none() && window::windowed(&select_query) {
+        // A donor share copies only the best rows: the child's doubled
+        // buffer plus the one row eviction will set the frontier to. A
+        // twin shares every held row (an identical query holds exactly the
+        // child's rows), and a page keeps every row it holds (the gate may
+        // open on a rejected one).
+        let take = if donor_shared && page.is_none() && window::windowed(&select_query) {
             Some(
                 (select_query.limit as usize)
                     .saturating_mul(2)
@@ -191,7 +197,7 @@ impl SingleTableIVM {
             return;
         }
         let before = query.clone();
-        query.filter.replace_condition(old, &new);
+        Arc::make_mut(&mut query.filter).replace_condition(old, &new);
         let after = query.clone();
         self.move_query_key(sub, &before, after);
         if let Some(table_index) = self.tables.get_mut(&before.table) {
@@ -433,7 +439,8 @@ impl SingleTableIVM {
     /// fewest held rows are tagged and evicted — returning the first
     /// donor that is:
     ///
-    /// 1. not a page (page accounting differs — Phase 2),
+    /// 1. not a page — a page's held rows are its gate-admitted
+    ///    candidates, not the query result set a child would inherit,
     /// 2. settled — no read in flight (a pending donor has cleared its
     ///    frontier, and the child would inherit `None` as "storage
     ///    exhausted"),

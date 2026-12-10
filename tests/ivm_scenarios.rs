@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use std::rc::Rc;
+use std::sync::Arc;
 use streamgres::ivm::{Delta, PageSpec, SingleTableIVM, SubId};
 use streamgres::model::*;
 use streamgres::sync::{Local, MemoryStorage};
@@ -1935,7 +1936,7 @@ fn unbounded_donor_serves_finite_child() {
 
     let unbounded = SingleTableReadQuery {
         table: tickets.name.clone(),
-        filter: Where::AND(vec![]),
+        filter: Arc::new(Where::AND(vec![])),
         order_by: vec![OrderBy::new("id", Order::ASC)],
         limit: u32::MAX,
     };
@@ -1965,7 +1966,7 @@ fn large_unbounded_donor_is_skipped() {
 
     let unbounded = SingleTableReadQuery {
         table: tickets.name.clone(),
-        filter: Where::AND(vec![]),
+        filter: Arc::new(Where::AND(vec![])),
         order_by: vec![OrderBy::new("id", Order::ASC)],
         limit: u32::MAX,
     };
@@ -2134,7 +2135,7 @@ fn closest_covering_donor_is_preferred() {
     // Unbounded: holds every one of the 200 rows.
     let unbounded = SingleTableReadQuery {
         table: tickets.name.clone(),
-        filter: Where::AND(vec![]),
+        filter: Arc::new(Where::AND(vec![])),
         order_by: vec![OrderBy::new("id", Order::ASC)],
         limit: u32::MAX,
     };
@@ -2231,7 +2232,7 @@ fn unbounded_donor_is_a_last_resort() {
     // held-row count.
     let unbounded = SingleTableReadQuery {
         table: tickets.name.clone(),
-        filter: Where::AND(vec![]),
+        filter: Arc::new(Where::AND(vec![])),
         order_by: vec![OrderBy::new("id", Order::ASC)],
         limit: u32::MAX,
     };

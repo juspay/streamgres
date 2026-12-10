@@ -123,6 +123,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{FetchKind, SingleTableIVM, SingleTableUpdate};
 use crate::model::{
@@ -1478,11 +1479,11 @@ impl SingleTableIVM {
         if limit == 0 {
             return;
         }
-        let mut parts = vec![query.filter.clone()];
+        let mut parts = vec![(*query.filter).clone()];
         parts.extend(threshold);
         let refill_query = SingleTableReadQuery {
             table: query.table.clone(),
-            filter: Where::AND(parts),
+            filter: Arc::new(Where::AND(parts)),
             order_by: query.order_by.clone(),
             limit,
         };
