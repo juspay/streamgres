@@ -100,12 +100,9 @@ impl SingleTableIVM {
         let mut donor_shared = false;
         let twin = if shares {
             self.identical_subscription(&select_query, sub).or_else(|| {
-                // Donor sharing is for plain queries only. A page's held
-                // rows are its gate-admitted candidates, not the query's
-                // result set: the gate may still open on a rejected row,
-                // and its window counts those candidates apart, so a
-                // child that inherited the page's rows would inherit the
-                // wrong set.
+                // Donor sharing is for plain queries only: a page's held
+                // rows are its gate-admitted candidates, not the result
+                // set a child would inherit.
                 if page.is_none() {
                     let donor = self.find_donor(&select_query);
                     donor_shared = donor.is_some();
@@ -129,11 +126,9 @@ impl SingleTableIVM {
         {
             self.windows.insert(sub, window);
         }
-        // A donor share copies only the best rows: the child's doubled
-        // buffer plus the one row eviction will set the frontier to. A
-        // twin shares every held row (an identical query holds exactly the
-        // child's rows), and a page keeps every row it holds (the gate may
-        // open on a rejected one).
+        // Only a donor share cuts to the best rows (the child's doubled
+        // buffer plus the one row eviction sets the frontier from); a twin
+        // shares every held row.
         let take = if donor_shared && page.is_none() && window::windowed(&select_query) {
             Some(
                 (select_query.limit as usize)
@@ -439,8 +434,8 @@ impl SingleTableIVM {
     /// fewest held rows are tagged and evicted — returning the first
     /// donor that is:
     ///
-    /// 1. not a page — a page's held rows are its gate-admitted
-    ///    candidates, not the query result set a child would inherit,
+    /// 1. not a page (a page holds gate-admitted candidates, not the
+    ///    result set a child would inherit),
     /// 2. settled — no read in flight (a pending donor has cleared its
     ///    frontier, and the child would inherit `None` as "storage
     ///    exhausted"),
