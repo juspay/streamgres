@@ -125,6 +125,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::{FetchKind, SingleTableIVM, SingleTableUpdate};
+use crate::model::frame::TableFrame;
 use crate::model::{
     ComparisonOperator, Condition, DataFrameKey, DataFrameOperation, DataFrameRow, Order, OrderBy,
     SingleTableReadQuery, SubId, TableName, Value, Where,
@@ -213,6 +214,11 @@ type OrderValue = Rc<[Value]>;
 /// merging them into the entries in one pass.
 const MERGE_FROM: usize = 32;
 
+/// How many changed keys a window remembers between two diffs of its
+/// prefix. Past it the next diff compares the whole prefix, as it does
+/// after a rebuild.
+const CHANGES_TRACKED: usize = 64;
+
 /// The ORDER BY / LIMIT state of one subscription: its held rows' order
 /// values (one per `ORDER BY` column), best → worst, the same values by
 /// key (`held`, so whether a row is held and where it sits cost a lookup
@@ -233,6 +239,10 @@ pub(super) struct Window {
     frontier: Option<Vec<Value>>,
     inclusive: bool,
     shown: Vec<DataFrameKey>,
+    shown_set: HashSet<DataFrameKey>,
+    changed: Option<HashSet<DataFrameKey>>,
+    #[cfg(debug_assertions)]
+    shown_check: Vec<DataFrameKey>,
     stalled: bool,
     unique: bool,
     page: Option<Page>,
@@ -255,6 +265,10 @@ impl Window {
             frontier: None,
             inclusive: false,
             shown: Vec::new(),
+            shown_set: HashSet::new(),
+            changed: None,
+            #[cfg(debug_assertions)]
+            shown_check: Vec::new(),
             stalled: false,
             unique: false,
             page: None,
@@ -272,6 +286,26 @@ impl Window {
     /// Note a change to the held rows or the page's verdicts.
     fn touched(&mut self) {
         self.version = self.version.wrapping_add(1);
+    }
+
+    /// Remember that `key` was placed, moved or removed since the last
+    /// diff of the prefix; past [`CHANGES_TRACKED`] keys, forget them all
+    /// so the next diff compares the whole prefix.
+    fn note(&mut self, key: &DataFrameKey) {
+        if let Some(changed) = &mut self.changed
+            && !changed.contains(key)
+        {
+            if changed.len() >= CHANGES_TRACKED {
+                self.changed = None;
+            } else {
+                changed.insert(key.clone());
+            }
+        }
+    }
+
+    /// Forget the changed keys: the next diff compares the whole prefix.
+    fn note_all(&mut self) {
+        self.changed = None;
     }
 
     /// Learn from the first key held whether the order is unique: it is
@@ -384,6 +418,7 @@ impl Window {
         let position = self
             .entries
             .partition_point(|(existing, _)| !is_worse(existing, &value, order));
+        self.note(&key);
         self.held.insert(key.clone(), value.clone());
         self.entries.insert(position, (value, key));
         self.touched();
@@ -414,6 +449,7 @@ impl Window {
             return;
         }
         fresh.sort_by(|(a, _), (b, _)| order_values(a, b, &self.order));
+        self.note_all();
         for (value, key) in &fresh {
             self.held.insert(key.clone(), value.clone());
         }
@@ -460,6 +496,7 @@ impl Window {
     /// (an in-place re-insertion is about to put it back).
     fn detach(&mut self, key: &DataFrameKey) {
         if let Some(index) = self.position_of(key) {
+            self.note(key);
             self.entries.remove(index);
             self.held.remove(key);
             self.touched();
@@ -472,6 +509,11 @@ impl Window {
     /// rows still held.
     pub(super) fn adopt_page(&mut self, previous: Window) {
         self.shown = previous.shown;
+        self.shown_set = previous.shown_set;
+        #[cfg(debug_assertions)]
+        {
+            self.shown_check = previous.shown_check;
+        }
         if let (Some(page), Some(before)) = (&mut self.page, previous.page) {
             let held = &self.held;
             let kept = |keys: HashSet<DataFrameKey>| -> HashSet<DataFrameKey> {
@@ -507,6 +549,132 @@ impl Window {
                 .map(|(_, key)| key.clone())
                 .collect(),
         }
+    }
+
+    /// Whether the prefix is diffed through the set of keys last
+    /// delivered and the keys changed since: a window that is not a page,
+    /// whose order is unique, so the delivered order of any rows is their
+    /// order values' order.
+    fn diffs_by_set(&self) -> bool {
+        self.page.is_none() && self.unique
+    }
+
+    /// [`SingleTableIVM::gate_window`] for a window diffed in order: the
+    /// prefix now against the prefix last delivered, key by key.
+    fn diff_ordered(&mut self, images: &Images) -> Vec<DataFrameOperation> {
+        if !self.shown_set.is_empty() {
+            let shown = std::mem::take(&mut self.shown_set);
+            let mut keys: Vec<(Vec<Value>, DataFrameKey)> = shown
+                .into_iter()
+                .filter_map(|key| images.held(&key).map(|row| (self.order_value(&row), key)))
+                .collect();
+            keys.sort_by(|(a, _), (b, _)| order_values(a, b, &self.order));
+            self.shown = keys.into_iter().map(|(_, key)| key).collect();
+        }
+        self.changed = Some(HashSet::new());
+        let current = self.shown_prefix();
+        let previous = std::mem::replace(&mut self.shown, current.clone());
+        diff_in_order(&previous, &current, images)
+    }
+
+    /// [`SingleTableIVM::gate_window`] for a window diffed by set. The
+    /// rows changed since the last diff (and the rows the step's
+    /// operations name) are compared one by one: were they delivered, are
+    /// they in the prefix now. Every other row kept its order relative to
+    /// the others, so the unchanged rows delivered before and the
+    /// unchanged rows in the prefix now are both a run from the start of
+    /// the unchanged rows; only their count differs. That count says how
+    /// many unchanged rows crossed position `L`, and they are the
+    /// unchanged rows nearest it: the first ones from `L` on (they left)
+    /// or the last ones before it (they entered). With the changes
+    /// forgotten, every row delivered or now in the prefix is compared.
+    /// Rows leaving come out first, in the order they were delivered in
+    /// (their leaving image's order value: the order is unique), then the
+    /// rows entering or staying with operations, in the prefix's order
+    /// now — the order a whole comparison gives.
+    fn diff_by_set(&mut self, images: &Images) -> Vec<DataFrameOperation> {
+        if !self.shown.is_empty() {
+            self.shown_set.extend(std::mem::take(&mut self.shown));
+        }
+        let limit = self.user_limit;
+        let shown_now = limit.min(self.entries.len());
+        let mut changed = match self.changed.replace(HashSet::new()) {
+            Some(changed) => changed,
+            None => self
+                .shown_set
+                .iter()
+                .chain(self.entries[..shown_now].iter().map(|(_, key)| key))
+                .cloned()
+                .collect(),
+        };
+        changed.extend(images.keys().cloned());
+
+        let mut leaving: Vec<(DataFrameKey, Option<DataFrameRow>)> = Vec::new();
+        let mut now_in: Vec<(usize, DataFrameKey, bool)> = Vec::new();
+        let (mut changed_was, mut changed_now) = (0usize, 0usize);
+        for key in &changed {
+            let was = self.shown_set.contains(key);
+            let position = self.position_of(key).filter(|position| *position < limit);
+            changed_was += usize::from(was);
+            changed_now += usize::from(position.is_some());
+            match (was, position) {
+                (true, None) => leaving.push((key.clone(), images.leaving(key))),
+                (false, Some(position)) => now_in.push((position, key.clone(), true)),
+                (true, Some(position)) if images.has(key) => {
+                    now_in.push((position, key.clone(), false));
+                }
+                _ => {}
+            }
+        }
+        // Seats the unchanged rows held before, less the seats they hold now.
+        let before = self.shown_set.len() - changed_was;
+        let after = shown_now - changed_now;
+        if before > after {
+            for (_, key) in self.entries[shown_now..]
+                .iter()
+                .filter(|(_, key)| !changed.contains(key))
+                .take(before - after)
+            {
+                debug_assert!(self.shown_set.contains(key));
+                leaving.push((key.clone(), images.leaving(key)));
+            }
+        } else if after > before {
+            for (position, (_, key)) in self.entries[..shown_now]
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, (_, key))| !changed.contains(key))
+                .take(after - before)
+            {
+                debug_assert!(!self.shown_set.contains(key));
+                now_in.push((position, key.clone(), true));
+            }
+        }
+        let mut gone: Vec<(Vec<Value>, DataFrameKey, DataFrameRow)> = Vec::new();
+        for (key, image) in leaving {
+            self.shown_set.remove(&key);
+            if let Some(image) = image {
+                gone.push((self.order_value(&image), key, image));
+            }
+        }
+        gone.sort_by(|(a, _, _), (b, _, _)| order_values(a, b, &self.order));
+        now_in.sort_unstable_by_key(|(position, _, _)| *position);
+
+        let mut out: Vec<DataFrameOperation> = gone
+            .into_iter()
+            .map(|(_, key, image)| DataFrameOperation::Delete(key, image))
+            .collect();
+        for (_, key, entering) in now_in {
+            if entering {
+                if let Some(image) = images.entering(&key) {
+                    out.push(DataFrameOperation::Add(key.clone(), image));
+                }
+                self.shown_set.insert(key);
+            } else {
+                out.extend(images.ops(&key));
+            }
+        }
+        out
     }
 
     /// Whether `key` is in the prefix the layer above sees.
@@ -626,6 +794,7 @@ impl Window {
     pub(super) fn remove(&mut self, key: &DataFrameKey) -> bool {
         match self.position_of(key) {
             Some(index) => {
+                self.note(key);
                 self.entries.remove(index);
                 self.held.remove(key);
                 self.forget(key);
@@ -644,6 +813,7 @@ impl Window {
         }
         self.entries.retain(|(_, key)| !keys.contains(key));
         for key in keys {
+            self.note(key);
             self.held.remove(key);
             self.forget(key);
         }
@@ -675,6 +845,7 @@ impl Window {
             return None;
         }
         let (value, key) = self.entries.pop()?;
+        self.note(&key);
         self.held.remove(&key);
         self.forget(&key);
         self.cover(value.to_vec(), true);
@@ -1041,6 +1212,106 @@ impl Window {
             capped: page.capped,
         })
     }
+}
+
+/// The images one diff of a prefix sends: a step's operations by row, and
+/// the frame the rows are held in.
+pub(super) struct Images<'a> {
+    by_key: HashMap<&'a DataFrameKey, Vec<&'a DataFrameOperation>>,
+    frame: Option<&'a TableFrame>,
+}
+
+impl<'a> Images<'a> {
+    /// The images of `raw`, a step's operations, over `frame`.
+    fn new(raw: &'a [DataFrameOperation], frame: Option<&'a TableFrame>) -> Self {
+        let mut by_key: HashMap<&DataFrameKey, Vec<&DataFrameOperation>> = HashMap::new();
+        for op in raw {
+            by_key.entry(op.key()).or_default().push(op);
+        }
+        Images { by_key, frame }
+    }
+
+    /// The rows the step's operations name.
+    fn keys(&self) -> impl Iterator<Item = &'a DataFrameKey> + '_ {
+        self.by_key.keys().copied()
+    }
+
+    /// Whether the step has operations on `key`.
+    fn has(&self, key: &DataFrameKey) -> bool {
+        self.by_key.contains_key(key)
+    }
+
+    /// The step's operations on `key`, in order.
+    fn ops(&self, key: &DataFrameKey) -> Vec<DataFrameOperation> {
+        self.by_key
+            .get(key)
+            .map(|ops| ops.iter().map(|op| (*op).clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// The frame's image of `key`.
+    fn held(&self, key: &DataFrameKey) -> Option<DataFrameRow> {
+        self.frame
+            .and_then(|frame| frame.get(key))
+            .map(|row| row.data.clone())
+    }
+
+    /// The image a row entering is sent with: the step's last `Add` of
+    /// it, else the frame's.
+    fn entering(&self, key: &DataFrameKey) -> Option<DataFrameRow> {
+        self.by_key
+            .get(key)
+            .and_then(|ops| {
+                ops.iter().rev().find_map(|op| match op {
+                    DataFrameOperation::Add(_, row) => Some(row.clone()),
+                    _ => None,
+                })
+            })
+            .or_else(|| self.held(key))
+    }
+
+    /// The image a row leaving is sent with, the one it was last
+    /// delivered with: the step's first `Delete` of it, else the frame's.
+    fn leaving(&self, key: &DataFrameKey) -> Option<DataFrameRow> {
+        self.by_key
+            .get(key)
+            .and_then(|ops| {
+                ops.iter().find_map(|op| match op {
+                    DataFrameOperation::Delete(_, row) => Some(row.clone()),
+                    _ => None,
+                })
+            })
+            .or_else(|| self.held(key))
+    }
+}
+
+/// The difference between the prefix delivered last (`previous`) and the
+/// prefix now (`current`), key by key: the rows leaving in the order they
+/// were delivered in, then, in the prefix's order now, the rows entering
+/// and the operations of the rows staying.
+fn diff_in_order(
+    previous: &[DataFrameKey],
+    current: &[DataFrameKey],
+    images: &Images,
+) -> Vec<DataFrameOperation> {
+    let was: HashSet<&DataFrameKey> = previous.iter().collect();
+    let now: HashSet<&DataFrameKey> = current.iter().collect();
+    let mut out = Vec::new();
+    for key in previous.iter().filter(|key| !now.contains(key)) {
+        if let Some(image) = images.leaving(key) {
+            out.push(DataFrameOperation::Delete(key.clone(), image));
+        }
+    }
+    for key in current {
+        if !was.contains(key) {
+            if let Some(image) = images.entering(key) {
+                out.push(DataFrameOperation::Add(key.clone(), image));
+            }
+        } else {
+            out.extend(images.ops(key));
+        }
+    }
+    out
 }
 
 /// Whether a query is windowed: a finite, positive limit.
@@ -1501,7 +1772,7 @@ impl SingleTableIVM {
                 window.insert(value, key.clone());
                 window.enroll(key);
             }
-            present_before && !matches_after && window.needs_refill()
+            present_before && window.needs_refill()
         };
         let table = match self.select_queries.get(&sub) {
             Some(query) => query.table.clone(),
@@ -1536,66 +1807,29 @@ impl SingleTableIVM {
         sub: SubId,
         raw: Vec<DataFrameOperation>,
     ) -> Vec<DataFrameOperation> {
-        let (previous, current) = match self.windows.get_mut(&sub) {
-            Some(window) => {
-                let current = window.shown_prefix();
-                let previous = std::mem::replace(&mut window.shown, current.clone());
-                (previous, current)
-            }
-            None => return raw,
+        let Some(window) = self.windows.get_mut(&sub) else {
+            return raw;
         };
         let frame = self
             .select_queries
             .get(&sub)
             .and_then(|query| self.frames.get(&query.table));
-        let held = |key: &DataFrameKey| -> Option<DataFrameRow> {
-            frame
-                .and_then(|frame| frame.get(key))
-                .map(|row| row.data.clone())
+        let images = Images::new(&raw, frame);
+        #[cfg(debug_assertions)]
+        let expected = {
+            let current = window.shown_prefix();
+            let previous = std::mem::replace(&mut window.shown_check, current.clone());
+            diff_in_order(&previous, &current, &images)
         };
-        let mut by_key: HashMap<&DataFrameKey, Vec<&DataFrameOperation>> = HashMap::new();
-        for op in &raw {
-            by_key.entry(op.key()).or_default().push(op);
-        }
-        let entering = |key: &DataFrameKey| -> Option<DataFrameRow> {
-            by_key
-                .get(key)
-                .and_then(|ops| {
-                    ops.iter().rev().find_map(|op| match op {
-                        DataFrameOperation::Add(_, row) => Some(row.clone()),
-                        _ => None,
-                    })
-                })
-                .or_else(|| held(key))
+        let out = match window.diffs_by_set() {
+            true => window.diff_by_set(&images),
+            false => window.diff_ordered(&images),
         };
-        let leaving = |key: &DataFrameKey| -> Option<DataFrameRow> {
-            by_key
-                .get(key)
-                .and_then(|ops| {
-                    ops.iter().find_map(|op| match op {
-                        DataFrameOperation::Delete(_, row) => Some(row.clone()),
-                        _ => None,
-                    })
-                })
-                .or_else(|| held(key))
-        };
-        let was: HashSet<&DataFrameKey> = previous.iter().collect();
-        let now: HashSet<&DataFrameKey> = current.iter().collect();
-        let mut out = Vec::new();
-        for key in previous.iter().filter(|key| !now.contains(key)) {
-            if let Some(image) = leaving(key) {
-                out.push(DataFrameOperation::Delete(key.clone(), image));
-            }
-        }
-        for key in &current {
-            if !was.contains(key) {
-                if let Some(image) = entering(key) {
-                    out.push(DataFrameOperation::Add(key.clone(), image));
-                }
-            } else if let Some(ops) = by_key.get(key) {
-                out.extend(ops.iter().map(|op| (*op).clone()));
-            }
-        }
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            out, expected,
+            "the prefix diff of {sub:?} departs from a whole comparison"
+        );
         out
     }
 
