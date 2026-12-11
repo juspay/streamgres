@@ -1831,6 +1831,56 @@ fn donor_shares_the_childs_own_top_rows_in_order() {
     assert_eq!(ivm.engine().stats().donors_shared, 1);
 }
 
+/// A twin of a windowed query copies every row the shared frame holds; a
+/// donor share of a larger-limit query copies only the child's buffer plus
+/// one row (`2×limit + 1`).  The `ops_add` delta of each registration is
+/// the copy size — the twin's is the donor's whole held set, the donor
+/// share's is bounded by the child.
+#[test]
+fn twin_copies_every_held_row_while_a_donor_copies_only_the_childs_buffer() {
+    let tickets = table("tickets");
+    let storage = Rc::new(MemoryStorage::new());
+    let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+    let names = Names::default();
+
+    for id in 1..=80 {
+        storage.apply(&insert(&tickets, id, &[("points", (id * 10).into())]));
+    }
+
+    // Donor: LIMIT 50 → full-reads 2×50 = 100, gets all 80; storage
+    // exhausted, so it holds every matching row.
+    names.register(&mut ivm, "donor", windowed_query(&tickets, 50));
+    assert_eq!(ivm.engine().stats().storage_reads, 1);
+
+    // Twin: the identical query → takes every row the donor holds.
+    let ops_before = ivm.engine().stats().ops_add;
+    names.register(&mut ivm, "twin", windowed_query(&tickets, 50));
+    let twin_copied = ivm.engine().stats().ops_add - ops_before;
+    assert_eq!(
+        twin_copied, 80,
+        "a twin copies every row the donor holds"
+    );
+    assert_eq!(
+        ivm.engine().stats().donors_shared,
+        0,
+        "the twin path served it"
+    );
+
+    // Child: same shape, smaller limit → copies only 2×10 + 1 rows.
+    let ops_before = ivm.engine().stats().ops_add;
+    names.register(&mut ivm, "child", windowed_query(&tickets, 10));
+    let donor_copied = ivm.engine().stats().ops_add - ops_before;
+    assert_eq!(
+        donor_copied, 21,
+        "a donor share copies the child's buffer plus one row"
+    );
+    assert_eq!(ivm.engine().stats().donors_shared, 1);
+    assert!(
+        donor_copied < twin_copied,
+        "the donor share is bounded by the child, the twin is not"
+    );
+}
+
 /// After sharing, a write that lands near the top reaches the child like
 /// any other subscriber: a new best row displaces its worst shown row
 /// through the window, with no storage read.

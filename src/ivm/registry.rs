@@ -430,9 +430,10 @@ impl SingleTableIVM {
     /// A registered subscription with the same shape (table, filter and
     /// order) but a **larger** limit, whose held rows are sufficient to
     /// serve `child` without a storage read.  Walks the shape index from
-    /// the smallest larger limit up — the closest donor first, so the
-    /// fewest held rows are tagged and evicted — returning the first
-    /// donor that is:
+    /// the smallest larger limit up — the closest covering donor first,
+    /// a deterministic preference since a share's copy is bounded by the
+    /// child (`2 × limit + 1` rows) whichever donor serves it —
+    /// returning the first donor that is:
     ///
     /// 1. not a page (a page holds gate-admitted candidates, not the
     ///    result set a child would inherit),

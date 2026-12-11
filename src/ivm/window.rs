@@ -1297,7 +1297,9 @@ impl SingleTableIVM {
     /// window has not fetched — or `None` when storage is exhausted or
     /// `sub` has no window.  The inspection view of a donor's readiness:
     /// `Some` means the donor is covering only up to its frontier, `None`
-    /// means it holds every matching row.
+    /// means it holds every matching row.  Not a public API — used by
+    /// integration tests and internal audits only.
+    #[doc(hidden)]
     pub fn frontier_of(&self, sub: SubId) -> Option<Vec<Value>> {
         self.windows.get(&sub)?.frontier()
     }
