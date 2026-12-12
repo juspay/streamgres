@@ -53,6 +53,7 @@ WITH RECURSIVE type_base(oid, base_oid, typtype, typbasetype, depth) AS (
   (base.typsend = 'textsend'::regproc) AS "baseSendsText",
   element_pt.typtype AS "baseElemTyptype",
   (element_pt.typsend = 'textsend'::regproc) AS "baseElemSendsText",
+  attcollation::int8 AS "collationOID",
   coll.collisdeterministic AS "collationIsDeterministic",
   NULLIF(atttypmod, -1) AS "maxLen",
   attndims "arrayDims",
@@ -109,6 +110,7 @@ tables AS (SELECT json_build_object(
       'baseElemSendsText', "baseElemSendsText",
       'isArray', "baseIsArray",
       'typeOID', "typeOID",
+      'collationOID', "collationOID",
       'collationIsDeterministic', "collationIsDeterministic",
       'characterMaximumLength', CASE WHEN "typeOID" = 1043 OR "typeOID" = 1042
                                      THEN "maxLen" - 4

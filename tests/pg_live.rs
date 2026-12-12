@@ -2962,3 +2962,108 @@ fn a_fresh_connection_reads_a_large_enum_result_without_stalling() {
             .await;
     });
 }
+
+/// The startup catalog and DDL-trigger catalog agree on PostgreSQL's
+/// per-column collation, including an added column and an integer control.
+#[test]
+fn pg_collation_survives_catalog_load_and_ddl() {
+    let Some(dsn) = dsn() else { return };
+    block_on_alone(async {
+        let (client, connection) = tokio_postgres::connect(&dsn, NoTls).await.expect("connect");
+        spawn_local(async move { connection.await.expect("Postgres connection") });
+        let schemas = ["live_collation".to_owned()];
+        let table = "live_collation.probe";
+        client
+            .batch_execute(
+                r#"DROP EVENT TRIGGER IF EXISTS livecoll_ddl_start_0;
+                   DROP EVENT TRIGGER IF EXISTS livecoll_ddl_end_0;
+                   DROP PUBLICATION IF EXISTS livecoll_pub;
+                   DROP SCHEMA IF EXISTS livecoll_0 CASCADE;
+                   DROP SCHEMA IF EXISTS live_collation CASCADE;
+                   CREATE SCHEMA live_collation;
+                   CREATE TABLE live_collation.probe (
+                     id bigint PRIMARY KEY, label text COLLATE "C"
+                   );
+                   CREATE PUBLICATION livecoll_pub FOR TABLE live_collation.probe
+                       WITH (publish_via_partition_root = true);"#,
+            )
+            .await
+            .expect("published table with a collated column");
+        let load = streamgres::sync::pg::catalog::load_catalog;
+        let (before, _) = load(&client, "livecoll_pub", &schemas)
+            .await
+            .expect("startup catalog");
+        let row = client
+            .query_one(
+                "SELECT attcollation::int8 FROM pg_attribute
+                 WHERE attrelid = 'live_collation.probe'::regclass AND attname = 'label'",
+                &[],
+            )
+            .await
+            .expect("Postgres knows the label's collation");
+        let c_oid = u32::try_from(row.get::<_, i64>(0)).expect("collation OID");
+        assert_ne!(c_oid, 0);
+        let initial = before.table(table).expect("published table");
+        let label = initial.column("label").expect("label");
+        assert_eq!(label.collation_oid, c_oid);
+        assert_eq!(label.collation_is_deterministic, Some(true));
+        let id = initial.column("id").expect("integer control");
+        assert_eq!(id.collation_oid, 0);
+        assert_eq!(id.collation_is_deterministic, None);
+
+        client
+            .batch_execute(&trigger_stack_sql("livecoll", 0, &["livecoll_pub"]))
+            .await
+            .expect("install DDL hooks");
+        let previous: String = client
+            .query_one(r#"SELECT "livecoll_0".schema_specs()::text"#, &[])
+            .await
+            .expect("schema before")
+            .get(0);
+        client
+            .batch_execute(r#"ALTER TABLE live_collation.probe ADD COLUMN other text COLLATE "POSIX""#)
+            .await
+            .expect("add a differently collated column");
+        let next: String = client
+            .query_one(r#"SELECT "livecoll_0".schema_specs()::text"#, &[])
+            .await
+            .expect("schema after")
+            .get(0);
+        let message = streamgres::sync::pg::ddl::DdlMessage::parse(&format!(
+            r#"{{"type":"ddlUpdate","event":{{"tag":"ALTER TABLE"}},"previousSchema":{previous},"schema":{next}}}"#,
+        ))
+        .expect("parse real trigger metadata");
+        let classified = streamgres::sync::pg::ddl::classify(&before, &schemas, &message)
+            .expect("classify the added column");
+        assert_eq!(classified.changes.len(), 1);
+        let (reloaded, _) = load(&client, "livecoll_pub", &schemas)
+            .await
+            .expect("fresh catalog after the migration");
+        let live = classified.catalog.table(table).expect("live table");
+        let fresh = reloaded.table(table).expect("fresh table");
+        assert_eq!(live, fresh);
+        let other = live.column("other").expect("new column");
+        let posix_oid = client
+            .query_one(r#"SELECT '"POSIX"'::regcollation::oid::int8"#, &[])
+            .await
+            .expect("POSIX collation is installed")
+            .get::<_, i64>(0);
+        assert_ne!(i64::from(c_oid), posix_oid);
+        assert_eq!(i64::from(other.collation_oid), posix_oid);
+        assert_eq!(other.collation_is_deterministic, Some(true));
+        eprintln!(
+            "PostgreSQL metadata: startup C={c_oid}; live DDL POSIX={} matches restart; non-collatable id=0",
+            other.collation_oid,
+        );
+        client
+            .batch_execute(
+                "DROP EVENT TRIGGER livecoll_ddl_start_0;
+                 DROP EVENT TRIGGER livecoll_ddl_end_0;
+                 DROP PUBLICATION livecoll_pub;
+                 DROP SCHEMA livecoll_0 CASCADE;
+                 DROP SCHEMA live_collation CASCADE;",
+            )
+            .await
+            .expect("remove the isolated scenario");
+    });
+}
