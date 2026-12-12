@@ -1245,7 +1245,7 @@ fn decode_row(row: &Row, table: &DbTable, money_scale: u8) -> Result<(DataFrameK
                         .map_or(0, |described| described.type_().oid()),
                     known => known,
                 };
-                binary::decode_source(&column.r#type, type_oid, bytes, money_scale)
+                binary::decode_source(&column.r#type, type_oid, column.element_oid, bytes, money_scale)
                     .map_err(|error| StorageError(format!("`{}`.`{name}`: {error}", table.name)))?
             }
             None => Value::Null,
