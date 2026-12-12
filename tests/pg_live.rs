@@ -2691,10 +2691,12 @@ fn a_nested_domain_survives_an_unrelated_add_column() {
                    id bigint PRIMARY KEY,
                    cents live_domain_mapper.cents,
                    account live_domain_mapper.account_id,
-                   at live_domain_mapper.local_at
+                   at live_domain_mapper.local_at,
+                   amounts live_domain_mapper.account_id[]
                  );
                  INSERT INTO live_domain_mapper.probe
-                   VALUES (1, 50, 100, '2026-01-02 03:04:05');
+                   VALUES (1, 50, 100, '2026-01-02 03:04:05',
+                           ARRAY[50, NULL, 100]::live_domain_mapper.account_id[]);
                  DROP PUBLICATION IF EXISTS domainmap_pub;
                  CREATE PUBLICATION domainmap_pub FOR TABLE live_domain_mapper.probe
                    WITH (publish_via_partition_root = true);",
@@ -2721,11 +2723,28 @@ fn a_nested_domain_survives_an_unrelated_add_column() {
             table_info.column("at").expect("at").r#type,
             ValueType::Timestamp
         );
+        let amounts = table_info.column("amounts").expect("amounts");
+        assert_eq!(amounts.r#type, ValueType::List(Box::new(ValueType::Int)));
+        assert_eq!(amounts.element_oid, 20, "nested domain elements use bigint");
         let catalog = Arc::new(Catalog::new(vec![table_info.clone()]));
         let storage = PgStorage::connect(&dsn, catalog.clone())
             .await
             .expect("connect");
         storage.advance(storage.first_position());
+        let snapshot = storage
+            .select(&SingleTableReadQuery::new(
+                table,
+                Where::AND(vec![]),
+                OrderBy::new("id", Order::ASC),
+                u32::MAX,
+            ))
+            .await
+            .expect("array domain snapshot");
+        assert_eq!(snapshot.rows.len(), 1);
+        assert_eq!(
+            snapshot.rows[0].1.data.get("amounts"),
+            Some(&Value::List(vec![Value::Int(50), Value::Null, Value::Int(100)])),
+        );
         client
             .batch_execute(&format!(
                 "DROP PUBLICATION IF EXISTS domainmap_pub;
@@ -2758,6 +2777,17 @@ fn a_nested_domain_survives_an_unrelated_add_column() {
             r#"{{"type":"ddlUpdate","version":1,"event":{{"tag":"ALTER TABLE"}},"context":{{"query":"alter table"}},"previousSchema":{before},"schema":{after}}}"#
         ))
         .expect("the trigger's message parses");
+        let trigger_table = message
+            .schema
+            .as_ref()
+            .expect("the updated schema")
+            .tables
+            .iter()
+            .find(|table| table.schema == "live_domain_mapper" && table.name == "probe")
+            .expect("the trigger includes the table");
+        let trigger_amounts = trigger_table.columns["amounts"].to_db_column("amounts");
+        assert_eq!(trigger_amounts.r#type, amounts.r#type);
+        assert_eq!(trigger_amounts.element_oid, amounts.element_oid);
         let classified = streamgres::sync::pg::ddl::classify(
             &catalog,
             &["live_domain_mapper".to_owned()],
@@ -2780,6 +2810,39 @@ fn a_nested_domain_survives_an_unrelated_add_column() {
             widened.column("at").expect("at").r#type,
             ValueType::Timestamp
         );
+        let widened_amounts = widened.column("amounts").expect("widened amounts");
+        assert_eq!(widened_amounts.r#type, amounts.r#type);
+        assert_eq!(widened_amounts.element_oid, amounts.element_oid);
+        let slot = "xyne_sync_live_domain_array";
+        let mut stream = PgStream::open(&dsn, slot, "domainmap_pub", Arc::new(classified.catalog))
+            .await
+            .expect("open array domain feed");
+        client
+            .batch_execute(&format!(
+                "INSERT INTO {table} (id, amounts) VALUES (2, ARRAY[75, NULL]::live_domain_mapper.account_id[]);"
+            ))
+            .await
+            .expect("insert array behind the snapshot");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let batch = stream.poll().await.expect("decode binary array from WAL");
+                if let Some(row) = batch.writes.into_iter().find_map(|(write, _)| match write {
+                    WriteQuery::INSERT(insert) if insert.table.as_str() == table => Some(insert.record),
+                    _ => None,
+                }) {
+                    assert_eq!(
+                        row.data.get("amounts"),
+                        Some(&Value::List(vec![Value::Int(75), Value::Null])),
+                    );
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the array WAL record arrived");
+        drop(stream);
+        PgStream::drop_slot(&dsn, slot, "domainmap_pub").await.expect("drop array slot");
         drop(storage);
         let _ = client
             .batch_execute(

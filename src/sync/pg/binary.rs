@@ -155,7 +155,7 @@ pub fn value_type(type_oid: u32) -> Option<ValueType> {
 pub fn decode(declared: &ValueType, type_oid: u32, bytes: &[u8], money_scale: u8) -> Result<Value, CodecError> {
     let fail = |reason| CodecError { type_oid, reason };
     match declared {
-        ValueType::List(inner) => decode_array(inner, type_oid, bytes, false, money_scale),
+        ValueType::List(inner) => decode_array(inner, type_oid, bytes, None, money_scale),
         ValueType::Date => match decode_scalar(type_oid, bytes, money_scale)? {
             Value::Day(day) => day
                 .midnight()
@@ -181,14 +181,17 @@ pub fn decode(declared: &ValueType, type_oid: u32, bytes: &[u8], money_scale: u8
 /// Cells from PostgreSQL itself have canonical jsonb text already. Keep
 /// this shortcut private to the snapshot and replication decoders: client
 /// parameters must go through the validating, canonicalizing decoder.
+/// The trusted catalog supplies the base element OID when the array header
+/// contains a domain OID.
 pub(crate) fn decode_source(
     declared: &ValueType,
     type_oid: u32,
+    element_oid: u32,
     bytes: &[u8],
     money_scale: u8,
 ) -> Result<Value, CodecError> {
     if let ValueType::List(inner) = declared {
-        return decode_array(inner, type_oid, bytes, true, money_scale);
+        return decode_array(inner, type_oid, bytes, Some(element_oid), money_scale);
     }
     if type_oid == oid::JSONB && *declared == ValueType::Json {
         let fail = |reason| CodecError { type_oid, reason };
@@ -330,18 +333,21 @@ fn decode_array(
     inner: &ValueType,
     type_oid: u32,
     bytes: &[u8],
-    source: bool,
+    source_element_oid: Option<u32>,
     money_scale: u8,
 ) -> Result<Value, CodecError> {
     let fail = |reason| CodecError { type_oid, reason };
     let mut at = 0;
     let dimensions = read_i32(bytes, &mut at, type_oid)?;
     let _has_nulls = read_i32(bytes, &mut at, type_oid)?;
-    let element_oid = u32::from_be_bytes(fixed::<4>(
+    let wire_element_oid = u32::from_be_bytes(fixed::<4>(
         bytes.get(at..at + 4).ok_or(fail("truncated array"))?,
         type_oid,
     )?);
     at += 4;
+    let element_oid = source_element_oid
+        .filter(|oid| *oid != 0)
+        .unwrap_or(wire_element_oid);
     if dimensions <= 0 {
         return Ok(Value::List(Vec::new()));
     }
@@ -367,12 +373,12 @@ fn decode_array(
             .get(at..at + size)
             .ok_or(fail("truncated array element"))?;
         at += size;
-        let value = if source {
-            decode_source(inner, element_oid, element, money_scale)?
+        let value = if source_element_oid.is_some() {
+            decode_source(inner, element_oid, 0, element, money_scale)?
         } else {
             decode(inner, element_oid, element, money_scale)?
         };
-        if !source {
+        if source_element_oid.is_none() {
             json_bytes = json_bytes.saturating_add(parameter_json_bytes(&value));
             if json_bytes > 1 << 20 {
                 return Err(fail("JSON array exceeds the evaluation budget"));

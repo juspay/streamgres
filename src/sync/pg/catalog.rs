@@ -51,13 +51,13 @@ pub struct PgType<'a> {
     pub base_sends_text: bool,
     /// The base type's OID.
     pub base_oid: u32,
-    /// For an array base, its element's `typname`; empty otherwise.
+    /// For an array base, its element's final base `typname`; empty otherwise.
     pub element_name: &'a str,
     /// For an array base, its element's type class; empty otherwise.
     pub element_class: &'a str,
     /// For an array base, whether its element's binary output is text.
     pub element_sends_text: bool,
-    /// The array's element OID; 0 for a non-array.
+    /// The array element's final base OID; 0 for a non-array.
     pub element_oid: u32,
     /// Whether the base is an array, independent of a known element OID.
     pub is_array: bool,
@@ -138,7 +138,7 @@ pub async fn load_catalog(
                     COALESCE(elem.typtype::text, '') AS element_class,
                     (base.typsend = 'textsend'::regproc) AS sends_text,
                     (elem.typsend = 'textsend'::regproc) AS element_sends_text,
-                    base.typelem::int8 AS element_oid,
+                    COALESCE(elem.oid, 0)::int8 AS element_oid,
                     base.typelem <> 0 AND base.typlen = -1 AS is_array,
                     declared.typtype = 'd' AS is_domain,
                     c.column_name::name = ANY (p.attnames) AS published,
@@ -152,7 +152,8 @@ pub async fn load_catalog(
              JOIN pg_type declared ON declared.oid = att.atttypid
              JOIN leaf_types leaf ON leaf.oid = declared.oid
              JOIN pg_type base ON base.oid = leaf.base_oid
-             LEFT JOIN pg_type elem ON elem.oid = base.typelem
+             LEFT JOIN leaf_types elem_leaf ON elem_leaf.oid = base.typelem
+             LEFT JOIN pg_type elem ON elem.oid = elem_leaf.base_oid
              WHERE p.pubname = $1 AND p.schemaname = ANY ($2)
              ORDER BY c.table_schema, c.table_name, c.ordinal_position",
             &[&publication, &schemas],
