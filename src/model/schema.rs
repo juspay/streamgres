@@ -323,6 +323,12 @@ pub struct DbColumn {
     /// Whether the column's declared type is a domain. Postgres reports its
     /// base type in a result description, matching `type_oid` above.
     pub is_domain: bool,
+    /// The source column's collation OID; zero for non-collatable columns
+    /// or when the source did not report one.
+    pub collation_oid: u32,
+    /// Whether the source collation breaks ties between different byte strings.
+    /// Unknown when the source did not report this property.
+    pub collation_is_deterministic: Option<bool>,
 }
 
 /// A table: its name, its columns resolvable by name, and the names of the
@@ -473,6 +479,8 @@ impl DbColumn {
             type_oid: 0,
             element_oid: 0,
             is_domain: false,
+            collation_oid: 0,
+            collation_is_deterministic: None,
         }
     }
 
@@ -485,6 +493,13 @@ impl DbColumn {
     /// This column with its array element type's OID.
     pub fn with_element_oid(mut self, element_oid: u32) -> Self {
         self.element_oid = element_oid;
+        self
+    }
+
+    /// This column with the collation PostgreSQL applies to it.
+    pub fn with_collation(mut self, oid: u32, is_deterministic: Option<bool>) -> Self {
+        self.collation_oid = oid;
+        self.collation_is_deterministic = is_deterministic;
         self
     }
 
