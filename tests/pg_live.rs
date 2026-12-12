@@ -2962,3 +2962,108 @@ fn a_fresh_connection_reads_a_large_enum_result_without_stalling() {
             .await;
     });
 }
+
+/// Serve stored generated columns only when PostgreSQL includes them in
+/// the publication, and keep their snapshot and replication values in sync.
+#[test]
+fn generated_columns_follow_the_publication() {
+    let Some(dsn) = dsn() else { return };
+    block_on(async {
+        let client = admin(&dsn).await;
+        let version: i32 = client
+            .query_one("SELECT current_setting('server_version_num')::int", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let pg18 = version >= 180000;
+        let schema = "live_generated_pub";
+        let table = "live_generated_pub.orders";
+        let publication = "xyne_sync_generated_pub";
+        let narrowed = "xyne_sync_generated_list";
+        let schemas = [schema.to_owned()];
+        let slot = "xyne_sync_live_generated";
+        PgStream::drop_slot(&dsn, slot, publication).await.unwrap();
+        client
+            .batch_execute(&format!(
+                "DROP PUBLICATION IF EXISTS {publication}, {narrowed};
+                 DROP SCHEMA IF EXISTS {schema} CASCADE;
+                 CREATE SCHEMA {schema};
+                 CREATE TABLE {table} (
+                   id bigint PRIMARY KEY, quantity int NOT NULL, unit_price int NOT NULL,
+                   total int GENERATED ALWAYS AS (quantity * unit_price) STORED
+                 );
+                 INSERT INTO {table} (id, quantity, unit_price) VALUES (1, 3, 12);
+                 CREATE PUBLICATION {publication} FOR TABLE {table}
+                   WITH (publish_via_partition_root = true);"
+            ))
+            .await
+            .unwrap();
+        let (default, notes) = streamgres::sync::pg::catalog::load_catalog(&client, publication, &schemas)
+            .await
+            .unwrap();
+        assert!(default.table(table).unwrap().column("total").is_none());
+        assert!(notes.warnings.iter().any(|line| line.contains(".total:")));
+
+        if pg18 {
+            client
+                .batch_execute(&format!(
+                    "ALTER TABLE {table} ADD COLUMN virtual_total int
+                       GENERATED ALWAYS AS (quantity * unit_price) VIRTUAL;
+                     ALTER PUBLICATION {publication} SET (publish_generated_columns = stored);
+                     CREATE PUBLICATION {narrowed} FOR TABLE {table} (id, quantity, unit_price)
+                       WITH (publish_generated_columns = stored, publish_via_partition_root = true);"
+                ))
+                .await
+                .unwrap();
+            let (catalog, _) = streamgres::sync::pg::catalog::load_catalog(&client, narrowed, &schemas)
+                .await
+                .unwrap();
+            assert!(catalog.table(table).unwrap().column("total").is_none(),
+                "an explicit column list overrides the stored-column setting");
+        }
+
+        let (catalog, notes) = streamgres::sync::pg::catalog::load_catalog(&client, publication, &schemas)
+            .await
+            .unwrap();
+        let columns = catalog.table(table).unwrap();
+        assert_eq!(columns.column("total").is_some(), pg18);
+        assert!(columns.column("virtual_total").is_none());
+        if pg18 {
+            assert!(notes.warnings.iter().any(|line| line.contains(".virtual_total:")));
+        }
+        let catalog = Arc::new(catalog);
+        let storage = PgStorage::connect(&dsn, catalog.clone()).await.unwrap();
+        storage.advance(storage.first_position());
+        let snapshot = storage.select(&SingleTableReadQuery::new(
+            table, Where::AND(vec![]), OrderBy::new("id", Order::ASC), u32::MAX,
+        )).await.unwrap();
+        let expected = pg18.then_some(Value::Int(36));
+        assert_eq!(snapshot.rows.len(), 1);
+        assert_eq!(snapshot.rows[0].1.data.get("total"), expected.as_ref());
+
+        let mut stream = PgStream::open(&dsn, slot, publication, catalog).await.unwrap();
+        client.batch_execute(&format!("UPDATE {table} SET quantity = 5 WHERE id = 1;"))
+            .await.unwrap();
+        let update = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let batch = stream.poll().await.unwrap();
+                if let Some(update) = batch.writes.into_iter().find_map(|(write, _)| match write {
+                    WriteQuery::UPDATE(update) if update.table.as_str() == table => Some(update),
+                    _ => None,
+                }) {
+                    break update;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("the update reached binary pgoutput");
+        let expected = pg18.then_some(Value::Int(60));
+        assert_eq!(update.record.data.get("total"), expected.as_ref());
+        assert!(update.record.data.get("virtual_total").is_none());
+        drop(stream);
+        drop(storage);
+        PgStream::drop_slot(&dsn, slot, publication).await.unwrap();
+        client.batch_execute(&format!(
+            "DROP PUBLICATION IF EXISTS {publication}, {narrowed}; DROP SCHEMA {schema} CASCADE;"
+        )).await.unwrap();
+    });
+}
