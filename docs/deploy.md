@@ -180,11 +180,17 @@ DDL in that transaction's WAL.
 - Partitioned tables are served through their root: the publication sets
   `publish_via_partition_root = true`, and the partitions themselves are not
   served.
-- Generated columns are left out with a warning: PostgreSQL does not send
-  them in the change feed.
+- Generated columns are served only when the publication sends them. On
+  PostgreSQL 18 or later, opt in to stored generated columns with
+  `ALTER PUBLICATION <publication> SET (publish_generated_columns = stored)`
+  before starting Streamgres. An explicit table column list takes precedence
+  over that setting and can include stored generated columns itself. Virtual
+  generated columns, stored generated columns omitted from the publication,
+  and generated columns on older PostgreSQL versions are left out with a
+  startup warning.
 - A served table that the publication streams with a row filter, or with a
-  column list that leaves out a column, stops startup: its rows or columns
-  could not be kept up to date. A list naming every column is fine.
+  column list that leaves out a non-generated column, stops startup: its
+  rows or columns could not be kept up to date.
 - Tables without a primary key are skipped with a startup warning, and so are
   tables whose key has a column of a type the engine cannot key by. Columns of
   types the engine does not interpret are carried as raw bytes.
