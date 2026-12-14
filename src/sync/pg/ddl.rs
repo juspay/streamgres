@@ -154,6 +154,8 @@ pub struct PublishedColumn {
     pub base_type: Option<String>,
     #[serde(rename = "elementOID", default)]
     pub element_oid: Option<i64>,
+    #[serde(rename = "baseElemType", default)]
+    pub base_elem_type: Option<String>,
     #[serde(rename = "baseElemTypeClass", default)]
     pub base_elem_type_class: Option<String>,
     #[serde(rename = "isArray", default)]
@@ -187,9 +189,11 @@ impl PublishedColumn {
             // `[]` to strip, so a domain over `text[]` would lose its
             // element and classify as `List(Raw)`.
             element_name: if is_array {
-                self.base_type
-                    .as_deref()
-                    .map(|base| base.strip_prefix('_').unwrap_or(base))
+                self.base_elem_type.as_deref().or_else(|| {
+                    self.base_type
+                        .as_deref()
+                        .map(|base| base.strip_prefix('_').unwrap_or(base))
+                })
                     .unwrap_or_else(|| self.data_type.trim_end_matches("[]"))
             } else {
                 ""
@@ -806,6 +810,7 @@ mod tests {
             base_elem_sends_text: None,
             base_type: None,
             element_oid: None,
+            base_elem_type: None,
             base_elem_type_class: None,
             is_array: false,
             dflt: None,

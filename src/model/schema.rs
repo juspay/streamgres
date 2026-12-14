@@ -317,8 +317,8 @@ pub struct DbColumn {
     /// The OID of the column's type at the source, its base type for a
     /// domain; 0 when the column was declared by hand.
     pub type_oid: u32,
-    /// For an array column, the OID of its element type; 0 otherwise or
-    /// when it is not known.
+    /// For an array column, the OID of its element's final base type; 0
+    /// otherwise or when it is not known.
     pub element_oid: u32,
     /// Whether the column's declared type is a domain. Postgres reports its
     /// base type in a result description, matching `type_oid` above.

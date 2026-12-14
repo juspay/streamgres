@@ -48,7 +48,8 @@ WITH RECURSIVE type_base(oid, base_oid, typtype, typbasetype, depth) AS (
   base.oid::int8 AS "baseTypeOID",
   base.typname AS "baseType",
   base.typtype AS "baseTyptype",
-  base.typelem::int8 AS "baseElementOID",
+  COALESCE(element_pt.oid, 0)::int8 AS "baseElementOID",
+  element_pt.typname AS "baseElemType",
   base.typelem <> 0 AND base.typlen = -1 AS "baseIsArray",
   (base.typsend = 'textsend'::regproc) AS "baseSendsText",
   element_pt.typtype AS "baseElemTyptype",
@@ -71,7 +72,8 @@ JOIN pg_namespace pns ON pns.oid = relnamespace
 JOIN pg_type pt ON atttypid = pt.oid
 JOIN resolved_types resolved ON resolved.oid = pt.oid
 JOIN pg_type base ON base.oid = resolved.base_oid
-LEFT JOIN pg_type element_pt ON element_pt.oid = base.typelem
+LEFT JOIN resolved_types element_leaf ON element_leaf.oid = base.typelem
+LEFT JOIN pg_type element_pt ON element_pt.oid = element_leaf.base_oid
 LEFT JOIN pg_type elem_pt ON elem_pt.oid = pt.typelem
 LEFT JOIN pg_collation coll ON coll.oid = pg_attribute.attcollation
 JOIN pg_publication_tables as pb ON
@@ -105,6 +107,7 @@ tables AS (SELECT json_build_object(
       'basePgTypeClass', "baseTyptype",
       'baseSendsText', "baseSendsText",
       'elementOID', "baseElementOID",
+      'baseElemType', "baseElemType",
       'baseElemTypeClass', "baseElemTyptype",
       'baseElemSendsText', "baseElemSendsText",
       'isArray', "baseIsArray",

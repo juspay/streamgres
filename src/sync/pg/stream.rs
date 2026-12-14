@@ -1134,7 +1134,9 @@ fn image(
                     0 => described.type_oid,
                     known => known,
                 };
-                binary::decode_source(&declared.r#type, type_oid, bytes, money_scale).map_err(|error| {
+                binary::decode_source(
+                    &declared.r#type, type_oid, declared.element_oid, bytes, money_scale,
+                ).map_err(|error| {
                     StorageError(format!("`{}`.`{}`: {error}", table.name, declared.name))
                 })?
             }
