@@ -158,6 +158,10 @@ pub struct PublishedColumn {
     pub base_elem_type_class: Option<String>,
     #[serde(rename = "isArray", default)]
     pub is_array: bool,
+    #[serde(rename = "collationOID", default)]
+    pub collation_oid: Option<i64>,
+    #[serde(rename = "collationIsDeterministic", default)]
+    pub collation_is_deterministic: Option<bool>,
     pub dflt: Option<String>,
 }
 
@@ -207,7 +211,12 @@ impl PublishedColumn {
 
     /// Both ingestion paths construct a complete column from the shared mapper.
     pub fn to_db_column(&self, name: &str) -> DbColumn {
-        self.pg_type().to_db_column(name)
+        self.pg_type().to_db_column(name).with_collation(
+            self.collation_oid
+                .and_then(|oid| u32::try_from(oid).ok())
+                .unwrap_or(0),
+            self.collation_is_deterministic,
+        )
     }
 }
 
@@ -793,6 +802,24 @@ mod tests {
         );
     }
 
+    /// A missing OID in an older trigger is unknown, not a default collation.
+    #[test]
+    fn ddl_preserves_reported_collation_and_accepts_old_payloads() {
+        let new: PublishedColumn = serde_json::from_str(
+            r#"{"dataType":"text","collationOID":10001,"collationIsDeterministic":false}"#,
+        )
+        .unwrap();
+        let new = new.to_db_column("label");
+        assert_eq!(new.collation_oid, 10001);
+        assert_eq!(new.collation_is_deterministic, Some(false));
+        let old: PublishedColumn =
+            serde_json::from_str(r#"{"dataType":"text","collationIsDeterministic":true}"#)
+                .unwrap();
+        let old = old.to_db_column("label");
+        assert_eq!(old.collation_oid, 0);
+        assert_eq!(old.collation_is_deterministic, Some(true));
+    }
+
     /// Published types map as the startup catalog maps them.
     #[test]
     fn published_types_map_like_the_catalog() {
@@ -808,6 +835,8 @@ mod tests {
             element_oid: None,
             base_elem_type_class: None,
             is_array: false,
+            collation_oid: None,
+            collation_is_deterministic: None,
             dflt: None,
         };
         assert_eq!(column("int8", "b").to_db_column("c").r#type, ValueType::Int);

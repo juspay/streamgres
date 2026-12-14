@@ -142,7 +142,9 @@ pub async fn load_catalog(
                     base.typelem <> 0 AND base.typlen = -1 AS is_array,
                     declared.typtype = 'd' AS is_domain,
                     c.column_name::name = ANY (p.attnames) AS published,
-                    c.is_generated::text <> 'NEVER' AS generated
+                    c.is_generated::text <> 'NEVER' AS generated,
+                    att.attcollation::int8 AS collation_oid,
+                    coll.collisdeterministic AS collation_is_deterministic
              FROM pg_publication_tables p
              JOIN information_schema.columns c
                ON c.table_schema = p.schemaname AND c.table_name = p.tablename
@@ -153,6 +155,7 @@ pub async fn load_catalog(
              JOIN leaf_types leaf ON leaf.oid = declared.oid
              JOIN pg_type base ON base.oid = leaf.base_oid
              LEFT JOIN pg_type elem ON elem.oid = base.typelem
+             LEFT JOIN pg_collation coll ON coll.oid = att.attcollation
              WHERE p.pubname = $1 AND p.schemaname = ANY ($2)
              ORDER BY c.table_schema, c.table_name, c.ordinal_position",
             &[&publication, &schemas],
@@ -257,7 +260,11 @@ pub async fn load_catalog(
                 is_array: row.get(11),
                 is_domain: row.get(12),
             }
-            .to_db_column(&column),
+            .to_db_column(&column)
+            .with_collation(
+                u32::try_from(row.get::<_, i64>(15)).unwrap_or(0),
+                row.get(16),
+            ),
         );
     }
     let mut tables = Vec::new();
