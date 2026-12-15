@@ -328,6 +328,7 @@ Left out, for separate PRs:
 - Every reason a read cannot come from memory fails it by default: an engine restart for a schema change (section 5) is a read outage until the engine is back; reads over a budget fail rather than run on Postgres.
 - A schema change is noticed only at the next write to the changed table (section 5).
 - An idle database is ready at start once the server's keepalive passes the latest sample; on PostgreSQL 17 against a primary that took about 0.55 s, measured. Older servers and standbys are not measured.
+- Under asynchronous commit a commit is visible before its WAL is written, so memory may trail Postgres by `max_lag` plus up to three `wal_writer_delay` (600 ms by default). Sampling the insert position instead could stall an idle database, since it can sit past a page header the feed never reaches.
 
 ## 13. Open for review
 

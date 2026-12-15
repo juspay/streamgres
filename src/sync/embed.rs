@@ -654,6 +654,7 @@ fn encode_rows(raw: connections::RawRows) -> Rows {
     Rows::from_parts(columns, buffer, cells)
 }
 
+/// The written end, not the insert end: the insert end can sit past a page header the feed never reaches on an idle database.
 /// Samples where the source's WAL is every [`SAMPLE_EVERY`], apart from
 /// the feed, with the instant before each round trip (so network delay
 /// never looks fresh), until the connection fails or nobody listens.
