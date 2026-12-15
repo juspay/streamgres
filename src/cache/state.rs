@@ -770,7 +770,6 @@ impl State {
                 );
                 orphans.push(sub);
             }
-            Event::Heavy { .. } => {}
         }
         orphans.extend(self.keep_within(config, counters));
         orphans

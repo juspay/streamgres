@@ -97,7 +97,6 @@ fn shapes(events: &[Event]) -> Vec<&'static str> {
             Event::Refused { .. } => "refused",
             Event::Committed { .. } => "committed",
             Event::Capped { .. } => "capped",
-            Event::Heavy { .. } => "heavy",
         })
         .collect()
 }
@@ -111,8 +110,7 @@ fn updates_of(event: &Event) -> &[streamgres::ivm::Delta] {
         Event::Hydrated(_)
         | Event::Unsettled(_)
         | Event::Refused { .. }
-        | Event::Capped { .. }
-        | Event::Heavy { .. } => &[],
+        | Event::Capped { .. } => &[],
     }
 }
 
@@ -310,7 +308,6 @@ fn a_commit_reports_the_position_and_the_watched_writes() {
                 watched: vec![insert(1, "OPEN")],
                 received: std::time::Instant::now(),
                 committed_at_micros: 0,
-                decode: std::time::Duration::ZERO,
             }))
             .await
             .expect("send");
@@ -576,72 +573,6 @@ fn deltas_reach_the_sink_that_owns_each_subscription() {
     });
 }
 
-/// A read that comes back with at least half the row limit is told, once,
-/// to the owner of a subscription waiting on it, with the table and the
-/// row count, so the transport can name the query; a small read is not.
-#[test]
-fn a_heavy_read_is_told_to_the_subscriptions_owner() {
-    block_on(async {
-        let storage = Rc::new(MemoryStorage::new());
-        for id in 1..=6 {
-            storage.apply(&insert(id, "OPEN"));
-        }
-        storage.apply(&insert(7, "DONE"));
-        let stats = streamgres::stats::Stats::shared();
-        stats
-            .read_row_limit
-            .store(10, std::sync::atomic::Ordering::Relaxed);
-        let (events_tx, mut events) = mpsc::unbounded_channel();
-        let (service, commands) = Service::new(MultiTableIVM::new(), storage, events_tx);
-        spawn_local(service.with_stats(stats.clone()).run());
-
-        commands
-            .send(Command::Register {
-                sink: 0,
-                query: open_tickets(),
-                token: 1,
-            })
-            .await
-            .expect("send");
-        let seen = drain(&mut events).await;
-        let (_, sub) = registered(&seen).expect("registered");
-        let heavy: Vec<_> = seen
-            .iter()
-            .filter_map(|event| match event {
-                Event::Heavy { sub, table, rows } => Some((*sub, table.as_str().to_owned(), *rows)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            heavy,
-            vec![(sub, "tickets".to_owned(), 6)],
-            "{:?}",
-            shapes(&seen)
-        );
-
-        let done = MultiTableReadQuery::single(SingleTableReadQuery::new(
-            "tickets",
-            Where::condition("status", ComparisonOperator::EQ, "DONE"),
-            OrderBy::new("id", Order::ASC),
-            u32::MAX,
-        ));
-        commands
-            .send(Command::Register {
-                sink: 0,
-                query: done,
-                token: 2,
-            })
-            .await
-            .expect("send");
-        let seen = drain(&mut events).await;
-        assert!(
-            !shapes(&seen).contains(&"heavy"),
-            "one row of a limit of ten is no heavy read, got {:?}",
-            shapes(&seen)
-        );
-    });
-}
-
 /// A feed that reopens its slot is sent again the transactions the server
 /// had not seen confirmed. The driver applies each transaction once: one
 /// that committed at or below where the engine already is goes by
@@ -730,7 +661,6 @@ fn a_serving_consumer_is_not_woken_for_nothing() {
                 progress: Position(u128::from(at)),
                 received: std::time::Instant::now(),
                 committed_at_micros: 0,
-                decode: Duration::ZERO,
             }
         };
 

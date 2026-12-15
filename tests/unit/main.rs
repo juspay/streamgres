@@ -1,7 +1,6 @@
 //! Unit tests that need only the crate's public API, one file per `src` module, at the same path.
 //! Tests that need private items stay beside their module in `src` as `<module>_tests.rs`.
 
-mod metric;
 mod model {
     mod query;
     mod row;

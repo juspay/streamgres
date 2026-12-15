@@ -109,13 +109,12 @@ pub struct Batch {
 
 /// One decoded transaction: the end of its commit record (the position of
 /// its writes), its writes on catalog tables (none when it touched no
-/// table the catalog declares), when it committed and how long decoding it took.
+/// table the catalog declares) and when it committed.
 #[derive(Debug)]
 pub struct Transaction {
     pub at: Position,
     pub writes: Vec<WriteQuery>,
     pub committed_at_micros: i64,
-    pub decode: Duration,
 }
 
 /// One published table as the feed described it: the catalog table it
@@ -137,7 +136,6 @@ pub struct Decoder {
     catalog: Arc<Catalog>,
     relations: HashMap<i32, Relation>,
     pending: Vec<WriteQuery>,
-    decode: Duration,
     /// The table shapes the engine started with: a changed shape stops the feed, and the engine restarts on the new schema.
     shape_watch: Option<ShapeWatch>,
 }
@@ -155,7 +153,6 @@ impl Decoder {
             catalog,
             relations: HashMap::new(),
             pending: Vec::new(),
-            decode: Duration::ZERO,
             shape_watch: None,
         }
     }
@@ -173,23 +170,8 @@ impl Decoder {
         &self.catalog
     }
 
-    /// Absorb one event; a `Commit` yields the finished transaction, which
-    /// carries the time the feed thread spent decoding it.
+    /// Absorb one event; a `Commit` yields the finished transaction.
     pub fn absorb(&mut self, event: ReplicationEvent) -> Result<Option<Transaction>, StorageError> {
-        let started = Instant::now();
-        let mut outcome = self.absorb_event(event);
-        self.decode += started.elapsed();
-        if let Ok(Some(transaction)) = &mut outcome {
-            transaction.decode = std::mem::take(&mut self.decode);
-        }
-        outcome
-    }
-
-    /// Absorb one event.
-    fn absorb_event(
-        &mut self,
-        event: ReplicationEvent,
-    ) -> Result<Option<Transaction>, StorageError> {
         match event {
             ReplicationEvent::Begin { .. } => {
                 self.pending.clear();
@@ -203,7 +185,6 @@ impl Decoder {
                 at: position(end_lsn),
                 writes: std::mem::take(&mut self.pending),
                 committed_at_micros: commit_time_micros,
-                decode: Duration::ZERO,
             })),
             ReplicationEvent::XLogData { data, .. } => {
                 self.decode(&data)?;
@@ -670,7 +651,6 @@ impl Transport {
                     return Ok(());
                 }
             };
-            heard();
             watch.heard();
             let transaction = feed.absorb(event)?;
             self.acknowledge(feed.progress());
@@ -690,7 +670,6 @@ impl Transport {
                 watched: watched_writes,
                 received: Instant::now(),
                 committed_at_micros: transaction.committed_at_micros,
-                decode: transaction.decode,
             };
             if out.send(committed).await.is_err() {
                 return Ok(());
@@ -805,16 +784,6 @@ async fn advance_slot(client: &Client, slot: &str, to: Position) -> Result<(), S
                 return Ok(());
             }
         }
-    }
-}
-
-/// Note that PostgreSQL was heard from on the replication connection just
-/// now, for the process that publishes how long the feed has been silent.
-fn heard() {
-    if let Some(stats) = crate::stats::Stats::global() {
-        stats
-            .feed_last_message_ms
-            .store(crate::stats::now_ms(), Ordering::Relaxed);
     }
 }
 

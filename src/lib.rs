@@ -75,4 +75,4 @@ macro_rules! internal {
         mod $name;
     )*};
 }
-internal!(ivm, log, metric, model, parser, shutdown, stats, sync);
+internal!(ivm, log, model, parser, shutdown, sync);

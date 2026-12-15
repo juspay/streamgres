@@ -38,7 +38,6 @@ use crate::ivm::MultiTableIVM;
 use crate::log::{log_error, log_info, log_warn};
 use crate::model::{Catalog, MultiTableReadQuery, Position, TableName};
 use crate::shutdown::Shutdown;
-use crate::stats::Stats;
 use crate::sync::{Command, Event, Runtime, Service, Sources, Transaction};
 
 /// How the engine side reaches its database.
@@ -281,14 +280,12 @@ pub async fn stop_feed(mut feed: FeedHandle) -> Result<(), String> {
 /// made to exist, the storage over `settings` (its reads running on
 /// `reads`) with its first snapshot minted, the feed thread started at
 /// that snapshot's point, and the service, keeping `catalog` current,
-/// delivering its events to `consumers` streams and its timings to
-/// `stats`. Must run inside a `LocalSet`.
+/// delivering its events to `consumers` streams. Must run inside a `LocalSet`.
 pub async fn start(
     settings: &Settings,
     catalog: Arc<Catalog>,
     reads: tokio::runtime::Handle,
     consumers: usize,
-    stats: Arc<Stats>,
     shutdown: Shutdown,
 ) -> Result<(Started, ServiceTask), String> {
     Transport::cleanup_inactive_slots(&settings.dsn, settings.slot_cleanup_age)
@@ -342,7 +339,6 @@ pub async fn start(
         service
             .with_feed(feed)
             .with_sinks(sinks)
-            .with_stats(stats)
             .run(),
     );
     Ok((

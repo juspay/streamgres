@@ -31,7 +31,6 @@ use crate::log::log_warn;
 use crate::model::Position;
 use crate::parser::Bind;
 use crate::shutdown::Shutdown;
-use crate::stats::Stats;
 
 /// How long dropping a stopped instance's slot may take.
 const SLOT_DROP_GRACE: Duration = Duration::from_secs(5);
@@ -208,7 +207,6 @@ impl PgEngine {
             catalog.clone(),
             reads,
             1,
-            Stats::shared(),
             failing.clone(),
         )
         .await?;
