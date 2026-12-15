@@ -1,22 +1,4 @@
-//! SQL SELECTs translated into the existing engine's join tree.
-//!
-//! The library accepts INNER, LEFT and RIGHT joins, table aliases and
-//! self-joins, composite equality keys, ON conjunctions in any order, and
-//! USING/NATURAL joins with same-source-type common columns. RIGHT joins
-//! are re-rooted as LEFT joins; an INNER join through a nullable node
-//! makes the path to that node inner. SQL column order is kept separately.
-//!
-//! Predicates on a nullable side remain post-join predicates: moving them
-//! into ON would change SQL semantics. Their complete candidate relation,
-//! and any window ordered by a joined table, is composed before filtering,
-//! sorting and LIMIT/OFFSET. Existing cache budgets bound this work.
-//!
-//! FULL/CROSS joins, non-equality edges, edges referencing several parent
-//! nodes, preserved-side ON predicates, and comparisons not represented
-//! faithfully by the engine use the fallback. A NATURAL join with no
-//! common columns requires a CROSS join and likewise uses the fallback.
-//! Aliases for a parenthesized join relation and USING type coercion are
-//! not supported.
+//! Translates a SQL `SELECT` into the engine's join tree; the shapes it accepts are listed in docs/decisions.md section 9.
 
 use super::prepared::{Count, PreparedSelect};
 #[cfg(test)]
@@ -30,8 +12,7 @@ use crate::model::{
 };
 use crate::sync::pg::binary::oid;
 
-/// One column a statement returns: which table of the `FROM` it is on (by
-/// position, in the order the `FROM` names them) and its name.
+/// One column a statement returns: the position of its table in the `FROM`, and its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Projected {
     pub node: usize,
@@ -80,10 +61,7 @@ pub struct Ordered {
 /// A parsed `SELECT`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Select {
-    /// The rows the engine follows: the tree of tables, their filters, and
-    /// the root's order, with as many root rows as the statement may
-    /// return after skipping its offset. A count, post-join filter or
-    /// joined-column ordering loads the complete candidate relation.
+    /// The rows the engine follows, holding every candidate row when a count, post-join filter or joined ordering needs them all.
     pub query: MultiTableReadQuery,
     /// Root of the normalized engine tree; SQL column order remains in `nodes`.
     pub root: usize,
@@ -100,9 +78,7 @@ pub struct Select {
     pub offset: u32,
 }
 
-/// Everything that changes the composed rows independently of the engine
-/// subscription. Different aliases, tree roots and post-filters cannot
-/// reuse each other's composed result.
+/// What changes the composed rows apart from the engine's query, so results with different plans are never shared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResultPlan {
     pub(crate) nodes: Vec<Node>,
@@ -161,8 +137,7 @@ struct Building<'c> {
     conjuncts: Vec<Tagged>,
 }
 
-/// The tables of the `FROM` as a scope: a qualified column names its
-/// table; a bare one is taken only when one table has it.
+/// The tables of the `FROM` as a scope, where a bare column must belong to exactly one table.
 struct FromScope<'c> {
     tables: Vec<&'c DbTable>,
     aliases: Vec<Option<String>>,
@@ -489,8 +464,7 @@ impl Parser {
                     inner: false,
                 });
             } else {
-                // Only matching rows of the right relation can join. A
-                // nullable key inside that relation becomes its inner root.
+                // Only matching rows of the right relation can join, so a nullable key inside it becomes its inner root.
                 reroot(building, child, right.root)?;
                 if kind == JoinKind::Inner {
                     promote_path(building, parent, left.root)?;
@@ -519,8 +493,7 @@ impl Parser {
                     JoinKind::Left => right.nodes.contains(&node),
                     JoinKind::Right => left.nodes.contains(&node),
                 };
-                // A filter inside a nullable subtree cannot be pushed below
-                // that subtree's outer join without changing its meaning.
+                // A filter inside a nullable subtree stays above its outer join, since pushing it below would change the answer.
                 let relation = if left.nodes.contains(&node) {
                     &left
                 } else {
@@ -788,8 +761,7 @@ impl Parser {
         Ok(None)
     }
 
-    /// One `ORDER BY` clause. Postgres puts `NULL`s last ascending and first
-    /// descending, as the engine does; the other way round is refused.
+    /// One `ORDER BY` clause, refused unless its `NULL` placement is Postgres's default, which the engine shares.
     fn order(&mut self, scope: &FromScope<'_>) -> Result<Ordered, ParseError> {
         let (node, column) = scope.resolve(self)?;
         let direction = if self.eat_word("DESC") {
@@ -816,8 +788,7 @@ impl Parser {
         })
     }
 
-    /// A row count: a non-negative integer, or a parameter bound to one;
-    /// `null` for a parameter bound to `NULL` (no limit, no offset).
+    /// A row count, a non-negative integer or a bind of one, with `null` standing in for a `NULL` bind.
     fn count(&mut self, null: u32) -> Result<Count, ParseError> {
         let at = self.at();
         match self.peek().clone() {
@@ -909,9 +880,7 @@ fn promote_path(
     }
     Ok(())
 }
-/// Re-root just the matched portion of a relation. An old nullable edge
-/// becomes inner when traversed backward: its rows existed only with a
-/// matching old parent. The new outer edge supplies null extension.
+/// Re-roots the matched part of a relation, where an old nullable edge walked backwards becomes inner.
 fn reroot(building: &mut [Building<'_>], node: usize, root: usize) -> Result<(), ParseError> {
     let mut path = Vec::new();
     let mut current = node;
@@ -936,8 +905,7 @@ fn reroot(building: &mut [Building<'_>], node: usize, root: usize) -> Result<(),
     Ok(())
 }
 
-/// Each table's part of the engine's tree: the root's joins are numbered
-/// in the order the `FROM` names them, and so on down.
+/// Each table's part of the engine's tree, numbered in the order the `FROM` names them.
 fn parts(building: &[Building<'_>], root: usize) -> Result<Vec<Node>, ParseError> {
     let mut nodes: Vec<Node> = building
         .iter()
@@ -1020,8 +988,7 @@ fn tree(
     query
 }
 
-/// Refuses an edge the engine would join otherwise than Postgres: columns
-/// whose equality differs from Postgres's, or of different types.
+/// Refuses a join edge the engine would match otherwise than Postgres, by type or by equality.
 fn check_edge(parent: &DbTable, child: &DbTable, edge: &Edge, at: usize) -> Result<(), ParseError> {
     for (left_name, right_name) in edge.parent_column.parts().zip(edge.column.parts()) {
         let (Some(left), Some(right)) = (parent.column(left_name), child.column(right_name)) else {
@@ -1079,8 +1046,7 @@ enum Comparable {
     Not,
 }
 
-/// How a column of `column`'s type compares in the engine, against how
-/// Postgres compares it.
+/// How a column's type compares in the engine, against how Postgres compares it.
 fn comparable(column: &DbColumn) -> Comparable {
     match &column.r#type {
         // Times hold Postgres's own numbers, so they order as Postgres orders them, infinities included.
@@ -1090,8 +1056,7 @@ fn comparable(column: &DbColumn) -> Comparable {
         | ValueType::Timestamp
         | ValueType::Day
         | ValueType::Time => Comparable::Fully,
-        // Postgres orders NaN above every number; the engine leaves it
-        // unordered, so a float compares only for equality.
+        // Postgres orders NaN above every number while the engine leaves it unordered, so floats compare only for equality.
         ValueType::Float => Comparable::Equality,
         // JSON is held as text, which does not compare as Postgres compares it.
         ValueType::Json
@@ -1111,12 +1076,7 @@ fn comparable(column: &DbColumn) -> Comparable {
     }
 }
 
-/// Refuses a filter or order the engine would answer otherwise than
-/// Postgres: a comparison on a column whose equality differs from
-/// Postgres's (`citext`, `char(n)`, a nondeterministic collation, a type
-/// the engine does not interpret), a range or an `ORDER BY` on a column
-/// it orders otherwise (text under a collation that does not order by
-/// bytes, an enum, JSON), and a value of another type than the column's.
+/// Refuses a filter or order the engine would answer otherwise than Postgres, by equality, ordering or value type.
 pub(super) fn check_exact(
     table: &DbTable,
     filter: &Where,
@@ -1194,8 +1154,7 @@ fn collect_conditions<'a>(filter: &'a Where, out: &mut Vec<&'a Condition>) {
     }
 }
 
-/// Whether `value` is of the type a column of `declared` holds, so that
-/// the engine compares the two as Postgres does.
+/// Whether `value` has the type a column of `declared` holds, so the engine compares them as Postgres does.
 fn fits(value: &Value, declared: &ValueType) -> bool {
     matches!(
         (value, declared),

@@ -1,7 +1,4 @@
-//! A statement's shape: its SQL parsed and resolved against the catalog
-//! once, with its parameters left open, and bound to each read's values
-//! without parsing again ([`PreparedSelect::bind`]). The engine's query is
-//! built only from bound values.
+//! A statement parsed and resolved once with its parameters open, then bound to each read's values without parsing again.
 use super::Select;
 use super::{Bind, ParseError, Tagged, decode_bind, select, typed_bind};
 use crate::ivm::QueryPart;
@@ -14,8 +11,7 @@ use crate::model::{
 pub(super) enum Operand {
     /// A value written in the SQL.
     Literal(Value),
-    /// Parameter `$number`, read as a value of `declared`'s type, or as a
-    /// list of them for `ANY` / `ALL`; `at` is where it is in the SQL.
+    /// Parameter `$number` read as a value of `declared`'s type, or a list of them for `ANY` and `ALL`.
     Parameter {
         number: usize,
         declared: DbColumn,
@@ -69,8 +65,7 @@ impl Operand {
         }
     }
 
-    /// The operand with every parameter `NULL`: what the shape's checks
-    /// that do not depend on values see.
+    /// The operand with every parameter `NULL`, which is what checks independent of values see.
     pub(super) fn validation(&self) -> Value {
         match self {
             Self::Literal(value) => value.clone(),
@@ -108,8 +103,7 @@ impl Predicate {
     }
 }
 
-/// A `LIMIT` or `OFFSET`: a number, or a parameter (`null` standing in
-/// for a `NULL` one).
+/// A `LIMIT` or `OFFSET`, a number or a parameter.
 #[derive(Debug, Clone)]
 pub(super) enum Count {
     Literal(u32),
@@ -163,9 +157,7 @@ impl Count {
     }
 }
 
-/// A statement's shape: the parsed statement, each table occurrence's
-/// filter (by engine part, including self-joins), post-join filters and
-/// counts with parameters open, and how many parameters it takes.
+/// A statement's shape: the parsed statement with every filter, post-join filter and count still holding open parameters.
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedSelect {
     pub(super) base: Select,
@@ -176,15 +168,12 @@ pub(crate) struct PreparedSelect {
     pub(super) parameters: usize,
 }
 impl PreparedSelect {
-    /// The statement before its binds are substituted: its tables, columns
-    /// and projection.
+    /// The statement before its binds are substituted.
     pub(crate) fn unbound(&self) -> &Select {
         &self.base
     }
 
-    /// Whether `binds` fit the statement, by count and by each one's type
-    /// against its column, without reading a value: what classifies a
-    /// statement whose bind values are too large to read.
+    /// Checks the binds' count and types without reading any value, so a statement with huge binds can still be classified.
     pub(crate) fn check_types(&self, binds: &[Bind]) -> Result<(), ParseError> {
         if binds.len() != self.parameters {
             return Err(ParseError {
@@ -205,8 +194,7 @@ impl PreparedSelect {
             .try_for_each(|filter| filter.check_types(binds))
     }
 
-    /// The statement with `binds` substituted, each checked against its
-    /// column's type, without lexing or resolving names again.
+    /// The statement with `binds` substituted and type-checked, without lexing or resolving names again.
     pub(crate) fn bind(&self, binds: &[Bind], catalog: &Catalog) -> Result<Select, ParseError> {
         if binds.len() != self.parameters {
             return Err(ParseError {
@@ -241,9 +229,7 @@ impl PreparedSelect {
             select::check_exact(table, &filter, &[], 0)?;
             select.post_filters.push((*node, filter));
         }
-        // Global sorting or a post-join predicate needs the complete
-        // candidate relation. Window only after composition; the cache's
-        // existing row/byte budgets bound that work.
+        // A global order or post-join filter needs every candidate row, so the window is cut only after composing, within the cache's budgets.
         select.query.main_table.limit = if select.projection == super::Projection::CountStar
             || !select.post_filters.is_empty()
             || select.order.iter().any(|order| order.node != select.root)

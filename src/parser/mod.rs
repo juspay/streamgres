@@ -69,13 +69,10 @@ use crate::model::{
 };
 use crate::sync::pg::binary;
 
-/// Hard cap on `(` / `[` nesting depth. The parser descends recursively, so
-/// without a bound a client-supplied string with thousands of nested parens
-/// would overflow the stack and abort the whole process.
+/// The deepest nesting a statement may have, since the parser recurses and unbounded input would overflow the stack.
 pub const MAX_NESTING_DEPTH: usize = 128;
 
-/// The authoritative table schemas live in the model; re-exported here
-/// because the parser is their primary consumer.
+/// The table schemas the parser resolves names against, which live in the model.
 pub use crate::model::Catalog;
 
 mod prepared;
@@ -87,10 +84,7 @@ pub use select::{Projection, Select};
 #[cfg(test)]
 pub(crate) use select::parse_select;
 
-/// A lex or parse failure, positioned for caret rendering by [`point_at`].
-///
-/// - `message`: what went wrong, phrased for the human who typed the query.
-/// - `position`: byte offset into the input where the offending token starts.
+/// A lex or parse failure, with a message for the person who wrote the SQL and the byte offset of the offending token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
     pub message: String,
@@ -106,15 +100,7 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// One lexed token.
-///
-/// - `Word`: identifiers and keywords alike; keywords match case-insensitively.
-/// - `Quoted`: a double-quoted identifier, never a keyword.
-/// - `Param`: a `$n` bind parameter, by its 1-based number.
-/// - `Str`: the unquoted content of a single-quoted string literal.
-/// - `Num`: raw numeric text; the parser decides int vs float.
-/// - `Sym`: operators and punctuation, normalised (`<>` lexes as `!=`).
-/// - `Eof`: end of input; always the final token.
+/// One lexed token, with keywords and identifiers alike as words and `<>` normalised to `!=`.
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
     Word(String),
@@ -132,11 +118,7 @@ struct Spanned {
     at: usize,
 }
 
-/// Tokenise `source`; the result always ends with [`Tok::Eof`].
-///
-/// A `.` only continues a number when a digit follows, so `1.5` lexes as
-/// one number without capturing a stray dot. Inside a string literal a
-/// doubled quote is an escaped one; a lone quote ends the string.
+/// Tokenises `source` into tokens ending with `Eof`, where a dot continues a number only before a digit.
 #[allow(clippy::too_many_lines)]
 fn lex(source: &str) -> Result<Vec<Spanned>, ParseError> {
     let mut tokens = Vec::new();
@@ -339,19 +321,14 @@ fn next_is_digit(chars: &Chars<'_>, ahead: usize) -> bool {
         .is_some_and(|(_, c)| c.is_ascii_digit())
 }
 
-/// Recursive-descent parser over the lexed token stream.
-///
-/// - `tokens`: the lexed input, always ending with [`Tok::Eof`].
-/// - `pos`: index of the current token.
-/// - `depth`: current `(` / `[` nesting depth, bounded by [`MAX_NESTING_DEPTH`].
+/// A recursive-descent parser over the tokens, its nesting depth bounded by [`MAX_NESTING_DEPTH`].
 struct Parser {
     tokens: Vec<Spanned>,
     pos: usize,
     depth: usize,
 }
 
-/// One bind parameter as a Postgres client sends it: its type's OID and
-/// its value in binary format, `None` for `NULL`.
+/// One bind parameter as a Postgres client sends it: its type's OID and its binary value, `None` for `NULL`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Bind {
     pub type_oid: u32,
@@ -364,9 +341,7 @@ impl Parser {
         &self.tokens[self.pos].tok
     }
 
-    /// Enter one nesting level; errors past [`MAX_NESTING_DEPTH`]. Callers
-    /// decrement `self.depth` on the success path; error paths abandon the
-    /// parse entirely, so an unwound counter is irrelevant there.
+    /// Enters one nesting level, failing past [`MAX_NESTING_DEPTH`]; a failed parse is abandoned, so only success paths step back out.
     fn descend(&mut self) -> Result<(), ParseError> {
         self.depth += 1;
         if self.depth > MAX_NESTING_DEPTH {
@@ -477,8 +452,7 @@ impl Parser {
         Ok(names)
     }
 
-    /// A table name, bare or schema-qualified, resolved against the
-    /// catalog, where a table outside `public` is named `schema.table`.
+    /// A table name, bare or `schema.table`, resolved against the catalog.
     fn table<'c>(&mut self, catalog: &'c Catalog) -> Result<&'c DbTable, ParseError> {
         let at = self.at();
         let names = self.dotted(2)?;
@@ -499,8 +473,7 @@ impl Parser {
         })
     }
 
-    /// A filter over the tables of `scope`, each condition tagged with the
-    /// table it names. `OR` is the loosest binder, so it sits at the top.
+    /// A filter over the tables of `scope`, each condition tagged with its table, with `OR` binding loosest.
     fn filter_in(&mut self, scope: &dyn Scope) -> Result<Tagged, ParseError> {
         let mut parts = vec![self.conjunct(scope)?];
         while self.eat_word("OR") {
@@ -518,10 +491,7 @@ impl Parser {
         Ok(Tagged::group(parts, Tagged::And))
     }
 
-    /// A parenthesised filter, a `TRUE` / `FALSE` literal, or one condition.
-    ///
-    /// `TRUE` / `FALSE` parse to the identities: an empty `AND` is true, an
-    /// empty `OR` is false.
+    /// A parenthesised filter, a condition, or `TRUE` and `FALSE` as the empty `AND` and the empty `OR`.
     #[allow(clippy::too_many_lines)]
     fn primary(&mut self, scope: &dyn Scope) -> Result<Tagged, ParseError> {
         if self.eat_sym("(") {
@@ -647,8 +617,7 @@ impl Parser {
             };
             self.bump();
             self.expect_sym(")")?;
-            // A `NULL` array makes the comparison `NULL`, true of no row,
-            // and so is its negation: a list holding one `NULL` is both.
+            // A `NULL` array makes the comparison and its negation both `NULL`, so a list holding one `NULL` stands for both.
             let value = Operand::Parameter {
                 number,
                 declared: declared.clone(),
@@ -682,9 +651,7 @@ impl Parser {
         Ok(Operand::List(items))
     }
 
-    /// The value compared with `declared`: a bind parameter, or a literal,
-    /// either brought to the column's type where the two differ only in
-    /// form ([`coerce_read`]).
+    /// The value compared with `declared`, a bind or a literal brought to the column's type where only the form differs.
     fn operand(&mut self, declared: &DbColumn) -> Result<Operand, ParseError> {
         let at = self.at();
         if let Tok::Param(number) = *self.peek() {
@@ -700,8 +667,7 @@ impl Parser {
         Ok(Operand::Literal(coerce_read(value, &declared.r#type)))
     }
 
-    /// One literal: `NULL`, `TRUE` / `FALSE`, a (possibly `-`-negated)
-    /// number, a single-quoted string, or a `[`-bracketed list.
+    /// One literal: `NULL`, a boolean, a number, a string or a bracketed list.
     fn value(&mut self) -> Result<Value, ParseError> {
         let at = self.at();
 
@@ -766,14 +732,11 @@ impl Parser {
 
 /// The tables a filter's references resolve against.
 trait Scope {
-    /// The column the reference at the parser's position names: which of
-    /// the scope's tables it is on, and its definition.
+    /// The column the reference at the parser's position names, and which table of the scope it is on.
     fn resolve<'s>(&'s self, parser: &mut Parser) -> Result<(usize, &'s DbColumn), ParseError>;
 }
 
-/// Whether `qualifier`, written before a column, names the table the
-/// catalog calls `table`: its catalog name, or, for a table outside
-/// `public`, its bare name, which `FROM schema.table` gives it too.
+/// Whether `qualifier` names the table the catalog calls `table`, by its catalog name or, outside `public`, its bare name.
 pub(super) fn names_table(table: &str, qualifier: &str) -> bool {
     table == qualifier
         || table
@@ -781,9 +744,7 @@ pub(super) fn names_table(table: &str, qualifier: &str) -> bool {
             .is_some_and(|(_, bare)| bare == qualifier)
 }
 
-/// PostgreSQL binary parameters are already typed. Only known implicit
-/// comparison families may share an engine value representation. OID zero
-/// denotes a synthetic catalog without PostgreSQL metadata (engine tests).
+/// Whether a bind of type `value` compares with a column of type `column` the way the engine compares them, zero meaning a synthetic test catalog.
 fn comparison_types(column: u32, value: u32) -> bool {
     use binary::oid;
     if column == 0 || value == 0 || column == value {
@@ -799,9 +760,7 @@ fn comparison_types(column: u32, value: u32) -> bool {
         || (text(column) && text(value))
 }
 
-/// Bind `$number`, when its type compares with `declared` as Postgres
-/// compares them; its value is not read (an array's header gives its
-/// element type).
+/// Takes bind `$number` when its type compares with `declared` as Postgres compares them, without reading its value.
 pub(super) fn typed_bind<'b>(
     binds: &'b [Bind],
     number: usize,
@@ -832,8 +791,7 @@ pub(super) fn typed_bind<'b>(
     Ok(bind)
 }
 
-/// Bind parameter `number` decoded as one value or, for `ANY` and `ALL`,
-/// as a list of values of the column's type.
+/// Decodes bind `number` as one value of the column's type, or as a list for `ANY` and `ALL`.
 pub(super) fn decode_bind(
     binds: &[Bind],
     number: usize,
@@ -889,11 +847,7 @@ impl Tagged {
         }
     }
 
-    /// `NOT` of the filter, pushed down to its conditions: each takes the
-    /// opposite operator and `AND` and `OR` change places. SQL's three
-    /// values survive it, since a condition on a `NULL` holds under
-    /// neither operator of a pair. `None` for a condition with no
-    /// opposite.
+    /// Pushes `NOT` down to the conditions, which keeps SQL's three values since a `NULL` satisfies neither operator of a pair.
     fn negated(self) -> Option<Tagged> {
         use ComparisonOperator::*;
         Some(match self {
@@ -966,8 +920,7 @@ impl Tagged {
         }
     }
 
-    /// The one table every condition of this filter names; `None` when it
-    /// names none or several.
+    /// The one table every condition of this filter names, if there is exactly one.
     fn only_node(&self) -> Option<usize> {
         let mut found = None;
         let mut several = false;
@@ -979,8 +932,7 @@ impl Tagged {
         if several { None } else { found }
     }
 
-    /// Whether no condition of the filter names a table: a constant
-    /// (`TRUE`, `FALSE`, or the two combined).
+    /// Whether the filter is a constant, naming no table at all.
     fn names_no_table(&self) -> bool {
         let mut any = false;
         self.visit(&mut |_| any = true);
@@ -1007,9 +959,7 @@ impl Tagged {
     }
 }
 
-/// The implicit ORDER BY: the first declared pkey column, ascending. A
-/// (degenerate) pkey-less table falls back to the alphabetically first
-/// column name for determinism; a column-less table is an error.
+/// The implicit order, the first primary key column ascending, or the alphabetically first column for a table without one.
 fn default_order(table: &DbTable, at: usize) -> Result<OrderBy, ParseError> {
     let column = table
         .pkey_columns()
@@ -1025,9 +975,7 @@ fn default_order(table: &DbTable, at: usize) -> Result<OrderBy, ParseError> {
     Ok(OrderBy::new(column.name.clone(), Order::Asc))
 }
 
-/// A value compared with a column of `declared`, brought to the column's
-/// type where the two are the same value in another form: an integer for
-/// a float. Any other value is kept as it is and compares as itself.
+/// Brings a literal to the column's type where it is the same value in another form, such as an integer for a float.
 fn coerce_read(value: Value, declared: &ValueType) -> Value {
     match (value, declared) {
         (Value::Int(int), ValueType::Float) => Value::Float(int as f64),
