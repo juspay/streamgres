@@ -39,7 +39,7 @@ pub fn select_sql(query: &SingleTableReadQuery, table: &DbTable) -> String {
         sql,
         " FROM {} WHERE {}",
         quote_table(query.table.as_str()),
-        render_where(&query.filter, &Scope::plain(table))
+        render_where(&query.filter, &Scope::plain())
     );
     if query.limit != u32::MAX {
         let clauses: Vec<String> = query
@@ -96,26 +96,23 @@ pub fn count_sql(
     ))
 }
 
-/// `EXPLAIN (FORMAT JSON)` of the rows of `name` (described by `table`)
-/// matching `filter`, rendered as a plain `SELECT` renders it (an
+/// `EXPLAIN (FORMAT JSON)` of the rows of `name` matching `filter`, rendered as a plain `SELECT` renders it (an
 /// `EXISTS` leaf is false): PostgreSQL's estimate of the rows, nothing
 /// read.
-pub fn explain_sql(name: &str, table: &DbTable, filter: &Where) -> String {
+pub fn explain_sql(name: &str, filter: &Where) -> String {
     format!(
         "EXPLAIN (FORMAT JSON) SELECT 1 FROM {} WHERE {}",
         quote_table(name),
-        render_where(filter, &Scope::plain(table))
+        render_where(filter, &Scope::plain())
     )
 }
 
-/// What a filter's columns refer to while it is rendered: the table (for
-/// the columns' types) and, in a count, the alias the columns are
+/// What a filter's columns refer to while it is rendered: in a count, the alias the columns are
 /// qualified with, the node whose inner edges an `EXISTS` leaf may name,
 /// the catalog describing the subs' tables and the counter the next
 /// alias is taken from. A plain `SELECT` has none of those: its columns
 /// are bare and an `EXISTS` leaf is false.
 struct Scope<'a> {
-    table: &'a DbTable,
     alias: String,
     node: Option<&'a MultiTableReadQuery>,
     catalog: Option<&'a Catalog>,
@@ -123,10 +120,9 @@ struct Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    /// The scope of a plain `SELECT` over `table`.
-    fn plain(table: &'a DbTable) -> Self {
+    /// The scope of a plain `SELECT`.
+    fn plain() -> Self {
         Scope {
-            table,
             alias: String::new(),
             node: None,
             catalog: None,
@@ -142,11 +138,10 @@ impl<'a> Scope<'a> {
         catalog: &'a Catalog,
         aliases: &'a Cell<usize>,
     ) -> Option<Self> {
-        let table = catalog.table(node.main_table.table.as_str())?;
+        catalog.table(node.main_table.table.as_str())?;
         let index = aliases.get();
         aliases.set(index + 1);
         Some(Scope {
-            table,
             alias: format!("t{index}"),
             node: Some(node),
             catalog: Some(catalog),
@@ -266,16 +261,11 @@ pub fn cast_of(declared: &ValueType) -> &'static str {
     }
 }
 
-/// The SQL reading one column in the form the engine keeps it: a time
-/// column as Postgres's own integer ([`postgres_time`]), a JSON column as the text of its `jsonb`
-/// (the cast is nothing for a `jsonb` column, and gives a `json` column's
-/// stored text the one spelling `jsonb` has), an array or map column as
-/// JSON text, every other cast to its declared type's Postgres form.
+/// The SQL reading one column in the form the engine keeps it: a time column as Postgres's own integer ([`postgres_time`]), a JSON column as Postgres's own text of it (a `json` column as written), an array or map column as JSON text, every other cast to its declared type's Postgres form.
 pub fn select_expr(column: &str, declared: &ValueType) -> String {
     let quoted = quote_ident(column);
     match declared {
         ValueType::Timestamp | ValueType::Day | ValueType::Time => postgres_time(&quoted, declared),
-        ValueType::Json => format!("{quoted}::jsonb::text"),
         ValueType::List(_) | ValueType::Map(_, _) => format!("to_json({quoted})::text"),
         other => format!("{quoted}::{}", cast_of(other)),
     }
@@ -301,27 +291,6 @@ fn postgres_time(expr: &str, declared: &ValueType) -> String {
     format!("(CASE WHEN {expr} = 'infinity' THEN {top} WHEN {expr} = '-infinity' THEN {bottom} ELSE {finite} END)::int8")
 }
 
-/// A column as the SQL its conditions compare it by: the bare column
-/// (qualified by the scope's alias in a count), so an index on it answers
-/// the comparison; a time column's literal is converted instead
-/// ([`literal_as`]). A JSON column is compared as `jsonb`, which a `json`
-/// column has to be turned into (it has no equality of its own) and a
-/// `jsonb` column already is: the cast of a `jsonb` column is the bare
-/// column, index and all.
-fn column_expr(column: &str, scope: &Scope<'_>) -> String {
-    match scope.table.column(column).map(|declared| &declared.r#type) {
-        Some(ValueType::Json) => format!("{}::jsonb", scope.qualified(column)),
-        _ => scope.qualified(column),
-    }
-}
-
-/// A literal compared against a column of `declared` type: against a JSON column the text the engine holds is the `jsonb` it names.
-fn literal_as(value: &Value, declared: Option<&ValueType>) -> String {
-    match (value, declared) {
-        (Value::String(text), Some(ValueType::Json)) => format!("{}::jsonb", quote_literal(text)),
-        _ => literal(value),
-    }
-}
 
 /// A double-quoted identifier.
 /// A table as SQL names it from its catalog name: a bare name in
@@ -366,11 +335,7 @@ fn render_condition(condition: &Condition, scope: &Scope<'_>) -> String {
     if condition.column.is_composite() && condition.comparison_operator != EXISTS {
         return render_composite(condition, scope);
     }
-    let column = column_expr(condition.column.as_str(), scope);
-    let declared = scope
-        .table
-        .column(condition.column.as_str())
-        .map(|declared| &declared.r#type);
+    let column = scope.qualified(condition.column.as_str());
     match condition.comparison_operator {
         IN | NOT_IN => {
             let members = members_of(&condition.value);
@@ -381,7 +346,7 @@ fn render_condition(condition: &Condition, scope: &Scope<'_>) -> String {
             let literals: Vec<String> = members
                 .iter()
                 .filter(|value| !value.is_null())
-                .map(|value| literal_as(value, declared))
+                .map(literal)
                 .collect();
             if literals.is_empty() {
                 return if negated { "TRUE" } else { "FALSE" }.to_owned();
@@ -394,12 +359,12 @@ fn render_condition(condition: &Condition, scope: &Scope<'_>) -> String {
         IS_NOT if condition.value.is_null() => format!("{column} IS NOT NULL"),
         _ if condition.value.is_null() => "FALSE".to_owned(),
         IS | IS_NOT => "FALSE".to_owned(),
-        EQ => format!("{column} = {}", literal_as(&condition.value, declared)),
-        NEQ => format!("{column} <> {}", literal_as(&condition.value, declared)),
-        GT => format!("{column} > {}", literal_as(&condition.value, declared)),
-        GTE => format!("{column} >= {}", literal_as(&condition.value, declared)),
-        LT => format!("{column} < {}", literal_as(&condition.value, declared)),
-        LTE => format!("{column} <= {}", literal_as(&condition.value, declared)),
+        EQ => format!("{column} = {}", literal(&condition.value)),
+        NEQ => format!("{column} <> {}", literal(&condition.value)),
+        GT => format!("{column} > {}", literal(&condition.value)),
+        GTE => format!("{column} >= {}", literal(&condition.value)),
+        LT => format!("{column} < {}", literal(&condition.value)),
+        LTE => format!("{column} <= {}", literal(&condition.value)),
     }
 }
 
@@ -419,7 +384,7 @@ fn render_condition(condition: &Condition, scope: &Scope<'_>) -> String {
 fn render_composite(condition: &Condition, scope: &Scope<'_>) -> String {
     use ComparisonOperator::*;
     let parts: Vec<&str> = condition.column.parts().collect();
-    let columns: Vec<String> = parts.iter().map(|part| column_expr(part, scope)).collect();
+    let columns: Vec<String> = parts.iter().map(|part| scope.qualified(part)).collect();
     let row = format!("({})", columns.join(", "));
     let present: Vec<String> = columns
         .iter()
@@ -433,14 +398,7 @@ fn render_composite(condition: &Condition, scope: &Scope<'_>) -> String {
         if components.len() != parts.len() || components.iter().any(Value::is_null) {
             return None;
         }
-        let literals: Vec<String> = components
-            .iter()
-            .zip(&parts)
-            .map(|(component, part)| {
-                let declared = scope.table.column(part).map(|declared| &declared.r#type);
-                literal_as(component, declared)
-            })
-            .collect();
+        let literals: Vec<String> = components.iter().map(literal).collect();
         Some(format!("({})", literals.join(", ")))
     };
     match condition.comparison_operator {

@@ -159,7 +159,7 @@ let cfg: Vec<MerchantConfig> = merchant_config::table
 - Positions are sampled every 200 ms on an ordinary connection (`pg_current_wal_lsn()`, or `pg_last_wal_replay_lsn()` on a standby). A busy feed replaying old WAL cannot look fresh.
 - A read does not see the application's own just-committed write until the feed applies it. Read-your-writes (waiting on a WAL position) is not in v1.
 - Schema changes are not followed in place. At start the engine records every table's columns and type OIDs in the configured schemas. The change feed describes a table (a `pgoutput` `Relation` message) before the first row written to it after its shape changed; when that description differs, or names a table created since, the engine stops and the supervisor starts a new one, which reads the schema as it is.
-- After every restart, schema change or crash alike, the new engine registers again every query the old one kept and had not yet expired, parsed against the new catalog, keeping its last read and ttl. A query the new schema cannot answer (a dropped column) is left out, and its reads are unsupported. Reads go to Postgres while the queries load again.
+- After every restart, schema change or crash alike, the new engine registers again every query the old one kept and had not yet expired, parsed against the new catalog, keeping its last read and ttl. A query the new schema cannot answer (a dropped column) is left out, and its reads are unsupported. Reads wait while the queries load again, and fail past 5 s unless the fallback is allowed (section 7).
 - A schema change is noticed only at the next write to the changed table. Until then, reads of a table whose columns changed without a write may be answered from rows of the old shape, and a dropped table stays in memory until its queries expire.
 
 ## 6. Connections
@@ -238,7 +238,7 @@ Diesel reads continue to return `QueryResult`. Known SQLSTATE values map to the 
 
 ## 9. What the engine answers exactly in v1
 
-A query is answered from memory only if every column it returns or compares holds values exactly as Postgres does. Anything else is unsupported (section 2), which is an error. Columns added with unmodeled or unknown OIDs follow that same policy. JSON is admitted under the current implementation; its exactness remains an engine limitation.
+A query is answered from memory only if every column it returns or compares holds values exactly as Postgres does. Anything else is unsupported (section 2), which is an error. Columns added with unmodeled or unknown OIDs follow that same policy.
 
 | Column type | Returned | `=`, `IN` | `<`, `>`, `BETWEEN`, `ORDER BY` |
 |---|---|---|---|
@@ -248,7 +248,7 @@ A query is answered from memory only if every column it returns or compares hold
 | `uuid` | Yes | Yes | Yes |
 | enum | Yes | Yes | No (Postgres orders by declaration) |
 | `float4`, `float8` | Yes; a `float4` arriving by the feed is read as the `float4` its text names | Yes | No (NaN ordering differs) |
-| `json`, `jsonb` | Yes | No | No |
+| `json`, `jsonb` | Yes, as Postgres sends it: a `json` value as written, a `jsonb` value in its one spelling, numbers' scale kept | No | No |
 | `numeric` | Yes, byte for byte, display scale included | Yes, by value (`1.5 = 1.50`) | Yes; `NaN` above every number, the infinities at the ends |
 | `timestamp`, `timestamptz`, `date`, `time` | Yes, as Postgres's own microseconds or days; the infinities, BC dates and `24:00:00` included | Yes, with a bind of the column's own type | Yes |
 | `char(n)` | No (padding comparison) | No | No |
@@ -297,6 +297,7 @@ Brought in, because the library cannot run without them:
 | Reads wait for a loading query, and a settling query answers with its last exact rows | A read of either went to Postgres, which may be ahead of the cache, so one query's answers could go back in time, and differ from what `on_change` will describe. |
 | A window refills when held rows worsen in place past its frontier | Only a removal asked for a refill, so updates pushing rows down could leave a `LIMIT` query showing rows past better ones still in storage, answered from memory with no read out. Every shown top-`L` is now asserted exact whenever no read is out. |
 | `sync::pg::binary` for the exact types only | Decodes binds and encodes rows. |
+| JSON kept as Postgres writes it | It was rewritten into one standard form for comparisons the parser never allows, so a `json` value lost its spelling and a `jsonb` number its scale (`2.50` came back `2.5`). |
 | Exact `numeric` (from main's #43) | A decimal literal is `numeric`, as in Postgres, so `= 0.3` no longer matched `0.30000000000000001` from memory; numeric results are served from memory instead of falling back. |
 | `log_debug!` in the engine-only build | Fallback reads log at debug level. |
 
@@ -304,7 +305,7 @@ Left out, for separate PRs:
 
 | Change | Effect of leaving it out |
 |---|---|
-| Exact `timetz`, `interval`, bytea, JSON; reading Postgres in binary | Those values go to the fallback. |
+| Exact `timetz`, `interval`, bytea; JSON comparisons; reading Postgres in binary | A statement returning or comparing those is `Error::Unsupported`. |
 | Postgres comparison rules in the engine (floats, NaN, collations) | Float ordering and non-C text ordering go to the fallback. |
 | Slot ownership by advisory lock | A process that dies without cleanup leaves its slot behind until the next engine start drops inactive ones older than 10 minutes, on PostgreSQL 17+. |
 | Source lag reported by the feed (`behind`) | Freshness comes from the 200 ms samples alone. |
@@ -327,10 +328,9 @@ Left out, for separate PRs:
 - Every reason a read cannot come from memory fails it by default: an engine restart for a schema change (section 5) is a read outage until the engine is back; reads over a budget fail rather than run on Postgres.
 - A schema change is noticed only at the next write to the changed table (section 5).
 - On an idle database the engine is ready only once the feed reports a position past the latest sample, which can take until the server's next keepalive; `start()` may wait for most of `start_timeout`.
-- Not yet covered: JSON value exactness.
 
 ## 13. Open for review
 
 1. **Fixed values.** Section 3 lists them. Should any be in `Config`?
-2. **Exact types from main.** `numeric`, timestamps, dates and times are in. JSON is the last of #43.
+2. **Exact types from main.** Done: `numeric`, timestamps, dates and times are held as Postgres holds them, and JSON is returned byte for byte. Comparing JSON (main's `jsonb` equality) is left out.
 3. **Idle start.** Should `start()` ask the server for a keepalive so an idle database is ready at once?

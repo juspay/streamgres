@@ -269,3 +269,25 @@ async fn floats_are_served_as_postgres_sends_them() {
     until_memory(&lib, Sql::new(sql), &postgres(&dsn, sql).await).await;
     clean(lib, &dsn, "val_float").await;
 }
+
+// A json column is sent as it was written, a jsonb column in its one spelling; both whether the row was loaded or arrived by the feed.
+#[tokio::test(flavor = "multi_thread")]
+async fn json_is_served_as_postgres_sends_it() {
+    let Some(dsn) = support::pg_dsn("values scenario") else { return };
+    let _serial = SERIAL.lock().await;
+    let tables = r#"CREATE TABLE val_json.docs (id int8 PRIMARY KEY, j json, b jsonb);
+        INSERT INTO val_json.docs VALUES
+          (1, '{"b": 1,   "a": [1, 2.50, "x"]}', '{"b": 1,   "a": [1, 2.50, "x"]}'),
+          (2, '{"k": 1, "k": 2}', '{"k": 1, "k": 2}'),
+          (3, '"café"', '"café"'),
+          (4, 'null', 'null'),
+          (5, NULL, NULL);"#;
+    let lib = prepare(&dsn, "val_json", tables).await;
+    let sql = "SELECT id, j, b FROM val_json.docs ORDER BY id";
+    until_memory(&lib, Sql::new(sql), &postgres(&dsn, sql).await).await;
+    let write = r#"INSERT INTO val_json.docs VALUES (6, '{ "z" :0, "y":1e3 }', '{ "z" :0, "y":1e3 }');
+        UPDATE val_json.docs SET j = '[ 1,2 ]', b = '[ 1,2 ]' WHERE id = 1;"#;
+    admin(&dsn).await.batch_execute(write).await.expect("write");
+    until_memory(&lib, Sql::new(sql), &postgres(&dsn, sql).await).await;
+    clean(lib, &dsn, "val_json").await;
+}

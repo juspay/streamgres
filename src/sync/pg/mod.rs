@@ -1113,12 +1113,7 @@ fn decode_row(
     Ok((key, DataFrameRow::from(data)))
 }
 
-/// One column of a result row in its text form, decoded by the cast its
-/// declared type was read with ([`sql::select_expr`]): a time column
-/// arrives as its epoch milliseconds, a JSON column as the text of its
-/// `jsonb` (kept in the standard form, [`text::standard_json`]), a list
-/// or map column as JSON text, the rest in Postgres's text form for the
-/// cast type.
+/// One column of a result row in its text form, decoded by the cast its declared type was read with ([`sql::select_expr`]): a time column as Postgres's own integer, a JSON column as Postgres's own text of it, a list or map column as JSON text, the rest in Postgres's text form for the cast type.
 fn decode_text(text: &str, declared: &ValueType) -> Result<Value, StorageError> {
     let unreadable = || StorageError(format!("`{text}` is not a {declared:?}"));
     Ok(match declared {
@@ -1128,8 +1123,7 @@ fn decode_text(text: &str, declared: &ValueType) -> Result<Value, StorageError> 
         ValueType::Time => Value::Time(Time(text.parse().map_err(|_| unreadable())?)),
         ValueType::Float => Value::Float(text.parse().map_err(|_| unreadable())?),
         ValueType::Numeric => Value::Numeric(Numeric::parse(text).map_err(|_| unreadable())?),
-        ValueType::Json => Value::String(text::standard_json(text).into_owned()),
-        ValueType::String | ValueType::Map(_, _) => Value::String(text.to_owned()),
+        ValueType::String | ValueType::Json | ValueType::Map(_, _) => Value::String(text.to_owned()),
         ValueType::List(inner) => text::json_list(text, inner),
         ValueType::Bool => Value::Bool(match text {
             "t" | "true" => true,

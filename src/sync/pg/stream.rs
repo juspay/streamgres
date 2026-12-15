@@ -84,10 +84,6 @@ type Decoded = Event<BinaryValueTraitOff, StreamingValueTraitOff>;
 /// column, in the relation's column order.
 type Columns = TupleData<BinaryValueTraitOff>;
 
-/// The type of a `json` column as a relation message names it. Its cells
-/// arrive as the text that was stored, where a `jsonb` column's arrive as
-/// the one text `jsonb` writes.
-const JSON_OID: i32 = 114;
 
 /// How long a poll waits for the feed to reach the server's position
 /// before failing.
@@ -130,12 +126,9 @@ struct Relation {
     columns: Vec<Described>,
 }
 
-/// One column of a published table as the feed described it: its name,
-/// and whether it is a `json` column, whose cells are rewritten into the
-/// standard form as they are decoded.
+/// One column of a published table as the feed described it.
 struct Described {
     name: ColumnName,
-    plain_json: bool,
 }
 
 /// The mapping of decoded messages onto catalog writes: the catalog, the
@@ -252,7 +245,6 @@ impl Decoder {
                         .iter()
                         .map(|column| Described {
                             name: ColumnName::from(column.name.as_str()),
-                            plain_json: column.oid == JSON_OID,
                         })
                         .collect(),
                 },
@@ -1102,9 +1094,6 @@ fn image(
         };
         let value = match column {
             TupleDataColumn::PGNull => Value::Null,
-            TupleDataColumn::Value(text) if described.plain_json => {
-                Value::String(super::text::json_as_jsonb(text))
-            }
             // Shortest text names a float4 exactly, but not the float8 nearest to it.
             TupleDataColumn::Value(text) if declared.type_oid == super::binary::oid::FLOAT4 => {
                 let narrow: f32 = text
@@ -1139,16 +1128,14 @@ fn image(
     Ok(DataFrameRow::from(RowData::partial(data)))
 }
 
-/// Convert one text value by its declared type; a `jsonb` cell is kept in
-/// the standard form, as a read keeps it.
+/// Convert one text value by its declared type; a JSON cell is kept as Postgres wrote it.
 fn convert(raw: &str, declared: &ValueType) -> Result<Value, StorageError> {
     let unreadable = || StorageError(format!("`{raw}` is not a {declared:?}"));
     Ok(match declared {
         ValueType::Int => Value::Int(raw.parse().map_err(|_| unreadable())?),
         ValueType::Float => Value::Float(raw.parse().map_err(|_| unreadable())?),
         ValueType::Numeric => Value::Numeric(Numeric::parse(raw).map_err(|_| unreadable())?),
-        ValueType::Json => Value::String(super::text::standard_json(raw).into_owned()),
-        ValueType::String | ValueType::Map(_, _) => Value::String(raw.to_owned()),
+        ValueType::String | ValueType::Json | ValueType::Map(_, _) => Value::String(raw.to_owned()),
         ValueType::List(inner) => super::text::array_literal(raw, inner),
         ValueType::Timestamp => Value::Timestamp(super::text::timestamp(raw).ok_or_else(unreadable)?),
         ValueType::Day => Value::Day(super::text::day(raw).ok_or_else(unreadable)?),

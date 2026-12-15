@@ -1345,7 +1345,6 @@ dependencies = [
  "diesel",
  "fallible-iterator",
  "log",
- "memchr",
  "once_cell",
  "pgoutput",
  "pgwire-replication",

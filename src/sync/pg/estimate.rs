@@ -247,11 +247,10 @@ impl Building<'_> {
     /// The index of `filter`'s estimate over `table`, adding the statement
     /// the first time.
     fn statement(&mut self, table: &str, filter: &Where) -> Result<usize, String> {
-        let declared = self
-            .catalog
+        self.catalog
             .table(table)
             .ok_or_else(|| format!("table `{table}` is not in the catalog"))?;
-        let statement = sql::explain_sql(table, declared, filter);
+        let statement = sql::explain_sql(table, filter);
         if let Some(&index) = self.index.get(&statement) {
             return Ok(index);
         }

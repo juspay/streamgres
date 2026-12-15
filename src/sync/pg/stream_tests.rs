@@ -223,12 +223,9 @@ fn a_watching_decoder_stops_on_a_changed_table_shape() {
     assert!(elsewhere.is_ok(), "a schema not watched is ignored");
 }
 
-/// A JSON cell is decoded into the standard form whichever kind of
-/// column holds it: a `jsonb` cell loses a padded fraction, a `json`
-/// cell is rewritten as its `jsonb` would read; both are then the text
-/// a read of the same row returns and a literal is written as.
+/// A JSON cell is kept as the feed sent it, whichever kind of column holds it: a `json` cell as written, a `jsonb` cell in its one spelling.
 #[test]
-fn json_cells_are_decoded_into_the_standard_form() {
+fn json_cells_are_kept_as_postgres_wrote_them() {
     let catalog = Arc::new(Catalog::new(vec![DbTable::new(
         "docs",
         ["id"],
@@ -239,38 +236,20 @@ fn json_cells_are_decoded_into_the_standard_form() {
         ],
     )]));
     let mut decoder = Decoder::new(catalog);
+    let plain = "{ \"bb\":\"1.0\",\"a\":1.50, \"a\":15e-1 }";
     let events = vec![
         begin(),
-        relation(
-            7,
-            "docs",
-            &[("id", 20), ("binary", 3802), ("plain", JSON_OID)],
-        ),
-        insert(
-            7,
-            &[
-                "1",
-                "{\"a\": 1.50, \"bb\": \"1.0\"}",
-                "{ \"bb\":\"1.0\",\"a\":1.50, \"a\":15e-1 }",
-            ],
-        ),
-        insert(7, &["2", "2.0", "2.0"]),
+        relation(7, "docs", &[("id", 20), ("binary", 3802), ("plain", 114)]),
+        insert(7, &["1", "{\"a\": 1.50, \"bb\": \"1.0\"}", plain]),
         commit("0/10"),
     ];
     let transactions: Vec<Transaction> = events
         .into_iter()
         .filter_map(|event| decoder.absorb(event).unwrap())
         .collect();
-    let rows: Vec<&DataFrameRow> = transactions[0]
-        .writes
-        .iter()
-        .map(|write| write.new_row_image().unwrap())
-        .collect();
-    let standard = Value::String("{\"a\": 1.5, \"bb\": \"1.0\"}".into());
-    assert_eq!(rows[0].data["binary"], standard);
-    assert_eq!(rows[0].data["plain"], standard);
-    assert_eq!(rows[1].data["binary"], Value::String("2".into()));
-    assert_eq!(rows[1].data["plain"], Value::String("2".into()));
+    let row = transactions[0].writes[0].new_row_image().unwrap();
+    assert_eq!(row.data["binary"], Value::String("{\"a\": 1.50, \"bb\": \"1.0\"}".into()));
+    assert_eq!(row.data["plain"], Value::String(plain.into()));
 }
 
 /// An `UPDATE` whose `name` PostgreSQL sent as unchanged (a large

@@ -153,8 +153,8 @@ fn text_columns_decode_by_declared_type() {
     );
     assert_eq!(
         decode_text("{\"a\": 1.50}", &ValueType::Json).unwrap(),
-        Value::String("{\"a\": 1.5}".into()),
-        "a JSON cell is kept in the standard form"
+        Value::String("{\"a\": 1.50}".into()),
+        "a JSON cell is kept as Postgres wrote it"
     );
     assert!(decode_text("x", &ValueType::Int).is_err());
 }
