@@ -41,6 +41,10 @@ pub enum Value {
     Time(super::Time),
 }
 
+// Every held cell is a Value, so a variant that grows it grows all memory; the HashMap of `Map` sets the size today.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Value>() == 56);
+
 /// The static type of a [`Value`], used to describe columns in a schema.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ValueType {
