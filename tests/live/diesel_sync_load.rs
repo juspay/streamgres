@@ -91,10 +91,10 @@ fn sync_diesel_reads_need_no_runtime() {
     };
     let direct: Vec<Ticket> = team().load(&mut conn).expect("Diesel's own read");
 
-    // The first read registers the query and Postgres answers it.
+    // The first read registers the query and waits for its rows to load.
     let (first, trace) = team().load_live::<Ticket>(&lib).with_trace().wait();
     assert_eq!(first.expect("first read"), direct);
-    assert_ne!(trace.expect("a trace").served, Served::Memory);
+    assert_eq!(trace.expect("a trace").served, Served::Memory);
 
     // Then memory does, on this thread.
     let until_memory = |want: &dyn Fn(&[Ticket]) -> bool| {

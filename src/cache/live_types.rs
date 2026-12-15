@@ -154,16 +154,18 @@ async fn custom_type_binds_keep_their_oid_on_the_default_pool() {
         &dsn,
         "lib_oid",
         "CREATE TYPE lib_oid.state AS ENUM ('open', 'closed');
-         CREATE TABLE lib_oid.t (id bigint PRIMARY KEY, state lib_oid.state NOT NULL);
-         INSERT INTO lib_oid.t VALUES (1, 'open'), (2, 'closed');",
+         CREATE TABLE lib_oid.t (id bigint PRIMARY KEY, state lib_oid.state NOT NULL, note text NOT NULL);
+         INSERT INTO lib_oid.t VALUES (1, 'open', 'a'), (2, 'closed', 'b');",
     )
     .await;
     let lib = start(&dsn, "lib_oid").await;
     let (state, _) = lib
         .type_oids("state", Some("lib_oid"))
         .expect("the enum's OIDs");
-    let sql = Sql::new("SELECT id FROM lib_oid.t WHERE state = $1")
-        .bind_raw(state, Some(b"open".to_vec()));
+    // A bind over the evaluation budget sends the read to the fallback.
+    let sql = Sql::new("SELECT id FROM lib_oid.t WHERE state = $1 AND note <> $2")
+        .bind_raw(state, Some(b"open".to_vec()))
+        .bind("x".repeat(2 << 20));
 
     let (read, trace) = lib.load_live(sql).with_trace().await;
     assert_eq!(trace.served, Served::Postgres, "{trace}");

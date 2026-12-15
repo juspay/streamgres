@@ -42,12 +42,20 @@ fn loading_and_settling_reads_extend_retention() {
     ));
     assert_eq!(state.entries[&id].ttl(), Ttl::Forever);
     state.entries.get_mut(&id).unwrap().usage = Arc::new(state::Usage::new(0, Ttl::Immediate));
-    state.entries.get_mut(&id).unwrap().fill = Fill::Settling(Instant::now());
+    state.entries.get_mut(&id).unwrap().fill = Fill::Settling(Instant::now(), Some(Vec::new()));
+    assert!(
+        !matches!(
+            cache.look(&state, &select, &version, Ttl::Forever, None),
+            Ok(Found::Filling)
+        ),
+        "a query settling for less than max_lag answers with its rows as they last were exact"
+    );
+    assert_eq!(state.entries[&id].ttl(), Ttl::Forever);
+    state.entries.get_mut(&id).unwrap().fill = Fill::Settling(Instant::now(), None);
     assert!(matches!(
         cache.look(&state, &select, &version, Ttl::Forever, None),
-        Err(Refusal::NotReady(_))
+        Ok(Found::Filling)
     ));
-    assert_eq!(state.entries[&id].ttl(), Ttl::Forever);
 }
 
 #[test]

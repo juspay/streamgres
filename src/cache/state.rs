@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use super::config::Ttl;
 use super::engine::Engine;
@@ -54,9 +54,8 @@ pub(super) enum Fill {
     /// Its first rows have not all arrived; since when.
     Pending(Instant),
     Ready,
-    /// A change left its rows incomplete until a storage read lands;
-    /// since when.
-    Settling(Instant),
+    /// A change left its rows incomplete until a storage read lands; since when, and the changes held back so reads see the rows as they last were exact (`None` once they are applied early).
+    Settling(Instant, Option<Vec<(QueryPart, DataFrameOperation)>>),
 }
 
 /// One statement shape's projection of a query's ordered rows.
@@ -208,6 +207,8 @@ pub(super) struct Shared {
     epoch: AtomicU64,
     wait_gate: Mutex<()>,
     changed: Condvar,
+    /// Wakes the reads waiting on Streamgres's runtime at every change of the state.
+    wakes: watch::Sender<()>,
     pub parsed: ParseMemo,
     pub counters: Counters,
     pub config: CacheConfig,
@@ -267,6 +268,7 @@ impl Shared {
             epoch: AtomicU64::new(0),
             wait_gate: Mutex::new(()),
             changed: Condvar::new(),
+            wakes: watch::channel(()).0,
             parsed: ParseMemo::new(),
             counters: Counters::default(),
             config,
@@ -322,6 +324,12 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.epoch.fetch_add(1, Ordering::Release);
         self.changed.notify_all();
+        self.wakes.send_replace(());
+    }
+
+    /// A receiver that sees every change of the state from now on, for a read awaiting one.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.wakes.subscribe()
     }
 
     /// Milliseconds since the cache started: the clock of
@@ -612,9 +620,8 @@ impl State {
             .entries
             .iter()
             .filter(|(_, entry)| match &entry.fill {
-                // Reads use fallback while filling or settling. Keep a live
-                // fill until it completes; drop one that has become stuck.
-                Fill::Pending(since) | Fill::Settling(since) => since.elapsed() > stuck,
+                // Keep a live fill until it completes; drop one that has become stuck.
+                Fill::Pending(since) | Fill::Settling(since, _) => since.elapsed() > stuck,
                 Fill::Ready => {
                     now.saturating_sub(entry.usage.last_read.load(Ordering::Relaxed))
                         > entry.usage.ttl.load(Ordering::Relaxed)
@@ -733,8 +740,11 @@ impl State {
             }
             Event::Hydrated(subs) => {
                 for sub in subs {
-                    if let Some(entry) = self.entry_mut(sub) {
-                        entry.fill = Fill::Ready;
+                    if let Some(&id) = self.by_sub.get(&sub) {
+                        self.release(id, config);
+                        if let Some(entry) = self.entries.get_mut(&id) {
+                            entry.fill = Fill::Ready;
+                        }
                     }
                 }
             }
@@ -743,7 +753,7 @@ impl State {
                     if let Some(entry) = self.entry_mut(sub)
                         && matches!(entry.fill, Fill::Ready)
                     {
-                        entry.fill = Fill::Settling(Instant::now());
+                        entry.fill = Fill::Settling(Instant::now(), Some(Vec::new()));
                     }
                 }
             }
@@ -864,10 +874,7 @@ impl State {
     ) -> Vec<SubId> {
         let mut ended = Vec::new();
         for delta in updates {
-            let added = match &delta.op {
-                DataFrameOperation::Add(_, row) => Some((Arc::new(row.clone()), row_bytes(row))),
-                DataFrameOperation::Delete(..) => None,
-            };
+            let added = added(&delta.op);
             for target in delta.targets() {
                 let Some(id) = self.by_sub.get(&target.sub).copied() else {
                     continue;
@@ -875,47 +882,90 @@ impl State {
                 let Some(entry) = self.entries.get_mut(&id) else {
                     continue;
                 };
-                let before = entry.bytes;
-                let replaced = match (&delta.op, &added) {
-                    (DataFrameOperation::Add(key, _), Some((row, bytes))) => {
-                        entry.bytes = entry.bytes.saturating_add(*bytes);
-                        entry
-                            .parts
-                            .entry(target.part)
-                            .or_default()
-                            .insert(key.clone(), row.clone())
+                if let Fill::Settling(_, Some(staged)) = &mut entry.fill {
+                    staged.push((target.part, delta.op.clone()));
+                    if staged.len() > config.max_rows_per_query {
+                        self.release(id, config);
                     }
-                    (DataFrameOperation::Delete(key, _), _) => entry
-                        .parts
-                        .get_mut(&target.part)
-                        .and_then(|rows| rows.remove(key)),
-                    (DataFrameOperation::Add(..), None) => continue,
-                };
-                if let Some(old) = replaced {
-                    entry.bytes = entry.bytes.saturating_sub(row_bytes(&old));
+                    continue;
                 }
-                let projected: usize = entry
-                    .projected
-                    .iter()
-                    .map(Kept::bytes)
-                    .sum::<usize>()
-                    .saturating_add(entry.ordered_bytes());
-                entry.bytes = entry.bytes.saturating_sub(projected);
-                entry.ordered = None;
-                entry.ordered_by = None;
-                entry.projected.clear();
-                entry.generation += 1;
-                if entry.bytes > config.max_entry_bytes {
-                    self.overweight.push(id);
-                }
-                self.bytes = self
-                    .bytes
-                    .saturating_sub(before)
-                    .saturating_add(entry.bytes);
+                self.change(id, target.part, &delta.op, added.as_ref(), config);
             }
             ended.extend(self.keep_within(config, counters));
         }
         ended
+    }
+
+    /// Applies the changes a settling entry held back, in order; its reads then wait for it to settle.
+    fn release(&mut self, id: u64, config: &CacheConfig) {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        let Fill::Settling(_, staged) = &mut entry.fill else {
+            return;
+        };
+        for (part, op) in staged.take().unwrap_or_default() {
+            self.change(id, part, &op, added(&op).as_ref(), config);
+        }
+    }
+
+    /// Applies one change to one part of an entry, keeping the byte counts.
+    fn change(
+        &mut self,
+        id: u64,
+        part: QueryPart,
+        op: &DataFrameOperation,
+        added: Option<&(Arc<DataFrameRow>, usize)>,
+        config: &CacheConfig,
+    ) {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        let before = entry.bytes;
+        let replaced = match (op, added) {
+            (DataFrameOperation::Add(key, _), Some((row, bytes))) => {
+                entry.bytes = entry.bytes.saturating_add(*bytes);
+                entry
+                    .parts
+                    .entry(part)
+                    .or_default()
+                    .insert(key.clone(), row.clone())
+            }
+            (DataFrameOperation::Delete(key, _), _) => entry
+                .parts
+                .get_mut(&part)
+                .and_then(|rows| rows.remove(key)),
+            (DataFrameOperation::Add(..), None) => return,
+        };
+        if let Some(old) = replaced {
+            entry.bytes = entry.bytes.saturating_sub(row_bytes(&old));
+        }
+        let projected: usize = entry
+            .projected
+            .iter()
+            .map(Kept::bytes)
+            .sum::<usize>()
+            .saturating_add(entry.ordered_bytes());
+        entry.bytes = entry.bytes.saturating_sub(projected);
+        entry.ordered = None;
+        entry.ordered_by = None;
+        entry.projected.clear();
+        entry.generation += 1;
+        if entry.bytes > config.max_entry_bytes {
+            self.overweight.push(id);
+        }
+        self.bytes = self
+            .bytes
+            .saturating_sub(before)
+            .saturating_add(entry.bytes);
+    }
+}
+
+/// The row an `Add` brings, shared by every entry it reaches, and what it weighs.
+fn added(op: &DataFrameOperation) -> Option<(Arc<DataFrameRow>, usize)> {
+    match op {
+        DataFrameOperation::Add(_, row) => Some((Arc::new(row.clone()), row_bytes(row))),
+        DataFrameOperation::Delete(..) => None,
     }
 }
 

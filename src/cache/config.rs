@@ -64,8 +64,7 @@ pub(crate) struct CacheConfig {
     pub max_rows_per_query: usize,
     /// The ttl of a read that names none.
     pub default_ttl: Ttl,
-    /// A query still loading after twice this is dropped as stuck, and
-    /// registered again by its next read.
+    /// How long a read waits for its query's rows to be exact; a query still loading after twice this is dropped as stuck.
     pub fill_timeout: Duration,
     /// How far behind the database the engine may be and still answer.
     pub max_lag: Duration,

@@ -167,3 +167,89 @@ fn notification_before_wait_is_not_lost() {
     shared.wait(seen, Duration::from_secs(1));
     assert!(at.elapsed() < Duration::from_millis(100));
 }
+
+/// A change of row `n` of the entry's main part, for `sub`.
+fn change(sub: SubId, n: i64, add: bool) -> Delta {
+    use crate::ivm::{Audience, Subs};
+    let key = DataFrameKey::new(HashMap::from([(
+        crate::model::ColumnName::from("id"),
+        Value::Int(n),
+    )]));
+    let row = DataFrameRow::from(HashMap::from([("id".into(), Value::Int(n))]));
+    Delta {
+        table: "t".into(),
+        op: if add {
+            DataFrameOperation::Add(key, row)
+        } else {
+            DataFrameOperation::Delete(key, row)
+        },
+        audiences: vec![Audience {
+            part: QueryPart::main(),
+            subs: Subs::One(sub),
+        }],
+    }
+}
+
+/// The ids an entry's main part holds, sorted.
+fn held(state: &State, id: u64) -> Vec<i64> {
+    let mut ids: Vec<i64> = state.entries[&id]
+        .parts
+        .get(&QueryPart::main())
+        .map(|rows| {
+            rows.keys()
+                .map(|key| match key.pkey_value["id"] {
+                    Value::Int(n) => n,
+                    ref other => panic!("an int id, got {other:?}"),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort_unstable();
+    ids
+}
+
+/// A settling entry keeps its rows as they last were exact, holding the changes back, and applies them in order once it settles.
+#[test]
+fn a_settling_entry_holds_its_changes_back_until_it_settles() {
+    let config = CacheConfig::default();
+    let shared = Shared::new(config.clone(), scripted());
+    let mut state = shared.write();
+    let (id, _) = state.add_entry(query(1), 8, 0, Ttl::Forever, "".into(), Arc::from([]));
+    let sub = SubId(id);
+    state.entries.get_mut(&id).unwrap().sub = Some(sub);
+    state.by_sub.insert(sub, id);
+    state.apply(&[change(sub, 1, true), change(sub, 2, true)], &config, &shared.counters);
+    state.absorb(Event::Hydrated(vec![sub]), &config, &shared.counters);
+    assert_eq!(held(&state, id), vec![1, 2]);
+
+    state.absorb(Event::Unsettled(vec![sub]), &config, &shared.counters);
+    let generation = state.entries[&id].generation;
+    state.apply(&[change(sub, 1, false), change(sub, 3, true)], &config, &shared.counters);
+    assert_eq!(held(&state, id), vec![1, 2], "reads see the rows as they last were exact");
+    assert_eq!(state.entries[&id].generation, generation);
+
+    state.absorb(Event::Hydrated(vec![sub]), &config, &shared.counters);
+    assert_eq!(held(&state, id), vec![2, 3], "settled, the held-back changes apply in order");
+    assert!(matches!(state.entries[&id].fill, Fill::Ready));
+}
+
+/// Changes held back past the row limit are applied at once, and the entry's reads wait for it to settle.
+#[test]
+fn a_settling_entry_applies_its_changes_once_they_pass_the_row_limit() {
+    let config = CacheConfig {
+        max_rows_per_query: 2,
+        ..CacheConfig::default()
+    };
+    let shared = Shared::new(config.clone(), scripted());
+    let mut state = shared.write();
+    let (id, _) = state.add_entry(query(1), 8, 0, Ttl::Forever, "".into(), Arc::from([]));
+    let sub = SubId(id);
+    state.entries.get_mut(&id).unwrap().sub = Some(sub);
+    state.by_sub.insert(sub, id);
+    state.absorb(Event::Hydrated(vec![sub]), &config, &shared.counters);
+    state.absorb(Event::Unsettled(vec![sub]), &config, &shared.counters);
+    let changes: Vec<Delta> = (1..=4).map(|n| change(sub, n, true)).collect();
+    state.apply(&changes, &config, &shared.counters);
+    assert_eq!(held(&state, id), vec![1, 2, 3, 4]);
+    assert!(matches!(state.entries[&id].fill, Fill::Settling(_, None)));
+}

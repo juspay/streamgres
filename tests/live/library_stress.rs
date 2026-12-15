@@ -701,6 +701,26 @@ async fn start_fails_clearly_on_a_bad_database_url() {
     }
 }
 
+// A column's value in the binary form Postgres sent it.
+struct Binary(Option<Vec<u8>>);
+
+impl<'a> tokio_postgres::types::FromSql<'a> for Binary {
+    fn from_sql(
+        _: &tokio_postgres::types::Type,
+        raw: &'a [u8],
+    ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Binary(Some(raw.to_vec())))
+    }
+    fn from_sql_null(
+        _: &tokio_postgres::types::Type,
+    ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Binary(None))
+    }
+    fn accepts(_: &tokio_postgres::types::Type) -> bool {
+        true
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn every_bind_type_and_row_accessor_agrees_between_postgres_and_memory() {
     let Some(dsn) = dsn() else { return };
@@ -732,35 +752,29 @@ async fn every_bind_type_and_row_accessor_agrees_between_postgres_and_memory() {
     let strings = Sql::new(format!("SELECT id FROM {schema}.k WHERE f = $1")).bind(String::from("y"));
     let none = Sql::new(format!("SELECT id FROM {schema}.k WHERE id = $1")).bind(99i64);
 
-    let mut answers = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let (read, trace) = lib.load_live(sql.clone()).with_trace().await;
-        let rows = read.expect("typed read");
-        let cells: Vec<Vec<Option<Vec<u8>>>> = rows
-            .iter()
-            .map(|row| (0..rows.columns().len()).map(|c| row.bytes(c).map(<[u8]>::to_vec)).collect())
-            .collect();
-        answers.push((trace.served, cells));
-        if trace.served == Served::Memory {
-            let names: Vec<&str> = rows.columns().iter().map(|column| column.name()).collect();
-            assert_eq!(names, ["id", "a", "b", "c", "d", "e", "f", "g"]);
-            let oids: Vec<u32> = rows.columns().iter().map(|column| column.type_oid()).collect();
-            assert_eq!(oids, [20, 21, 23, 700, 701, 16, 25, 25]);
-            assert_eq!((rows.len(), rows.is_empty()), (1, false));
-            assert!(rows.row(0).unwrap().bytes(7).is_none(), "NULL is None");
-            assert!(rows.row(0).unwrap().bytes(99).is_none(), "a missing column is None");
-            assert!(rows.row(1).is_none());
-            assert_eq!(rows.iter().len(), 1);
-            eprintln!("trace from memory prints: {trace}");
-            break;
-        }
-        assert!(Instant::now() < deadline, "never answered from memory");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let (first, last) = (&answers[0], answers.last().unwrap());
-    assert_eq!(first.0, Served::Postgres);
-    assert_eq!(first.1, last.1, "Postgres and memory return the same bytes");
+    let (read, trace) = lib.load_live(sql.clone()).with_trace().await;
+    assert_eq!(trace.served, Served::Memory, "the first read waits for its rows: {trace}");
+    let rows = read.expect("typed read");
+    let names: Vec<&str> = rows.columns().iter().map(|column| column.name()).collect();
+    assert_eq!(names, ["id", "a", "b", "c", "d", "e", "f", "g"]);
+    let oids: Vec<u32> = rows.columns().iter().map(|column| column.type_oid()).collect();
+    assert_eq!(oids, [20, 21, 23, 700, 701, 16, 25, 25]);
+    assert_eq!((rows.len(), rows.is_empty()), (1, false));
+    assert!(rows.row(0).unwrap().bytes(7).is_none(), "NULL is None");
+    assert!(rows.row(0).unwrap().bytes(99).is_none(), "a missing column is None");
+    assert!(rows.row(1).is_none());
+    assert_eq!(rows.iter().len(), 1);
+    eprintln!("trace from memory prints: {trace}");
+    let memory: Vec<Option<Vec<u8>>> = (0..rows.columns().len())
+        .map(|c| rows.row(0).unwrap().bytes(c).map(<[u8]>::to_vec))
+        .collect();
+    let direct = admin(&dsn)
+        .await
+        .query_one(&format!("SELECT id, a, b, c, d, e, f, g FROM {schema}.k WHERE id = 1"), &[])
+        .await
+        .unwrap();
+    let postgres: Vec<Option<Vec<u8>>> = (0..direct.len()).map(|c| direct.get::<_, Binary>(c).0).collect();
+    assert_eq!(memory, postgres, "Postgres and memory return the same bytes");
     assert_eq!(lib.load_live(strings).await.unwrap().len(), 1);
     assert!(lib.load_live(none).await.unwrap().is_empty());
     lib.shutdown().await;

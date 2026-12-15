@@ -625,6 +625,23 @@ impl Streamgres {
                 },
             },
         };
+        let refusal = match refusal {
+            Refusal::Filling => match self.await_rows(&sql, ttl).await {
+                Ok(rows) => return (Ok(rows), Served::Memory, None),
+                Err(Refusal::Filling) => {
+                    let reason = format!(
+                        "the query's rows were not ready within {:?}",
+                        self.inner.cache.fill_timeout()
+                    );
+                    return (Err(Error::NotReady(reason.clone())), Served::Failed, Some(reason));
+                }
+                Err(refusal) => match self.unsupported(refusal) {
+                    Ok(outcome) => return outcome,
+                    Err(refusal) => refusal,
+                },
+            },
+            refusal => refusal,
+        };
         if matches!(refusal, Refusal::NotReady(_))
             && let Err(admission) = self.validate_degraded(&sql).await
         {
@@ -703,8 +720,27 @@ impl Streamgres {
         (read, Some(trace))
     }
 
-    /// The rows from memory, or why not. A read of a query still loading
-    /// does not wait for it: the fallback answers it.
+    /// Waits up to `fill_timeout` for the query's rows to be exact and reads them from memory; `Filling` when they never were.
+    async fn await_rows(&self, sql: &Sql, ttl: Option<Ttl>) -> Result<Rows, Refusal> {
+        let deadline = Instant::now() + self.inner.cache.fill_timeout();
+        let mut changes = self.inner.cache.changes();
+        loop {
+            changes.borrow_and_update();
+            match self.read_cache(sql, ttl).await {
+                Err(Refusal::Filling) => {}
+                read => return read,
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return Err(Refusal::Filling);
+            };
+            match tokio::time::timeout(left, changes.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) | Err(_) => return Err(Refusal::Filling),
+            }
+        }
+    }
+
+    /// The rows from memory, or why not.
     async fn read_cache(&self, sql: &Sql, ttl: Option<Ttl>) -> Result<Rows, Refusal> {
         let reader = self.reader().await?;
         self.inner

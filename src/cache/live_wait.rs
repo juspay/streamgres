@@ -4,7 +4,7 @@
 //!
 //! Each read is wrapped in a future that counts its polls. A memory hit is
 //! ready on the first poll: no waker kept, no hop to Streamgres's runtime.
-//! A slow miss (a fallback read that waits on a table lock in Postgres) must take its
+//! A slow read (its query's first load waits on a table lock in Postgres) must take its
 //! time yet be polled only a few times: the caller slept until
 //! Streamgres's runtime woke it, instead of polling in a loop.
 //!
@@ -149,10 +149,9 @@ struct Waited {
     took: Duration,
 }
 
-/// Checks a slow miss: Postgres answered, it took its time, and the
-/// caller was polled only on wakes.
+/// Checks a slow read: memory answered once the rows loaded, it took its time, and the caller was polled only on wakes.
 fn assert_slept(how: &str, waited: &Waited) {
-    assert_eq!(waited.trace.served, Served::Postgres, "{how}: {}", waited.trace);
+    assert_eq!(waited.trace.served, Served::Memory, "{how}: {}", waited.trace);
     assert_eq!(waited.rows.len(), 1, "{how}");
     assert!(waited.took >= SLEEP, "{how}: took {:?}", waited.took);
     assert!(

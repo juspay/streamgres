@@ -56,6 +56,11 @@ async fn start(dsn: &str, schema: &str) -> Streamgres {
 }
 
 /// A connection holding an exclusive lock on `table` until it rolls back, so every read of the table waits.
+/// A bind value over the evaluation budget: a read carrying it is the fallback's.
+fn oversized() -> String {
+    "x".repeat(2 << 20)
+}
+
 async fn lock(dsn: &str, table: &str) -> tokio_postgres::Client {
     let client = admin(dsn).await;
     client
@@ -149,8 +154,8 @@ async fn a_query_is_loaded_kept_current_and_answered_from_memory() {
     assert_eq!(rows.len(), 2);
     assert_eq!(
         lib.status().fallbacks,
-        1,
-        "the first read goes to Postgres while the query loads"
+        0,
+        "the first read waits for the query to load, never Postgres"
     );
     let rows = until_memory(&lib, &by_merchant).await;
     assert_eq!(rows.columns()[0].name(), "id");
@@ -195,18 +200,16 @@ async fn a_query_is_loaded_kept_current_and_answered_from_memory() {
         (Some(12), Some("globex".into()))
     );
 
-    let fallbacks = lib.status().fallbacks;
     let amounts = Sql::new(
         r#"SELECT "payments"."amount" FROM "lib_live"."payments" WHERE "payments"."id" = $1"#,
     )
     .bind(10i64);
-    let rows = lib.load_live(amounts).await.expect("numeric read");
+    let (rows, trace) = lib.load_live(amounts).with_trace().await;
+    let rows = rows.expect("numeric read");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows.columns()[0].type_oid(), 1700, "Postgres's own numeric");
-    assert!(
-        lib.status().fallbacks > fallbacks,
-        "a numeric column is not held exactly, so Postgres answers"
-    );
+    assert_eq!(trace.served, Served::Memory, "a numeric column is held exactly: {trace}");
+    assert_eq!(lib.status().fallbacks, 0, "no read of this test reached Postgres");
 
     // Other tests in this file run their own engines on the same server.
     let instance = lib.status().slot;
@@ -387,16 +390,20 @@ async fn reads_are_traced_and_counted_in_the_status() {
     );
     let (rows, trace) = lib.load_live(codes.clone()).with_trace().await;
     assert_eq!(rows.expect("read").len(), 2);
+    assert_eq!(trace.served, Served::Memory, "the first read waits for the rows: {trace}");
+    assert_eq!(trace.rows, 2);
+    let large = Sql::new(r#"SELECT "rates"."id" FROM "lib_inspect"."rates" WHERE "rates"."code" <> $1"#)
+        .bind(oversized());
+    let (rows, trace) = lib.load_live(large).with_trace().await;
+    assert_eq!(rows.expect("read").len(), 2);
     assert_eq!(trace.served, Served::Postgres, "{trace}");
     assert!(
         trace
             .reason
             .as_deref()
-            .is_some_and(|reason| reason.contains("loading")),
+            .is_some_and(|reason| reason.contains("bind values exceed")),
         "{trace}"
     );
-    assert_eq!(trace.rows, 2);
-    until_memory(&lib, &codes).await;
     let (_, trace) = lib.load_live(codes.clone()).with_trace().await;
     assert_eq!(trace.served, Served::Memory, "{trace}");
     assert!(trace.reason.is_none(), "{trace}");
@@ -480,30 +487,33 @@ async fn cancelled_fallback_keeps_its_concurrency_permit() {
     prepare(
         &dsn,
         "lib_cancel",
-        "CREATE TABLE lib_cancel.t (id bigint PRIMARY KEY);",
+        "CREATE TABLE lib_cancel.t (id bigint PRIMARY KEY, name text);",
     )
     .await;
     let lib = start(&dsn, "lib_cancel").await;
     let held = lock(&dsn, "lib_cancel.t").await;
-    // A first read goes to Postgres, where the lock holds it; eight of them take every fallback turn.
+    // A read with an oversized bind goes to Postgres, where the lock holds it; eight of them take every fallback turn.
+    let fallback = |id: i64| {
+        Sql::new("SELECT id FROM lib_cancel.t WHERE id = $1 AND name <> $2")
+            .bind(id)
+            .bind(oversized())
+    };
     for id in 0..8 {
-        let read = lib.load_live(Sql::new(format!("SELECT id FROM lib_cancel.t WHERE id = {id}")));
+        let read = lib.load_live(fallback(id));
         assert!(
             tokio::time::timeout(Duration::from_millis(300), read)
                 .await
                 .is_err()
         );
     }
-    let busy = lib
-        .load_live(Sql::new("SELECT id FROM lib_cancel.t WHERE id = 99"))
-        .await;
+    let busy = lib.load_live(fallback(99)).await;
     assert!(
         matches!(busy, Err(Error::Busy)),
         "a cancelled read's origin task still owns its turn: {busy:?}"
     );
     held.batch_execute("ROLLBACK").await.expect("unlock");
     assert_eq!(
-        lib.load_live(Sql::new("SELECT id FROM lib_cancel.t WHERE id = 99"))
+        lib.load_live(fallback(99))
             .await
             .expect("turn returned")
             .len(),
@@ -729,9 +739,9 @@ async fn blocking_operations_work_on_a_current_thread_runtime() {
         .wait()
         .unwrap();
     let block = Sql::new("SELECT id FROM lib_block.t");
-    let (fallback, trace) = lib.load_live(block.clone()).with_trace().wait();
-    assert_eq!(fallback.unwrap().len(), 1);
-    assert_eq!(trace.served, Served::Postgres, "the first read waits on Postgres");
+    let (first, trace) = lib.load_live(block.clone()).with_trace().wait();
+    assert_eq!(first.unwrap().len(), 1);
+    assert_eq!(trace.served, Served::Memory, "the first read waits for its rows to load");
     let rows = lib.load_live(block).wait().unwrap();
     assert_eq!(rows.len(), 1);
     lib.shutdown().wait();
@@ -864,13 +874,13 @@ async fn fallback_timeouts_are_structured_in_the_public_error() {
     prepare(
         &dsn,
         "lib_origin",
-        "CREATE TABLE lib_origin.t (id bigint PRIMARY KEY);",
+        "CREATE TABLE lib_origin.t (id bigint PRIMARY KEY, name text);",
     )
     .await;
     let lib = start(&dsn, "lib_origin").await;
     let held = lock(&dsn, "lib_origin.t").await;
     let read = lib
-        .load_live(Sql::new("SELECT id FROM lib_origin.t"))
+        .load_live(Sql::new("SELECT id FROM lib_origin.t WHERE name <> $1").bind(oversized()))
         .await;
     assert!(
         matches!(read, Err(Error::Origin(SessionError::Timeout(_)))),

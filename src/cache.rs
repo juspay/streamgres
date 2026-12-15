@@ -69,9 +69,7 @@ pub(crate) enum Refusal {
     /// The engine cannot answer now: it is starting, restarting, behind
     /// the database, or the query's rows are not complete.
     NotReady(String),
-    /// The query's first rows have not all arrived yet: the read that
-    /// registered it, and every read until they have, goes to the
-    /// fallback.
+    /// The query's rows are not exact yet (loading, or settling for longer than `max_lag`): the read waits for them, never the fallback.
     Filling,
 }
 
@@ -81,7 +79,7 @@ impl std::fmt::Display for Refusal {
             Refusal::Unsupported(reason) => write!(f, "not supported by Streamgres: {reason}"),
             Refusal::Unavailable(reason) => write!(f, "not served from memory: {reason}"),
             Refusal::NotReady(reason) => write!(f, "the cache cannot answer now: {reason}"),
-            Refusal::Filling => write!(f, "the query is loading into memory"),
+            Refusal::Filling => write!(f, "the query's rows are not ready yet"),
         }
     }
 }
@@ -126,7 +124,7 @@ enum Found {
         ordered: Option<Arc<[crate::compose::Joined]>>,
         snapshot: Option<crate::compose::Snapshot>,
     },
-    /// The first rows have not all arrived.
+    /// The rows are not exact yet.
     Filling,
     /// No entry: the query is not kept.
     Absent,
@@ -181,6 +179,16 @@ impl Cache {
             .catalog()
             .ok()
             .map(|catalog| CatalogVersion::of(&catalog))
+    }
+
+    /// A receiver that sees every change of the cache's state from now on.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.shared.changes()
+    }
+
+    /// How long a read waits for its query's rows to be exact.
+    pub fn fill_timeout(&self) -> Duration {
+        self.shared.config.fill_timeout
     }
 
     /// The engine the cache runs.
@@ -571,11 +579,9 @@ impl Cache {
         }
         match &entry.fill {
             Fill::Pending(_) => return Ok(Found::Filling),
-            Fill::Settling(_) => {
-                return Err(Refusal::NotReady(
-                    "the query's rows are settling after a change".to_owned(),
-                ));
-            }
+            // A settling query answers with its rows as they last were exact, while those are recent enough.
+            Fill::Settling(since, Some(_)) if since.elapsed() <= self.shared.config.max_lag => {}
+            Fill::Settling(..) => return Ok(Found::Filling),
             Fill::Ready => {}
         }
         if select.projection == Projection::CountStar && select.nodes.len() == 1 {

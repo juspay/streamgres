@@ -206,7 +206,8 @@ Diesel reads continue to return `QueryResult`. Known SQLSTATE values map to the 
 
 ## 7. Fallback
 
-- Postgres answers every read memory cannot answer at run time (not ready, loading, budgets, values not yet encodable) over a checkout of Streamgres's pool. At most 8 run at once; a read waits up to 1 s for a turn (else `Error::Busy`) and takes up to 10 s (else `Error::Origin`). The rows are Postgres's own binary bytes.
+- A read of a query whose rows are not exact never goes to Postgres, which may be at a different state. A query loading for the first time is waited for, up to `fill_timeout` (5 s), then the read is `Error::NotReady`. A query settling after a change (a storage read out, such as a `LIMIT` window's refill) answers with its rows as they last were exact: the cache holds its changes back and applies them, in order, once it settles. Past `max_lag` settling, or past the row limit in held-back changes, they are applied and reads wait as for a first load. So a query's answers never go back in time and never show a state that did not exist.
+- Postgres answers every other read memory cannot answer at run time (not ready, budgets, values not yet encodable) over a checkout of Streamgres's pool. At most 8 run at once; a read waits up to 1 s for a turn (else `Error::Busy`) and takes up to 10 s (else `Error::Origin`). The rows are Postgres's own binary bytes.
 - An unsupported statement is always an error and never reaches Postgres; the trace says `Unsupported`.
 - A budget decides only whether memory answers, never whether a statement may reach Postgres. A statement whose bind values exceed the evaluation budget (the smaller of 1 MiB and 1/16 of the entry budget) is classified by its SQL shape, bind count and types, and the reader's permissions. Admission skips bound parsing for oversized values. The debug log still fingerprints the binds. Only an admitted statement falls back.
 
@@ -287,6 +288,7 @@ Brought in, because the library cannot run without them:
 | The publication check refuses partition names, row filters and column lists; unlogged tables are left out (from main's #48) | A partitioned table's result never changed, a filtered table was held incomplete, and an unlogged table made `start()` fail for good. |
 | Exact times (from main's #43) | Timestamps were held as milliseconds, so ordering and equality below a millisecond were wrong, and one `timestamp 'infinity'` kept its table from ever loading. Dates and times are now served from memory. |
 | The feed reads a `float4` as the `float4` its text names | Its shortest text widened as a `float8` named a different number, so every read of the column fell back after the first write. |
+| Reads wait for a loading query, and a settling query answers with its last exact rows | A read of either went to Postgres, which may be ahead of the cache, so one query's answers could go back in time, and differ from what `on_change` will describe. |
 | A window refills when held rows worsen in place past its frontier | Only a removal asked for a refill, so updates pushing rows down could leave a `LIMIT` query showing rows past better ones still in storage, answered from memory with no read out. Every shown top-`L` is now asserted exact whenever no read is out. |
 | `sync::pg::binary` for the exact types only | Decodes binds and encodes rows. |
 | Exact `numeric` (from main's #43) | A decimal literal is `numeric`, as in Postgres, so `= 0.3` no longer matched `0.30000000000000001` from memory; numeric results are served from memory instead of falling back. |
