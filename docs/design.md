@@ -144,6 +144,17 @@ A query is a tree of single-table queries; each edge joins a child to its parent
 
 The parser builds every inner edge driven from the parent; the planner (`sync::plan`) then picks each inner edge's driver from Postgres's estimates. A page that drives an inner edge is read in batches that double, dropping the rows the edge rejects.
 
+The join layer (`ivm::multi`) registers each node as one single-table part and keeps the tree's state around them:
+
+- Restriction: the driven part's filter carries `column IN set`, where the set is shared and owned by the tree. Writes on the driven table therefore route natively, and the layer only keeps counts. A value entering or leaving the set adds or removes one member, with nothing rebuilt.
+- An `EXISTS` leaf in a node's own `WHERE` places the restriction where the author wrote it, for example inside an `OR`; an edge no leaf names is conjoined at the top. When a value leaves, its held rows are checked against the filter again rather than deleted, so a row another branch admits stays.
+- Counts: for each edge and value, `left` counts driver rows, `shown` counts shown parent rows, and `matched` counts held child rows of an inner edge the main drives. Only zero crossings act: a value is fetched or pruned, children are admitted or retracted, and parent gates open or close. Arrivals and departures cascade down the tree by the same path.
+- Gates: a row is shown only under a shown parent, except under a RIGHT edge and at the root. An inner edge the main drives cannot restrict the main, so the leaf becomes a gate: a main row is shown while some held child row carries its value. A row acts on the edge above only while its own gate is open (it has risen). Existence flows up through open gates and visibility flows down through shown rows, so there is no cycle.
+- Exact and loose sets: the restriction is exact while the driver's set is complete. Under a page read in batches the edge is loose: the driven part keeps no `IN`, and a write carrying an unreferenced value makes the layer recall the driver's rows for it, so a gate that opens later is noticed. Under a page read whole the set keeps every value it ever saw.
+- Driven windows: a driven node with its own `LIMIT` means the best `n` per parent row, so it is fanned into one part per referenced value, each with its own window.
+- Sharing: subscriptions with an identical spec share one tree. Each operation is emitted once, carrying the tree's subscriber list by reference, so a write costs the same for one subscriber or ten thousand.
+- Order: registration runs post-order as reads land. A node registers once the children driving it are live, so it gets its whole set at once. Within a step, driven parts are forwarded before their drivers, so a prune never resurrects a row. An in-place change arrives as a delete and add pair and is diffed per edge, so a kept join value never crosses zero.
+
 ## Modules
 
 | Module | What it holds |

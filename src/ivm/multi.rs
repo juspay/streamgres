@@ -1,223 +1,4 @@
-//! Multi-table subscriptions: a tree of single-table parts joined by
-//! edges, maintained over the single-table engine, with one tree shared by
-//! every subscription that registers the same spec.
-//!
-//! A [`MultiTableReadQuery`] is a tree: every node is a single-table query,
-//! every edge a [`Join`], and a child is itself a full multi-table query.
-//! Each node registers as one inner single-table subscription — a *part*,
-//! addressed by its [`QueryPart`] path — and the client receives every
-//! operation tagged with its part, keeps one frame per part, and composes
-//! the join itself.
-//!
-//! # Driver and driven
-//!
-//! Every edge says who drives it ([`Join::driver`]): the driver's held
-//! rows decide which join values are *referenced*, and the driven side's
-//! part carries the restriction `driven_column IN <set>` inside its
-//! filter. An edge the main drives (LEFT, and the inner edge evaluated from
-//! the main) restricts the sub; an edge the sub drives (RIGHT, and the
-//! inner edge evaluated from the sub) restricts the main. Because the
-//! restriction lives inside the driven part's filter, writes on the driven
-//! table route natively through the single engine: a row matching the
-//! filter (restriction included) fires an `Add`, a held row moving out
-//! fires a `Delete` via membership, and an unreferenced row never fires at
-//! all. The join layer never inspects driven-side writes; it forwards them
-//! and keeps its counts. Everything the layer does follows from the edge's
-//! driver, its `is_inner`, the sub node's limit and, for a page, how the
-//! planner said to read it ([`MultiTableReadQuery::page`]); no planning
-//! happens here.
-//!
-//! The restriction is exact only while the driver's set is complete: a
-//! driver read whole, or a page read whole (whose set keeps every value
-//! it ever referenced: a row the page kept apart must still route the
-//! write that brings it back). An inner edge driven by a **page read in
-//! batches** is *loose*, and so is every inner edge the main drives below
-//! it: the page drops the rows its gate rejects and reads the rest batch
-//! by batch, so its set says nothing about the rows it has not read or
-//! has dropped, and the driven part registers its own filter with no
-//! `IN` for that edge (a driven part with a loose edge reads nothing at
-//! registration: its rows come from the narrowed reads its driver's
-//! references ask for). A write on the driven side then routes on the
-//! part's own filter, and the layer looks at the value it carries:
-//! referenced, and the row is handled as any other; unreferenced, the row
-//! is not held and the driver is asked for its rows with that value
-//! ([`MultiTableIVM::recall`]: one storage read of the page,
-//! [`SingleTableIVM::lookup`], landing the rows better than its frontier
-//! as candidates; a page read whole simply makes the rows it kept apart
-//! candidates again), so a gate that opens later is noticed. The same
-//! happens when a held sub row's own gate opens (its value's first match,
-//! [`MultiTableIVM::matched_in`]), since the page may have dropped other
-//! rows with that value while it held one.
-//!
-//! # Composite keys
-//!
-//! An edge may join on several columns at once: its columns are then
-//! composite names ([`ColumnName::composite`]), one per side, and the
-//! join value of a row is the list of its components
-//! ([`ColumnName::of`], folded like any equality key). Nothing here
-//! knows the difference: the counts, the sets, the leaves and the
-//! narrowed reads carry the composite name and the list value as they
-//! carry a column and a scalar, the single engine indexes and probes the
-//! key by computing it from each row, and storage renders it as a row
-//! constructor. A row with a `NULL` in any component has no key and
-//! joins nothing.
-//!
-//! # Set-valued leaves, placed
-//!
-//! The restriction's operand is a [`SharedSet`] owned by the tree and
-//! referenced by the part's filter. A zero crossing therefore adds or
-//! removes **one member** ([`SingleTableIVM::set_insert`] /
-//! [`SingleTableIVM::set_remove`]): the index files the leaf under that one
-//! value, the filter is untouched (it holds the same set), and nothing
-//! proportional to the set's size is rebuilt. Where the leaf sits is the
-//! author's choice: an `EXISTS` leaf in the node's own `WHERE`
-//! ([`ComparisonOperator::Exists`], naming one of the node's inner edges)
-//! is bound in place when the sub drives that edge, so `visibility =
-//! 'PUBLIC' OR EXISTS(...)` is one filter with the restriction inside its
-//! `OR`; an edge no leaf names is conjoined at the top. Edges bound by a
-//! leaf have a set of their own; unnamed edges driving one part on one
-//! column — a LEFT parent above it and a RIGHT child below it, both on
-//! `id` — share one set holding the **intersection** of their referenced
-//! values. When a value leaves a set the value's held rows are
-//! re-evaluated against the filter, not deleted outright, so a row another
-//! branch still admits stays.
-//!
-//! # The gates
-//!
-//! A row is *shown* (delivered to clients) only under a shown parent row:
-//! under every edge but a RIGHT one a child row is shown while at least
-//! one shown parent row carries its join value, under a RIGHT edge always
-//! (the child is preserved), and the root always. Per edge and per value
-//! the layer counts the shown parent rows; a crossing of that count admits
-//! (one `Add` each) or retracts (one `Delete` each) the child rows for the
-//! value, and each of those rows in turn is counted on the edges below it,
-//! so a chain of inner edges shows exactly the rows that reach the root.
-//! Held rows that are not shown still drive: a sub-driven inner child's
-//! rows are evaluated first and fill the parent's set whether or not the
-//! parent row that makes them visible has arrived.
-//!
-//! An inner edge the **main drives** cannot restrict the main's rows (the
-//! sub's values are not known before the main is read; the sub is narrowed
-//! to the main's values), so the main part registers its `WHERE` with the
-//! edge's `EXISTS` leaf taken as true and the leaf becomes a gate: a main
-//! row is shown while its `WHERE` holds with every `EXISTS` leaf read as
-//! "a held sub row carries this row's join value" (`matched`, counted per
-//! value as the sub's rows arrive and depart; unnamed, the test is
-//! conjoined). A crossing of that count re-evaluates the main rows
-//! carrying the value and admits or retracts them, cascading below as any
-//! other visibility change.
-//!
-//! **What a row counts for above it.** A held row of a gated node acts on
-//! the edge above its node only while its own gate is open: it is a
-//! *match* for the parent rows it gates, or, when its node drives that
-//! edge, a *reference* filling the parent's set. A user without a profile
-//! opens no ticket's gate and drives no ticket in, however long it is
-//! held; a private channel the reader is no participant of drives no
-//! conversation. The node records which of its rows have *risen*
-//! ([`Node::risen`]), so a row leaves exactly the counts it entered,
-//! whatever the counts read by the time it goes. Downwards a row
-//! references its join values as soon as it is held, gate open or not:
-//! those references are what fetches the sub rows its gate is decided by.
-//! Existence therefore flows leaves to root through open gates and
-//! visibility root to leaves through shown rows; a gate reads risen rows,
-//! never shown ones, so there is no cycle. A node that drives its parent
-//! is waited for until its gates are decided (its own rows and those of
-//! every node gating it have arrived), so the parent registers once,
-//! with the whole set.
-//!
-//! # A page under a gate
-//!
-//! A node with a `LIMIT` that drives an inner edge is a page of the rows
-//! *the edge admits*: `messages WHERE id = ? LIMIT 1` under the access
-//! rule's `EXISTS`, the latest conversation of each channel whose first
-//! message the reader may see. Its part registers as a page of the single
-//! engine ([`SingleTableIVM::register_page`]; see the `window` module):
-//! every held row the engine shows the layer is a **candidate** until the
-//! gate decides it, and a candidate references its sub rows as soon as it
-//! is held, so a whole batch is decided by one narrowed read per driven
-//! part. The layer tells the page as gates open and close
-//! ([`SingleTableIVM::admit`], [`SingleTableIVM::unadmit`]) and, once none
-//! of the tree's reads is out (until then a closed gate may be a sub row
-//! not yet fetched), which candidates the gate closed on
-//! ([`SingleTableIVM::finish_round`]): the page puts them aside — dropped,
-//! or kept apart by a page read whole — and, if fewer than `L` rows are
-//! admitted, takes the next batch, whose rows arrive here like any others
-//! and ask for their own sub rows; the next round follows when those reads
-//! have landed ([`MultiTableIVM::settle_pages`]). What a client is sent is
-//! the page's first `L` admitted rows: the layer keeps that **view** per
-//! page part ([`MultiTableIVM::views`]) and, at the end of every step,
-//! ships the difference ([`MultiTableIVM::sync_views`]) — the rows that
-//! entered it appear, with their children, the rows that left it vanish —
-//! so a page row's operations reach a client from there and nowhere else.
-//! The subscription is not hydrated while a round is under way.
-//!
-//! # Driven windows
-//!
-//! A driven sub node with an `ORDER BY` / `LIMIT` of its own means, as it
-//! does in the client's `related`, the best *n* rows **per parent row**: the
-//! latest three messages of every conversation, not three messages in
-//! all. Such a node registers no single part. It is *fanned*: one inner
-//! part per referenced join value, `child WHERE own_filter AND column =
-//! value ORDER BY … LIMIT n`, so every value has a window of its own
-//! maintained by the single engine like any other, refills included. A
-//! value entering the driver's set registers that value's part (its read
-//! lands like a registration's); a value leaving unregisters it, its held
-//! rows departing first. Every per-value part is addressed by the same
-//! [`QueryPart`], so the client sees one part whose rows happen to be
-//! windowed per parent. A sub node that drives its edge is read whole, so
-//! its limit is an ordinary window on that one part.
-//!
-//! # Sharing
-//!
-//! Subscriptions with an identical spec share one tree: one inner part
-//! per node, one set of edges and counts, one crossing per event. A later
-//! identical registration is served its snapshot from the shared parts'
-//! shown rows, and every operation a part produces is emitted **once**,
-//! for all the tree's subscribers together: it carries the tree's
-//! subscriber list by reference ([`Subs::Many`]), so a write costs the
-//! layer the same whether one subscription shares the tree or ten
-//! thousand do, and resolving the list to clients is the transport's
-//! work. The tree is dropped with its last subscriber.
-//!
-//! # Counts, crossings, cascades
-//!
-//! Per edge and per join value the layer keeps `left` (driver rows
-//! carrying the value), `shown` (shown parent rows carrying it) and, for
-//! an inner edge the main drives, `matched` (held sub rows carrying it).
-//! Only zero crossings of `left` act on the set: the value's driven rows
-//! are fetched (one narrowed storage query) or pruned from current data.
-//! Rows a fetch brings in are **arrivals** at the driven node and rows a
-//! prune removes are **departures**, and the driven node may itself drive
-//! further edges, so the same handling cascades down the tree — the
-//! recursion that makes nesting work with one code path. The rows of one
-//! join value are found through the value index the single engine keeps
-//! on every join column ([`SingleTableIVM::index_column`]), so a crossing
-//! costs the matches, not the part.
-//!
-//! # Order
-//!
-//! Registration is a post-order walk: the children that drive a node
-//! register first (their rows fill the sets it is restricted by), then the
-//! node, then the children it drives (restricted by its rows); during that
-//! walk crossings only fill sets, since every part is registered with its
-//! full set. A part's rows arrive when its storage read **lands**, some
-//! time after it is asked for, so the walk is driven by landings: a node
-//! registers once every child that drives it is *live* (its own read
-//! landed and nothing further out for it), and the children it drives
-//! register once it is live itself. A part served from a twin is live at
-//! once. Within one write, each part's native operations are forwarded
-//! with every **driven part before its driver** — because handling a
-//! driver's operation may prune the driven frame, and a stale driven
-//! operation forwarded after that prune would resurrect a row on the
-//! client. An in-place replacement arrives as an adjacent `Delete(old)` +
-//! `Add(new)` pair and is diffed per edge, so a rewrite that keeps a join
-//! value never swings its count through zero.
-//!
-//! Inner parts are ordinary subscriptions of the inner engine, addressed by
-//! the ids it hands out and looked up in a map; the reads they ask for
-//! surface through the inner engine's request list, and land back through
-//! [`MultiTableIVM::land_fetch`], which cascades the landed rows' arrivals
-//! exactly as it cascades a write's.
+//! Join trees over the single-table engine, one tree shared by every subscription with the same spec; how they are kept is in docs/design.md under Joins.
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -239,15 +20,7 @@ use crate::model::{
     SubId, TableName, Value, Where, WriteQuery,
 };
 
-/// One operation for one part of a tree, the join layer's own unit, folded
-/// per row before it leaves the engine ([`Delta`]).
-///
-/// - `subs`: who it is for: every subscriber of the tree, as the tree's
-///   shared list, or the one subscription a snapshot is served to.
-/// - `table`: the table the operation lands on.
-/// - `part`: which node of the tree produced it — kept beside the table
-///   because a self-join makes the table alone ambiguous.
-/// - `op`: the delta itself.
+/// One operation for one part of a tree, for the tree's shared subscriber list or the one subscription a snapshot serves.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MultiTableUpdate {
     pub subs: Subs,
@@ -256,28 +29,14 @@ pub struct MultiTableUpdate {
     pub op: DataFrameOperation,
 }
 
-/// Which shared set an edge restricts its driven part through: an edge
-/// bound by an `EXISTS` leaf, or fanning its child, has a set of its own;
-/// unnamed edges driving one part on one column share a set holding the
-/// intersection of their referenced values.
+/// Which shared set an edge restricts its driven part through: its own, or one intersected with other unnamed edges on the same column.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum LeafKey {
     Shared(QueryPart, ColumnName),
     Own(usize),
 }
 
-/// Per-edge counts by join value.
-///
-/// - `left`: how many driver rows carry the value; its zero crossings
-///   move the value in and out of the driven part's set.
-/// - `shown`: how many shown parent rows carry the value; its zero
-///   crossings admit and retract the child rows under a gating edge.
-/// - `matched`: how many held child rows carry the value, kept for an
-///   inner edge the main drives; its zero crossings admit and retract the
-///   parent rows the edge gates.
-///
-/// Entries leave the maps when they reach zero, so they only hold live
-/// values.
+/// Per-edge counts by join value: `left` for driver rows, `shown` for shown parent rows, `matched` for held child rows; zero entries are removed.
 #[derive(Default)]
 struct JoinKeyCounts {
     left: HashMap<Value, u64>,
@@ -285,30 +44,7 @@ struct JoinKeyCounts {
     matched: HashMap<Value, u64>,
 }
 
-/// One join edge of a registered tree, its direction made explicit
-/// through [`Edge::driven`].
-///
-/// - `leaf`: the set the edge's restriction reads.
-/// - `bound`: the `EXISTS` leaf in the parent's own filter this edge
-///   binds in place to its set, when the sub drives and the filter names
-///   it; otherwise the restriction is conjoined at the top.
-/// - `gate`: the `EXISTS` leaf in the parent's own filter this edge
-///   answers per row from its `matched` count, when the main drives an
-///   inner edge and the filter names it; unnamed, the test is conjoined.
-/// - `loose`: the driver is a page read in batches, or is itself driven
-///   through a loose edge, so the driven part carries no restriction for
-///   this edge (see the module docs).
-/// - `kept`: the driver is a page read whole, or is itself driven through
-///   a kept edge, so the driven part's `IN` keeps every value ever
-///   referenced: a value of a row the page kept apart, or of a row pruned
-///   below it, must still route the write that brings the row back.
-/// - `dropped`: for an edge a page read in batches drives, the join
-///   values (in `parent_column`) of the rows the page dropped as
-///   rejected — the only rows a recall of the page can bring back (a
-///   lookup lands nothing behind the page's frontier, and a row ahead of
-///   it is held or was dropped), so a write on the driven side with any
-///   other value is not looked up. Never emptied: a value dropped once
-///   costs a lookup that lands nothing at worst.
+/// One join edge of a tree: its set, the `EXISTS` leaf it binds or gates, whether its restriction is loose or kept, and the values a batched page dropped.
 struct Edge {
     driver: Driver,
     is_inner: bool,
@@ -351,21 +87,17 @@ impl Edge {
         }
     }
 
-    /// Whether the child's rows are shown only under a shown parent row
-    /// (every edge but a RIGHT one).
+    /// Whether the child's rows are shown only under a shown parent, true for every edge but a RIGHT one.
     fn gates_child(&self) -> bool {
         self.driver != Driver::Sub || self.is_inner
     }
 
-    /// Whether the parent's rows are shown only while a child row matches
-    /// them (an inner edge the main drives).
+    /// Whether the parent's rows are shown only while a child row matches them, an inner edge the main drives.
     fn gates_parent(&self) -> bool {
         self.driver == Driver::Main && self.is_inner
     }
 
-    /// How many held child rows carry `value`: the driver count when the
-    /// child drives, the matched count when the main does. What an
-    /// `EXISTS` leaf reads.
+    /// How many held child rows carry `value`, which is what an `EXISTS` leaf reads.
     fn child_count(&self, value: &Value) -> u64 {
         let counts = match self.driver {
             Driver::Sub => &self.counts.left,
@@ -374,8 +106,7 @@ impl Edge {
         counts.get(value).copied().unwrap_or(0)
     }
 
-    /// [`Edge::child_count`] for `row`'s value in `column`, the value
-    /// borrowed from the row; a missing column joins like `NULL` (never).
+    /// [`Edge::child_count`] for `row`'s value in `column`.
     fn child_count_of(&self, row: &DataFrameRow, column: &ColumnName) -> u64 {
         match column.of(&row.data) {
             Some(value) => self.child_count(&value),
@@ -384,22 +115,14 @@ impl Edge {
     }
 }
 
-/// The inner parts behind one node: none until registration reaches it,
-/// one for an ordinary node, one per referenced join value for a driven
-/// window (see the module docs).
+/// The inner parts behind a node: none yet, one, or one per referenced value for a driven window.
 enum Parts {
     Unregistered,
     One(SubId),
     Fan(HashMap<Value, SubId>),
 }
 
-/// One node of a registered tree: its inner parts (once registered),
-/// whether it is a driven window (`fanned`), whether its rows have all
-/// arrived (`live`), its place among the edges, the child edges that
-/// gate its own rows (`gates`, the inner edges it drives), how it is
-/// read when it is a page under a gate (`page`, `None` otherwise), and,
-/// for a gated node that acts on the edge above it, the keys of its rows
-/// currently counted there (`risen`: held, with the gate open).
+/// One node of a tree: its parts, whether it is fanned or live, its edges and gates, its page spec, and its rows that have risen.
 struct Node {
     parts: Parts,
     fanned: bool,
@@ -428,25 +151,7 @@ impl Node {
     }
 }
 
-/// One registered spec and every subscription sharing it.
-///
-/// - `spec`: the tree as registered.
-/// - `subscribers`: the subscription ids sharing it, in registration order,
-///   and `audience`, that list as every operation of the tree carries it
-///   (built when first needed, dropped when the subscribers change), so an
-///   operation costs the same for one subscriber and for ten thousand.
-/// - `nodes`: every part by path.
-/// - `edges`: every join edge; nodes refer to them by index.
-/// - `leaves`: the shared set behind each leaf, by [`LeafKey`].
-/// - `rank`: forwarding order of the parts, every driven part before its
-///   driver (see the module docs).
-/// - `post_order`: registration order of the parts, used to serve a later
-///   subscriber's snapshot.
-/// - `pages`: the parts that are pages under a gate (a finite limit and
-///   inner edges the node drives), whose rounds are settled once the
-///   tree's reads have landed.
-/// - `capped`: whether one of those pages has stopped reaching further
-///   (reported once, until none is capped again).
+/// One registered spec with its subscribers, nodes, edges, sets, forwarding and registration orders, and pages.
 struct Tree {
     spec: Rc<MultiTableReadQuery>,
     subscribers: Vec<SubId>,
@@ -460,51 +165,14 @@ struct Tree {
     capped: bool,
 }
 
-/// How many rounds of rejecting rows and showing more one step may take
-/// for one tree before the rest waits for the next step.
+/// How many settle rounds one step may run for a tree before the rest waits.
 const SETTLE_ROUNDS: usize = 64;
 
-/// The join layer's handle for one shared tree; unique for the life of
-/// the layer, never reused.
+/// The join layer's handle for one shared tree, never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct TreeId(u64);
 
-/// The join layer. Owns the inner [`SingleTableIVM`] exclusively, so its
-/// part ids cannot collide with anything registered from outside.
-///
-/// - `single`: the inner engine holding every part's routing and the
-///   shared per-table frames.
-/// - `trees`: tree id → the shared tree, and `by_spec` the tree of each
-///   registered spec (one lookup per registration).
-/// - `by_sub`: subscription id → the tree it subscribes to.
-/// - `next_sub`: the next subscription id to hand out; never reused.
-/// - `parts`: inner part id → (tree id, part), the reverse map every
-///   routed operation goes through.
-/// - `dirty`: the trees with a page under a gate whose rows moved or
-///   whose reads landed in this step, settled before the step returns, in
-///   the order queued; `queued` is the same set, so queuing a tree again
-///   costs a lookup.
-/// - `views`: for each inner part that is a page, the page's first `L`
-///   admitted rows as of the last sync, each with the image it was sent
-///   with and whether it is sent at all (under a shown parent row);
-///   `synced` the window version each view was last synced at
-///   ([`SingleTableIVM::window_version`]), so a page whose window has not
-///   changed since is not walked again.
-/// - `in_flight`: the rows the inner engine holds whose `Add` this layer
-///   has not reached yet within the step being forwarded.
-/// - `wanted`: the join values newly referenced in this step, per driven
-///   inner part and column, asked for in one narrowed read each when the
-///   step ends instead of one read per value.
-/// - `capped`: the subscriptions of trees a page of which has stopped
-///   reaching further, until [`Engine::take_capped`] takes them.
-/// - `cause`: what the operations being forwarded come from — a write, or
-///   a read a page asked for itself — and `landing`, the part whose read
-///   is landing, if one is; together they say whether a gate opening
-///   needs a recall (see [`Cause`]). `write_reads` are the narrowed reads
-///   a write provoked, still out.
-///
-/// The layer knows subscriptions, not clients: whose a subscription is,
-/// the transport keeps.
+/// The join layer, owning its single-table engine so part ids never collide, with its trees, page views, and the reads and values a step gathers.
 pub struct MultiTableIVM {
     single: SingleTableIVM,
     trees: IdMap<TreeId, Tree>,
@@ -523,42 +191,27 @@ pub struct MultiTableIVM {
     cause: Cause,
     landing: Option<SubId>,
     write_reads: HashSet<FetchId>,
-    /// The reads out across the windows of a node with one per parent
-    /// row ([`Self::lookup`]), by the node: such a read is issued on
-    /// behalf of one window and must land into the others even once that
-    /// window is gone.
+    /// Lookups across a node's per-parent windows, by node, so they land into the other windows even after the asking one is gone.
     lookups: HashMap<FetchId, (TreeId, QueryPart)>,
 }
 
-/// What a step's operations come from. A gate that opens under a
-/// **page**'s own reads (its snapshot, its refills, the narrowed reads
-/// those provoke) decides the rows that asked for them and needs no
-/// recall; a gate that opens under a **write** — the write itself, a
-/// lookup, or a read a write provoked, however many reads later — may
-/// concern rows the page dropped, which are recalled
-/// ([`MultiTableIVM::recall`]), except at the landing of the very read
-/// that edge asked for.
+/// What a step's operations come from, a write meaning a gate that opens may need its dropped driver rows recalled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cause {
     Page,
     Write,
 }
 
-/// One row of a page's view: the image it was last sent with, and
-/// whether it is sent at all — under a shown parent row; a row whose
-/// parent is not shown waits in the view for the parent.
+/// One row of a page's view: the image last sent, and whether it is sent under a shown parent.
 struct ViewRow {
     row: DataFrameRow,
     shown: bool,
 }
 
-/// The rows a lookup returned, sorted into the windows per parent row of
-/// the node it was asked for.
+/// A lookup's rows sorted into the per-parent windows of its node.
 type Sorted = Vec<(SubId, Vec<(DataFrameKey, DataFrameRow)>)>;
 
-/// Whether a held row of `part` has a shown parent: the root always, a
-/// child under a RIGHT edge always, a child under any other edge only
-/// while a shown parent row carries its join value.
+/// Whether a held row of `part` has a shown parent.
 fn under_shown_parent(tree: &Tree, part: &QueryPart, row: &DataFrameRow) -> bool {
     let node = &tree.nodes[part];
     let Some(edge) = node.parent.map(|edge| &tree.edges[edge]) else {
@@ -579,9 +232,7 @@ fn is_page(tree: &Tree, part: &QueryPart) -> bool {
     tree.nodes[part].page.is_some()
 }
 
-/// The inner part of `part` that holds `row`: its one part, or the
-/// per-value part of a fanned node for the row's fanning value; `None`
-/// while registration has not reached it.
+/// The inner part of `part` holding `row`.
 fn part_inner(tree: &Tree, part: &QueryPart, row: &DataFrameRow) -> Option<SubId> {
     let node = &tree.nodes[part];
     match &node.parts {
@@ -594,10 +245,7 @@ fn part_inner(tree: &Tree, part: &QueryPart, row: &DataFrameRow) -> Option<SubId
     }
 }
 
-/// Whether the gates of `node` let `row` through: true for a node with
-/// none; otherwise the node's own `WHERE` evaluated with every `EXISTS`
-/// leaf read as "a held child row carries this row's join value on that
-/// edge", and the unnamed gating edges conjoined.
+/// Whether `node`'s gates let `row` through, its `WHERE` evaluated with each `EXISTS` leaf read from the edge's child count.
 fn gate_open(tree: &Tree, node: &Node, row: &DataFrameRow) -> bool {
     if node.gates.is_empty() {
         return true;
@@ -626,9 +274,7 @@ fn gate_open(tree: &Tree, node: &Node, row: &DataFrameRow) -> bool {
     })
 }
 
-/// The row's value in `column` ([`ColumnName::of`]: a composite key's
-/// components as one list); a missing column, or a composite with a
-/// `NULL` component, joins like `NULL` (never).
+/// The row's join value in `column`, joining nothing when missing or holding a `NULL`.
 fn join_value(row: &DataFrameRow, column: &ColumnName) -> Value {
     column
         .of(&row.data)
@@ -711,10 +357,7 @@ fn build_tree(spec: Rc<MultiTableReadQuery>) -> Tree {
     tree
 }
 
-/// Add `spec`'s node at `part` and, recursively, its children, one edge
-/// per join in order. An inner edge the node's own filter names through
-/// an `EXISTS` leaf (the `i`-th inner edge) is bound in place when the
-/// sub drives it and gates the node's rows when the main does.
+/// Adds `spec`'s node and its children, binding or gating each inner edge the filter names by driver.
 fn add_node(tree: &mut Tree, spec: &MultiTableReadQuery, part: QueryPart, parent: Option<usize>) {
     let mut node = Node {
         parts: Parts::Unregistered,
@@ -786,14 +429,12 @@ fn windowed_limit(limit: u32) -> bool {
     limit > 0 && limit < u32::MAX
 }
 
-/// Whether `join`'s sub node is a driven window: the main drives it and
-/// it has a finite limit.
+/// Whether `join`'s sub is a driven window, driven by the main with a finite limit.
 fn fanned_child(join: &Join) -> bool {
     join.driver == Driver::Main && join.sub.main_table.limit != u32::MAX
 }
 
-/// Append the subtree at `part` in forwarding order: the subtrees this
-/// node drives first, the node, then the subtrees that drive it.
+/// Appends the subtree at `part` in forwarding order, driven subtrees first.
 fn forwarding_order(tree: &Tree, part: &QueryPart, out: &mut Vec<QueryPart>) {
     let node = &tree.nodes[part];
     for &edge in &node.children {
@@ -809,9 +450,7 @@ fn forwarding_order(tree: &Tree, part: &QueryPart, out: &mut Vec<QueryPart>) {
     }
 }
 
-/// Append the subtree at `part` in registration order: the subtrees that
-/// drive this node (which fill its sets) first, the node, then the
-/// subtrees it drives.
+/// Appends the subtree at `part` in registration order, driving subtrees first.
 fn registration_order(tree: &Tree, part: &QueryPart, out: &mut Vec<QueryPart>) {
     let node = &tree.nodes[part];
     for &edge in &node.children {
@@ -827,9 +466,7 @@ fn registration_order(tree: &Tree, part: &QueryPart, out: &mut Vec<QueryPart>) {
     }
 }
 
-/// Whether every edge reading `edge`'s set currently references `value`:
-/// the membership test of a shared leaf's intersection, trivially true for
-/// a set of the edge's own.
+/// Whether every edge reading `edge`'s set references `value`.
 fn referenced_by_all(tree: &Tree, edge: usize, value: &Value) -> bool {
     match &tree.edges[edge].leaf {
         LeafKey::Own(_) => true,
@@ -841,9 +478,7 @@ fn referenced_by_all(tree: &Tree, edge: usize, value: &Value) -> bool {
     }
 }
 
-/// What `part` does on each edge it touches: `(edge, drives, column)`
-/// where `drives` says whether the part is the edge's driver and `column`
-/// is the part's own join column on that edge.
+/// What `part` does on each edge it touches: whether it drives it, and its join column there.
 fn edge_steps(tree: &Tree, part: &QueryPart) -> Vec<(usize, bool, ColumnName)> {
     let node = &tree.nodes[part];
     node.children
@@ -856,11 +491,7 @@ fn edge_steps(tree: &Tree, part: &QueryPart) -> Vec<(usize, bool, ColumnName)> {
         .collect()
 }
 
-/// Whether `part` has everything that decides which of its rows count
-/// above it: its own rows have arrived and so have those of every node
-/// gating it, all the way down. A part that drives its parent is waited
-/// for until then, so the parent registers once with the whole set
-/// instead of fetching it value by value as the gates open.
+/// Whether `part` and every node gating it have all their rows, so its parent can register once with the whole set.
 fn settled(tree: &Tree, part: &QueryPart) -> bool {
     let node = &tree.nodes[part];
     node.live
@@ -870,9 +501,7 @@ fn settled(tree: &Tree, part: &QueryPart) -> bool {
             .all(|edge| settled(tree, &tree.edges[*edge].child))
 }
 
-/// The node still waiting to register that `part` going live may
-/// release: walking up through the edges `part`'s subtree gates, the
-/// first unregistered parent a settled node drives.
+/// The waiting parent that `part` going live may release.
 fn waiting_above(tree: &Tree, part: &QueryPart) -> Option<QueryPart> {
     let mut current = *part;
     loop {
@@ -907,11 +536,7 @@ fn acts_above(tree: &Tree, part: &QueryPart) -> bool {
     })
 }
 
-/// The edge above `part` when the part's rows act on it, with the part's
-/// join column and whether the part drives the edge (a sub-driven edge,
-/// whose set its values fill) or gates the parent (an inner edge the main
-/// drives, whose `matched` count they feed). A LEFT edge the main drives
-/// is acted on from above only.
+/// The edge above `part` that its rows act on, with its column and whether it drives or gates that edge.
 fn upward_edge(tree: &Tree, part: &QueryPart) -> Option<(usize, ColumnName, bool)> {
     let index = tree.nodes[part].parent?;
     let edge = &tree.edges[index];
@@ -924,8 +549,7 @@ fn upward_edge(tree: &Tree, part: &QueryPart) -> Option<(usize, ColumnName, bool
     }
 }
 
-/// The columns `part` joins on, each once: what the single engine indexes
-/// by value for the part's table.
+/// The columns `part` joins on, which the single engine indexes by value.
 fn join_columns(tree: &Tree, part: &QueryPart) -> Vec<ColumnName> {
     let mut columns: Vec<ColumnName> = Vec::new();
     for (_, _, column) in edge_steps(tree, part) {
@@ -936,8 +560,7 @@ fn join_columns(tree: &Tree, part: &QueryPart) -> Vec<ColumnName> {
     columns
 }
 
-/// `filter` with every `EXISTS` leaf that names nothing this node can
-/// honor (a leaf naming a non-inner edge, or no edge) made false.
+/// `filter` with every `EXISTS` leaf this node cannot honor made false.
 fn unbound_exists_false(filter: Where) -> Where {
     leaves_false(filter, &|condition| {
         condition.comparison_operator == ComparisonOperator::Exists
@@ -964,10 +587,7 @@ fn leaves_false(filter: Where, is_false: &dyn Fn(&Condition) -> bool) -> Where {
     }
 }
 
-/// Bring together, within one part of one tree, a row's `Delete` and the
-/// `Add` that follows it from another inner part (a row moving between
-/// the per-value parts of a fanned node): the `Add` is moved right behind
-/// the `Delete`, so the two are handled as one replacement.
+/// Moves an `Add` right behind the `Delete` of the same row from another per-value part, so a move is one replacement.
 fn pair_moves(tagged: &mut Vec<(TreeId, usize, QueryPart, SingleTableUpdate)>) {
     let mut index = 0;
     while index < tagged.len() {
@@ -1026,9 +646,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Whether a gate opening on `edge` needs the driver recalled: only
-    /// under a write ([`Cause::Write`]), and not at the landing of the
-    /// read the edge's driven part asked for.
+    /// Whether a gate opening on `edge` needs the driver recalled, only under a write.
     fn recalls(&self, tree_id: TreeId, edge: usize) -> bool {
         if self.cause != Cause::Write {
             return false;
@@ -1042,19 +660,14 @@ impl MultiTableIVM {
             .contains(&landing)
     }
 
-    /// The layer with `limit` as the most rows one batch of a page reads
-    /// ([`SingleTableIVM::with_row_limit`]).
+    /// The layer with `limit` as the most rows one batch of a page reads.
     #[cfg(feature = "internals")]
     pub fn with_row_limit(mut self, limit: usize) -> Self {
         self.single = self.single.with_row_limit(limit);
         self
     }
 
-    /// Whether a held row of `part` is shown to clients: under a shown
-    /// parent row ([`under_shown_parent`]) and, for a node that gates its
-    /// own rows, with its gate open; for a page under a gate, among the
-    /// rows of the page's view (its first `L` admitted rows, as last
-    /// synced).
+    /// Whether a held row of `part` is shown to clients.
     fn shown_in(
         &self,
         tree_id: TreeId,
@@ -1069,9 +682,7 @@ impl MultiTableIVM {
         self.visible(tree_id, part, key, row)
     }
 
-    /// Whether a held row of `part` would be shown under a shown parent:
-    /// its gate open; for a page, whether the row is sent (in the page's
-    /// view and under a shown parent — the view keeps that fact).
+    /// Whether a held row of `part` would be shown under a shown parent.
     fn visible(
         &self,
         tree_id: TreeId,
@@ -1090,9 +701,7 @@ impl MultiTableIVM {
         gate_open(tree, node, row)
     }
 
-    /// The rows of the page `part`'s views whose `column` is `value` and
-    /// that are sent or not as `shown` says, with the part holding each:
-    /// the page rows a parent row's showing or hiding concerns.
+    /// The rows of a page's views on `value`, sent or not as `shown` says, with the part holding each.
     fn view_rows(
         &self,
         tree_id: TreeId,
@@ -1143,16 +752,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Register a multi-table subscription, returning its engine id and
-    /// whatever of its initial snapshot is available at once, as
-    /// operations. Ids are handed out by the join layer and never reused;
-    /// the layer above maps a client's own ids to them. A spec already
-    /// registered by another subscription is shared: the new subscriber
-    /// joins that tree and is served the shared parts' current rows,
-    /// touching no storage (rows still on their way reach it as they land,
-    /// like every other subscriber's). A new spec registers its parts in
-    /// post-order as their reads land (see the module docs), so its
-    /// snapshot arrives through [`MultiTableIVM::land_fetch`].
+    /// Registers a join subscription, sharing an identical tree's rows at once or registering a new tree's parts as their reads land.
     pub fn register_query(&mut self, query: MultiTableReadQuery) -> (SubId, Vec<MultiTableUpdate>) {
         let sub = SubId(self.next_sub);
         self.next_sub += 1;
@@ -1209,16 +809,7 @@ impl MultiTableIVM {
         (sub, out)
     }
 
-    /// Register the subtree at `part` in post-order. Children that drive
-    /// the node and are not yet live are registered first and the node
-    /// waits for them: the last of them to go live comes back here through
-    /// [`Self::landed`]. With every such child live the node registers
-    /// itself with its full set restrictions — as a page when it is one
-    /// under a gate, and reading nothing when a loose edge drives it (its
-    /// rows are then fetched for the values already referenced); if its
-    /// rows are all at hand (a twin's) it is live at once, otherwise it
-    /// goes live when its read lands. The children it drives follow from
-    /// [`Self::landed`].
+    /// Registers the subtree at `part` once the children driving it are live, as a page or reading nothing when a loose edge drives it.
     #[allow(clippy::too_many_lines)]
     fn register_part(&mut self, tree_id: TreeId, part: QueryPart, out: &mut Vec<MultiTableUpdate>) {
         let (waiting, own, fanned, page, columns, loose) = {
@@ -1316,9 +907,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Register one inner part with the single engine: as a page read as
-    /// `page` says when the node is a page under a gate, as an ordinary
-    /// subscription otherwise.
+    /// Registers one inner part, as a page or an ordinary subscription.
     fn register_inner(
         &mut self,
         query: SingleTableReadQuery,
@@ -1333,10 +922,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Register the per-value part of a fanned node for `value`: the
-    /// node's own filter narrowed to `column = value`, with the node's
-    /// window (a page, when the node is one under a gate), read like any
-    /// registration; rows a twin holds arrive at once.
+    /// Registers a fanned node's part for `value`, its filter narrowed to `column = value`.
     fn register_value(
         &mut self,
         tree_id: TreeId,
@@ -1380,13 +966,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Unregister the per-value part of a fanned node for `value`,
-    /// letting its held rows depart first (their `Delete`s went out when
-    /// the value's last shown parent row left; a page's view is emptied
-    /// here). If the part's read was the last one the node was waiting
-    /// for, the node goes live here: the read will land into nothing, and
-    /// the registration walk below the node would otherwise never
-    /// continue.
+    /// Unregisters a fanned node's part for `value`, marking the node live if that part's read was the last it waited for.
     fn unregister_value(
         &mut self,
         tree_id: TreeId,
@@ -1448,10 +1028,7 @@ impl MultiTableIVM {
             })
     }
 
-    /// `part`'s rows have all arrived: mark it live, register the
-    /// children it drives (their sets are now filled by its rows), and, if
-    /// it drives its parent and the parent is still waiting, let the parent
-    /// try to register.
+    /// Marks `part` live, registers the children it drives, and releases a parent waiting on it.
     fn landed(&mut self, tree_id: TreeId, part: &QueryPart, out: &mut Vec<MultiTableUpdate>) {
         let (driven_children, waiting_parent) = {
             let Some(tree) = self.trees.get_mut(&tree_id) else {
@@ -1483,14 +1060,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Land the rows a part's storage read returned (brought up to the
-    /// engine's position by the runtime): merge them through the inner
-    /// engine, forward the resulting operations like a write's, letting
-    /// arrivals cascade down the tree (each may reference further join
-    /// values and ask for further reads), and, for each part the read
-    /// served that is not yet live and has no read left out, continue the
-    /// registration walk from it. A read for parts that are gone lands as
-    /// nothing.
+    /// Lands a part's read through the inner engine, forwarding and cascading its arrivals like a write's and continuing registration.
     #[cfg(feature = "internals")]
     pub fn land_fetch(
         &mut self,
@@ -1501,8 +1071,7 @@ impl MultiTableIVM {
         self.land_read(fetch, rows, worst.as_ref())
     }
 
-    /// [`MultiTableIVM::land_fetch`] with the read's own coverage (see
-    /// [`SingleTableIVM::land_read`]).
+    /// [`MultiTableIVM::land_fetch`] with the read's own coverage.
     pub fn land_read(
         &mut self,
         fetch: &Fetch,
@@ -1520,8 +1089,7 @@ impl MultiTableIVM {
             }
             None => self.single.land_read(fetch, rows, worst_read),
         };
-        // A row read stands in for the write whose image was partial: its
-        // row arrives as that write's would have, recalls included.
+        // A row read stands in for the write whose image was partial, recalls included.
         self.cause = match fetch.kind {
             FetchKind::Lookup | FetchKind::Row => Cause::Write,
             FetchKind::Narrowed if self.write_reads.remove(&fetch.id) => Cause::Write,
@@ -1557,11 +1125,7 @@ impl MultiTableIVM {
         out
     }
 
-    /// The rows of a lookup across a node's windows per parent row
-    /// ([`Self::lookup`]), sorted into those windows by the row's fanning
-    /// value (rows of a value no window is registered for are left out);
-    /// `None` for any other read. The node is the one the read was
-    /// recorded against, or the issuing window's for a read of its own.
+    /// The rows of a lookup across a node's per-parent windows, sorted into them.
     fn fanned_lookup(
         &self,
         fetch: &Fetch,
@@ -1593,10 +1157,7 @@ impl MultiTableIVM {
         Some(sorted)
     }
 
-    /// How the driven part of `edge` is restricted, as `(loose, kept)`:
-    /// loose, not at all; kept, by an `IN` whose values are never unfiled;
-    /// neither, by the ordinary `IN` of the referenced values (see
-    /// [`Edge`]).
+    /// How `edge`'s driven part is restricted, as `(loose, kept)`.
     fn restriction_of(&self, tree_id: TreeId, edge: usize) -> (bool, bool) {
         let e = &self.trees[&tree_id].edges[edge];
         (e.loose, e.kept)
@@ -1615,35 +1176,22 @@ impl MultiTableIVM {
         trees
     }
 
-    /// Take the storage reads the inner parts asked for since the last
-    /// call.
+    /// Takes the storage reads the inner parts asked for.
     pub fn take_requests(&mut self) -> Vec<Fetch> {
         self.single.take_requests()
     }
 
-    /// A part's registered filter: its own `WHERE` with every gate leaf
-    /// taken as true (its truth is a matter of visibility, decided per
-    /// row), every bound leaf replaced in place by its edge's set — or
-    /// taken as true for a loose edge, whose restriction the part does
-    /// not carry — one set-valued `IN` leaf conjoined per set the unnamed
-    /// edges driving it read (none for a loose edge), and any `EXISTS`
-    /// leaf left standing made false; `skip` leaves one edge out (a
-    /// fanned node's own, whose restriction is the per-value equality
-    /// instead).
+    /// A part's registered filter, gate leaves true, bound leaves replaced by their sets, and unnamed sets conjoined.
     fn restricted_filter(&self, tree_id: TreeId, part: &QueryPart, skip: Option<usize>) -> Where {
         self.filter_of(tree_id, part, skip, None)
     }
 
-    /// A part's registered filter with the restriction of `edge` — one
-    /// the part carries loosely or not at all — read as false: what a row
-    /// of the part must still satisfy to stay held once the edge stops
-    /// admitting its join value.
+    /// A part's filter with `edge`'s restriction read as false, what a row must still satisfy once the edge stops admitting its value.
     fn filter_without(&self, tree_id: TreeId, part: &QueryPart, edge: usize) -> Where {
         self.filter_of(tree_id, part, None, Some(edge))
     }
 
-    /// [`Self::restricted_filter`] with, optionally, one edge's
-    /// restriction read as false (`without`).
+    /// [`Self::restricted_filter`] with one edge's restriction optionally read as false.
     fn filter_of(
         &self,
         tree_id: TreeId,
@@ -1698,9 +1246,7 @@ impl MultiTableIVM {
         Where::And(parts)
     }
 
-    /// Remove a subscription. Its tree lives on while other subscriptions
-    /// share it; with the last one gone, every inner part and the join
-    /// state go too. Unknown ids are a no-op.
+    /// Removes a subscription, dropping its tree with the last subscriber.
     pub fn unregister_query(&mut self, sub: SubId) {
         let Some(tree_id) = self.by_sub.remove(&sub) else {
             return;
@@ -1728,10 +1274,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Route one write through the inner engine and forward the resulting
-    /// per-part operations to every subscriber of their tree, maintaining
-    /// the join state on the way (see the module docs for the order and
-    /// the replace-pair diffing).
+    /// Routes one write through the inner engine and forwards the operations to every subscriber of their trees.
     pub fn incremental_update(&mut self, write: &WriteQuery) -> Vec<MultiTableUpdate> {
         let applied = self.single.incremental_update(write);
         self.cause = Cause::Write;
@@ -1742,16 +1285,7 @@ impl MultiTableIVM {
         out
     }
 
-    /// Forward the inner engine's operations to the subscribers of their
-    /// trees, every driven part before its driver, diffing replace pairs
-    /// and cascading arrivals and departures. The inner engine has applied
-    /// the whole step before the first of its operations is handled here,
-    /// so until a row's `Add` is reached the row is *in flight*: held
-    /// below, not yet arrived here, and left out of what the counts'
-    /// crossings re-evaluate ([`Self::rows_of_value`]). A row moving
-    /// between two per-value parts of one node (its `Delete` from one, its
-    /// `Add` into the other) is one replacement, like a row rewritten in
-    /// place.
+    /// Forwards the inner engine's operations, driven parts before drivers, diffing replace pairs and cascading arrivals and departures.
     #[allow(clippy::too_many_lines)]
     fn forward(&mut self, applied: Vec<SingleTableUpdate>) -> Vec<MultiTableUpdate> {
         let mut tagged: Vec<(TreeId, usize, QueryPart, SingleTableUpdate)> = Vec::new();
@@ -1830,9 +1364,7 @@ impl MultiTableIVM {
         out
     }
 
-    /// The rows currently shown for one part of a subscription — key →
-    /// image, the client's view of the part; an inspection seam for tests
-    /// and debugging. `None` for unknown ids or parts.
+    /// The rows currently shown for one part of a subscription, for tests and debugging.
     #[cfg(feature = "internals")]
     pub fn rows_for(
         &self,
@@ -1862,9 +1394,7 @@ impl MultiTableIVM {
         self.single.stats()
     }
 
-    /// A subscription's tree in words, one line per part: what is behind
-    /// it (its inner parts, the rows each shows, whether a read is out)
-    /// and the counts on the edge above it. A test and debugging seam.
+    /// A subscription's tree in words, one line per part, for tests and debugging.
     #[cfg(feature = "internals")]
     pub fn describe(&self, sub: SubId) -> Vec<String> {
         let Some(tree) = self.by_sub.get(&sub).and_then(|id| self.trees.get(id)) else {
@@ -1928,16 +1458,7 @@ impl MultiTableIVM {
         )
     }
 
-    /// Check every tree's per-edge counts against the rows its parts
-    /// hold, returning one line per disagreement (none when the state is
-    /// consistent): `left` is the driver's rows per join value (for a
-    /// driving child, the rows that have risen), `matched` the risen child
-    /// rows of an inner edge the main drives, `shown` the shown parent
-    /// rows, `risen` exactly the held rows of a gated node whose gate is
-    /// open, and, once none of a tree's reads is out, each page decided
-    /// (no candidate left, every admitted row's gate open, every row kept
-    /// apart closed) with its view the first `L` admitted rows. A test
-    /// seam; nothing in the engine reads it.
+    /// Checks every tree's counts and pages against the rows held, one line per disagreement; a test seam only.
     #[cfg(feature = "internals")]
     #[allow(clippy::too_many_lines)]
     pub fn audit(&self) -> Vec<String> {
@@ -2068,10 +1589,7 @@ impl MultiTableIVM {
         problems
     }
 
-    /// Forward one part operation to every subscriber of its tree, unless
-    /// the row is not shown (a child with no shown parent row, a gated row
-    /// with no match). A page's rows are never forwarded from here: the
-    /// page's view ships them ([`Self::sync_views`]).
+    /// Forwards one part operation to every subscriber unless the row is not shown, page rows going through the view instead.
     fn emit(
         &self,
         tree_id: TreeId,
@@ -2089,9 +1607,7 @@ impl MultiTableIVM {
         self.emit_raw(tree_id, part, table, op, out);
     }
 
-    /// Forward one part operation to every subscriber of its tree at once
-    /// (one update carrying the tree's shared list), the caller having
-    /// decided it is shown (or was, for a retraction).
+    /// Forwards one operation to the tree's whole subscriber list at once.
     fn emit_raw(
         &self,
         tree_id: TreeId,
@@ -2114,15 +1630,7 @@ impl MultiTableIVM {
         });
     }
 
-    /// A row now held by `part`: reference its join value on every edge
-    /// the part drives below it (a new reference asks for a read; nothing
-    /// is emitted for it here), let it act on the edge above it if its own
-    /// gate is open ([`Self::rise`]) and, if the row is shown, count it on
-    /// the edges below it, admitting the children it uncovers. A row of a
-    /// page is admitted or not as its gate stands ([`Self::sync_row`]);
-    /// its view ships it. A row a page drives through an inner edge whose
-    /// join value no held page row carries is not held at all
-    /// ([`Self::unreferenced`]).
+    /// A row now held by `part`: it references its values below, rises above when its gate is open, and counts below when shown.
     fn arrived(
         &mut self,
         tree_id: TreeId,
@@ -2164,8 +1672,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// A row no longer held by `part`: the mirror of [`Self::arrived`]. A
-    /// page row's view withdraws it.
+    /// A row no longer held by `part`, the mirror of [`Self::arrived`].
     fn departed(
         &mut self,
         tree_id: TreeId,
@@ -2184,14 +1691,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// A row of `part` replaced in place: move references only on edges
-    /// whose join value actually changed — the new value referenced first,
-    /// the old released after — so a kept value never crosses zero; what
-    /// the row counts for on the edge above it moves the same way, and
-    /// comes or goes with its gate; the shown counts below it follow. A
-    /// page row shown in its view is rewritten from here (its part's
-    /// operations are not forwarded); one whose new join value no held
-    /// page row carries departs and is not held.
+    /// A row of `part` replaced in place, moving references only where a join value changed, new before old.
     #[allow(clippy::too_many_lines)]
     fn replaced(
         &mut self,
@@ -2302,11 +1802,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// When `part` is the driven side of an inner edge a page decides —
-    /// from the page itself, or loose below one — and not a window per
-    /// parent row: the edge, and the inner part holding `row`. A row
-    /// arriving there is checked against the page ([`Self::recall`],
-    /// [`Self::referenced`]).
+    /// The edge and inner part when `part` is the driven side of an inner edge a page decides.
     fn page_child(
         &self,
         tree_id: TreeId,
@@ -2323,13 +1819,7 @@ impl MultiTableIVM {
         Some((index, part_inner(tree, part, row)?))
     }
 
-    /// The rows a lookup brought to `sub` concern the edge above its part:
-    /// the driver is asked for its rows with each of their join values
-    /// ([`Self::recall`]), whether or not a held driver row carries the
-    /// value — the lookup was asked for because of a write below, and its
-    /// effect has to climb to the page (a profile arriving for a user no
-    /// ticket held: the user is looked up, then the tickets with that
-    /// user). Nothing for a part that is not below a page's edge.
+    /// Recalls the driver for each join value a lookup brought below a page, so its effect climbs to the page.
     fn recall_above(
         &mut self,
         sub: SubId,
@@ -2363,9 +1853,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Whether `row` of `part` is to be held: a held driver row carries
-    /// its join value on `edge`, or the part's own filter admits the row
-    /// on another branch with the edge read as false.
+    /// Whether `row` is to be held: a held driver row carries its value, or another branch of the filter admits it.
     fn referenced(
         &self,
         tree_id: TreeId,
@@ -2381,20 +1869,7 @@ impl MultiTableIVM {
         e.bound.is_some() && evaluate(&self.filter_without(tree_id, part, edge), &row.data, &mut 0)
     }
 
-    /// A write on the driven side of `edge` concerns `value`: make the
-    /// driver decide its rows with that value again, so a gate this write
-    /// opens is noticed. A page read whole holds them all: every row it
-    /// holds for the value is a candidate again (the ones it kept apart;
-    /// the rest already are, or are admitted). A page read in batches
-    /// dropped the ones its gate closed on, so it looks the value up in
-    /// storage ([`SingleTableIVM::lookup`]; the rows it holds already come
-    /// back as nothing, rows behind its frontier are not held) — one read
-    /// for the node, its windows per parent row included — and only when
-    /// it dropped a row with that value ([`Edge::dropped`]): for any other
-    /// value the lookup would land nothing. A part below the page that
-    /// holds no row for the value looks it up the same way (its rows for
-    /// the value were pruned when their driver left); one that holds rows
-    /// has its gate re-evaluated already.
+    /// Has the driver decide its rows with `value` again after a write on the driven side, from memory for a page read whole and by lookup for one read in batches.
     fn recall(
         &mut self,
         tree_id: TreeId,
@@ -2448,15 +1923,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Ask storage for the rows of the page `part` whose `column` is
-    /// `value`, as one read: the part's own filter narrowed to the value
-    /// (a node with a window per parent row is read across all its
-    /// windows, the rows sorted into them as they land,
-    /// [`Self::land_read`]). The read goes out on behalf of one of the
-    /// windows and is recorded against the node, so it lands into the
-    /// windows there are when it does, whether or not that window is
-    /// among them. The rows land as candidates, rows behind a window's
-    /// frontier not held.
+    /// Asks storage once for the rows of page `part` on `value`, landing them as candidates.
     fn lookup(&mut self, tree_id: TreeId, part: &QueryPart, column: &ColumnName, value: &Value) {
         let (issuer, query) = {
             let tree = &self.trees[&tree_id];
@@ -2485,10 +1952,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Bring a page's verdict on one of its rows in line with the row's
-    /// gate: open, the row is admitted; closed, an admitted row is a
-    /// candidate again. The tree is queued so the page's view is synced
-    /// before the step returns.
+    /// Brings a page's verdict on one row in line with its gate, and queues the tree for a view sync.
     fn sync_row(
         &mut self,
         tree_id: TreeId,
@@ -2516,14 +1980,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Ship the changes of every page view of `tree_id`: for each page
-    /// part, the rows that left the page's first `L` admitted rows since
-    /// the last sync vanish (their children, then their `Delete`), then
-    /// the rows that entered it appear (their `Add`, then their children),
-    /// each under a shown parent row only — every departure of the part
-    /// before any arrival, so a row moving between two windows of one
-    /// part leaves with its old image before it arrives with its new one;
-    /// the view keeps the image each row was sent with.
+    /// Ships the changes of every page view of `tree_id`, every departure before any arrival.
     #[allow(clippy::too_many_lines)]
     fn sync_views(&mut self, tree_id: TreeId, out: &mut Vec<MultiTableUpdate>) {
         let pages: Vec<(QueryPart, TableName, Vec<SubId>)> = match self.trees.get(&tree_id) {
@@ -2606,22 +2063,19 @@ impl MultiTableIVM {
         }
     }
 
-    /// The `Add` of `key` into `inner` is being handled: the row is no
-    /// longer in flight.
+    /// Marks the row's `Add` as reached, so it is no longer in flight.
     fn landed_in_flight(&mut self, inner: SubId, key: &DataFrameKey) {
         if !self.in_flight.is_empty() {
             self.in_flight.remove(&(inner, key.clone()));
         }
     }
 
-    /// Note that rows of `part` moved, so the tree's pages are settled
-    /// before the step returns; nothing for a tree without one.
+    /// Notes that a tree's page rows moved, so its pages settle before the step returns.
     fn touch_page(&mut self, tree_id: TreeId, _part: &QueryPart) {
         self.mark_dirty(tree_id);
     }
 
-    /// Queue `tree_id` for [`Self::settle_pages`] if it has a page under a
-    /// gate.
+    /// Queues `tree_id` for settling if it has a page.
     fn mark_dirty(&mut self, tree_id: TreeId) {
         let paged = self
             .trees
@@ -2632,10 +2086,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Settle the pages of every tree queued in this step: sync their
-    /// views, then see [`Self::settle_tree`]. Forwarding what a settled
-    /// page takes or puts aside may queue the tree again, so each tree is
-    /// settled in rounds, up to [`SETTLE_ROUNDS`] of them per pass.
+    /// Settles every queued tree's pages, in rounds up to [`SETTLE_ROUNDS`] per pass.
     fn settle_pages(&mut self, out: &mut Vec<MultiTableUpdate>) {
         self.cause = Cause::Page;
         self.landing = None;
@@ -2654,17 +2105,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// One round for the pages of one tree, once none of its reads is out
-    /// (until then a closed gate may only be a sub row not yet fetched):
-    /// each page is told which of its candidates the gate closed on (the
-    /// join values of those rows recorded on the edges they drove, for
-    /// the writes that may concern them later), and what the page takes
-    /// or puts aside in answer — the next batch, or admitted rows past its
-    /// capacity — is forwarded like any other operation, the rows newly
-    /// held asking for their sub rows in turn. The tree's subscriptions
-    /// are handed out for reporting once a page is capped. Reports
-    /// whether anything moved, in which case another round follows once
-    /// those reads have landed.
+    /// One settle round for a tree's pages once none of its reads is out; reports whether anything moved.
     #[allow(clippy::too_many_lines)]
     fn settle_tree(&mut self, tree_id: TreeId, out: &mut Vec<MultiTableUpdate>) -> bool {
         let Some(tree) = self.trees.get(&tree_id) else {
@@ -2751,17 +2192,13 @@ impl MultiTableIVM {
         moved
     }
 
-    /// Whether `key` of `part` is counted on the edge above it: every held
-    /// row of a node without gates, the recorded ones of a gated node.
+    /// Whether `key` of `part` is counted on the edge above it.
     fn has_risen(&self, tree_id: TreeId, part: &QueryPart, key: &DataFrameKey) -> bool {
         let node = &self.trees[&tree_id].nodes[part];
         node.gates.is_empty() || node.risen.contains(key)
     }
 
-    /// A held row of `part` whose gate is open starts acting on the edge
-    /// above it: a match for the parent rows it gates, or a reference when
-    /// the part drives that edge. A gated node records the key, so the
-    /// row leaves exactly what it entered.
+    /// A row whose gate opened starts acting on the edge above, recorded so it leaves exactly what it entered.
     fn rise(
         &mut self,
         tree_id: TreeId,
@@ -2783,8 +2220,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// The mirror of [`Self::rise`]: a row that was counted above stops
-    /// being.
+    /// A row stops acting on the edge above, the mirror of [`Self::rise`].
     fn sink(
         &mut self,
         tree_id: TreeId,
@@ -2844,8 +2280,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// A shown row of `part` is in place: count it on every edge below,
-    /// admitting the children its value uncovers.
+    /// A shown row counts on every edge below, admitting the children it uncovers.
     fn appear(
         &mut self,
         tree_id: TreeId,
@@ -2873,8 +2308,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// One more shown parent row carries `value` on `edge`; on the 0 → 1
-    /// crossing of a gating edge, admit the child rows held for the value.
+    /// One more shown parent row carries `value`; on the crossing from zero, admits the child rows held for it.
     fn show(
         &mut self,
         tree_id: TreeId,
@@ -2924,10 +2358,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// One shown parent row fewer carries `value` on `edge`; on the 1 → 0
-    /// crossing of a gating edge, retract the child rows held for the
-    /// value before the count drops, so their `Delete`s still pass the
-    /// gate.
+    /// One fewer shown parent row carries `value`; on the crossing to zero, retracts the child rows before the count drops.
     fn hide(
         &mut self,
         tree_id: TreeId,
@@ -2981,12 +2412,7 @@ impl MultiTableIVM {
         );
     }
 
-    /// One more held child row carries `value` on `edge`, an inner edge
-    /// the main drives: bump `matched`, and on the 0 → 1 crossing
-    /// re-evaluate the parent rows carrying the value, admitting the ones
-    /// the gate now lets through, and, when a write is behind the opening
-    /// ([`Self::recalls`]), ask the driver for the rows with that value it
-    /// may have dropped ([`Self::recall`]).
+    /// One more held child row carries `value` on a main-driven inner edge; on the crossing from zero, opens the parent rows' gates and recalls under a write.
     fn matched_in(
         &mut self,
         tree_id: TreeId,
@@ -3018,9 +2444,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// One held child row fewer carries `value` on `edge`: the mirror of
-    /// [`Self::matched_in`], retracting the parent rows the gate now
-    /// closes on.
+    /// One fewer held child row carries `value`, the mirror of [`Self::matched_in`].
     fn matched_out(
         &mut self,
         tree_id: TreeId,
@@ -3051,18 +2475,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Apply `change` (a count moving across zero) and re-evaluate the
-    /// rows of `part` whose `column` is `value` around it, in two passes.
-    /// First what the client sees: a row the gate opens on under a shown
-    /// parent is admitted (its `Add`, then its children), a row it closes
-    /// on is retracted (its children, then its `Delete`) — for a page,
-    /// the row is admitted to or withdrawn from the page instead
-    /// ([`Self::sync_row`]) and its view ships the difference. Then what
-    /// the rows count for above: a row whose gate opened rises, one whose
-    /// gate closed sinks, which may open or close the gates further up
-    /// (and a parent row revealed that way admits this part's rows
-    /// itself, which is why the first pass comes first and reads the
-    /// counts as they are before anything above has moved).
+    /// Applies a zero crossing and re-gates the rows on `value`, first what the client sees, then what the rows count for above.
     fn regate(
         &mut self,
         tree_id: TreeId,
@@ -3126,22 +2539,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// A driver row now carries `value` on `edge`: bump `left`, and on the
-    /// 0 → 1 crossing, if every edge reading the same set now references
-    /// the value, add it to the set (one index filing) and ask for the
-    /// value's driven rows (in the step's one narrowed read of that part,
-    /// [`Self::fetch_wanted`]); when it lands
-    /// ([`Self::land_fetch`]) they are forwarded and arrive at the driven
-    /// node. Before the driven part is registered the set is filled
-    /// directly; registration files it whole. A fanned node gains a part
-    /// for the value when the edge is the one that fans it, and otherwise
-    /// has the value filed once (its parts share the set) and fetched for
-    /// each of its parts. When the driven part is a gated parent (the
-    /// edge's test sits beside a main-driven one in its `WHERE`), the
-    /// crossing also re-evaluates the parent rows already held for the
-    /// value. A loose edge files nothing and fetches on every crossing; so
-    /// does an edge from a page read whole, whose values stay filed after
-    /// their driven rows were pruned.
+    /// A driver row now carries `value`; on the crossing from zero, adds it to the set and gathers it for the step's narrowed read.
     fn reference(
         &mut self,
         tree_id: TreeId,
@@ -3204,11 +2602,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Ask for the rows of every join value referenced since the last
-    /// call: one narrowed read per driven inner part and column, whatever
-    /// the number of values. Called before a step returns and between the
-    /// rounds of [`Self::settle_pages`], so a read is out as soon as the
-    /// rows it will bring are waited for.
+    /// Asks for every value referenced since the last call, one narrowed read per driven part and column.
     fn fetch_wanted(&mut self) {
         for (inner, column, values) in std::mem::take(&mut self.wanted) {
             if let Some(id) = self.single.fetch(inner, column.as_str(), &values)
@@ -3219,18 +2613,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// A driver row no longer carries `value` on `edge`: drop `left`, and
-    /// on the crossing to 0, if the value was in the set, remove it (one
-    /// index unfiling), prune the value's held driven rows the filter no
-    /// longer admits (no storage round-trip) and forward what that
-    /// produces like any other operation: the `Delete`s, whose rows depart
-    /// from the driven node, and, when the driven part is a page, the
-    /// `Add`s of the rows that move up into it, which arrive there (and
-    /// ask for their own sub rows). A loose edge has no set to unfile
-    /// from, and an edge from a page read whole keeps the value filed;
-    /// for both, the value's driven rows are pruned against the part's
-    /// filter with the edge read as false. A gated parent's held rows are
-    /// re-evaluated as in [`Self::reference`].
+    /// A driver row no longer carries `value`; on the crossing to zero, removes it from the set and prunes the driven rows the filter no longer admits.
     #[allow(clippy::too_many_lines)]
     fn release(
         &mut self,
@@ -3313,9 +2696,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// When `edge` is an inner edge the sub drives into a parent that
-    /// gates its own rows, that parent and its join column: the rows to
-    /// re-evaluate when the edge's count crosses zero.
+    /// The parent and its column when `edge` is driven by the sub into a parent that gates its own rows.
     fn gated_driven_parent(&self, tree_id: TreeId, edge: usize) -> Option<(QueryPart, ColumnName)> {
         let tree = &self.trees[&tree_id];
         let e = &tree.edges[edge];
@@ -3323,8 +2704,7 @@ impl MultiTableIVM {
             .then(|| (e.parent, e.parent_column.clone()))
     }
 
-    /// The driven part of `edge`, the column its leaf is on, and the set
-    /// the leaf reads.
+    /// The driven part of `edge`, its leaf's column, and its set.
     fn leaf_of(&self, tree_id: TreeId, edge: usize) -> (QueryPart, ColumnName, LeafKey) {
         let edge = &self.trees[&tree_id].edges[edge];
         (
@@ -3334,11 +2714,7 @@ impl MultiTableIVM {
         )
     }
 
-    /// The rows `part` holds whose `column` equals `value`: the matching
-    /// rows of its one part; for a fanned node, every row of its per-value
-    /// part when `column` is the fanning column and the matching rows of
-    /// every part otherwise; nothing while registration has not reached
-    /// it.
+    /// The rows `part` holds on `value`, across a fanned node's parts.
     fn rows_of_value(
         &self,
         tree_id: TreeId,
@@ -3404,8 +2780,7 @@ impl MultiTableIVM {
         }
     }
 
-    /// Decrement `value`'s `left` count on `edge`, removing the entry at
-    /// zero.
+    /// Decrements `value`'s `left` count on `edge`.
     fn left_drop(&mut self, tree_id: TreeId, edge: usize, value: &Value) {
         Self::drop_in(
             self.counts_mut(tree_id, edge)
@@ -3414,8 +2789,7 @@ impl MultiTableIVM {
         );
     }
 
-    /// Decrement `value` in one count map, removing the entry at zero;
-    /// absent values are left alone.
+    /// Decrements `value` in one count map, removing it at zero.
     fn drop_in(counts: Option<&mut HashMap<Value, u64>>, value: &Value) {
         let Some(counts) = counts else {
             return;
@@ -3468,8 +2842,7 @@ impl Engine for MultiTableIVM {
         self.single.take_dead()
     }
 
-    /// The subscriptions whose tree has a page that stopped reaching past
-    /// its rejected rows since the last call.
+    /// The subscriptions whose tree has a page that got capped since the last call.
     fn take_capped(&mut self) -> Vec<SubId> {
         std::mem::take(&mut self.capped)
     }
@@ -3485,8 +2858,7 @@ impl Engine for MultiTableIVM {
         subs
     }
 
-    /// Every subscription of every tree with a part reading the refused
-    /// fetch, unsubscribed.
+    /// Unsubscribes every tree reading the refused fetch, naming its subscriptions.
     fn refuse(&mut self, fetch: &Fetch) -> Vec<SubId> {
         self.single.forget_read(fetch);
         let mut gone = Vec::new();
