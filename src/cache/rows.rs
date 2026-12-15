@@ -1,5 +1,4 @@
-//! Cached answer metadata and Postgres binary encoding.
-//! Shared row composition lives in [`crate::compose`].
+//! An answer's columns and rows, and their encoding in Postgres's binary format.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -10,8 +9,7 @@ use crate::model::{ColumnName, DbTable, Value};
 use crate::parser::{Projection, Select};
 use crate::sync::pg::binary::{self, oid};
 
-/// One column of an answer: its name and its type at the source, what a
-/// client needs to read the values.
+/// One column of an answer: its name and its type at the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CachedColumn {
     pub name: ColumnName,
@@ -20,9 +18,7 @@ pub(crate) struct CachedColumn {
     pub enum_type: bool,
 }
 
-/// An answer: its columns and its rows, each row's values in column
-/// order. The rows are a window on the projection the cache keeps, shared
-/// by every read of it.
+/// An answer's columns and rows, a window on the projection the cache keeps and shares with every read of it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CachedRows {
     pub columns: Arc<[CachedColumn]>,
@@ -31,9 +27,7 @@ pub(crate) struct CachedRows {
 }
 
 impl CachedRows {
-    /// A copy owning its rows, for one thread to keep
-    /// ([`super::local`]): its reads then write no shared reference
-    /// count. `None` when the rows weigh more than `budget`.
+    /// A copy owning its rows for one thread to keep, so its reads touch no shared count, or `None` when over `budget`.
     pub(super) fn local_copy(&self, budget: usize) -> Option<Self> {
         let bytes = self
             .rows()
@@ -108,8 +102,7 @@ impl Column {
 pub struct Rows {
     columns: Arc<[Column]>,
     buffer: Vec<u8>,
-    /// Each row's cells, `columns.len()` to a row: a range of `buffer`,
-    /// `None` for `NULL`.
+    /// Each row's cells as ranges of `buffer`, `None` for `NULL`.
     cells: Vec<Option<Range<usize>>>,
 }
 
@@ -154,8 +147,7 @@ impl Rows {
         (0..self.len()).map(move |index| Row { rows: self, index })
     }
 
-    /// The buffer every cell is a range of, and each row's cells: what an
-    /// adapter hands its driver without copying.
+    /// The shared buffer and each row's cells, which an adapter hands its driver without copying.
     #[cfg_attr(not(feature = "diesel"), allow(dead_code))]
     pub(crate) fn raw(&self) -> (&[u8], &[Option<Range<usize>>]) {
         (&self.buffer, &self.cells)
@@ -170,8 +162,7 @@ pub struct Row<'a> {
 }
 
 impl<'a> Row<'a> {
-    /// The value of column `column` in Postgres's binary format; `None`
-    /// for `NULL` or a column the row does not have.
+    /// The value of column `column` in Postgres's binary format, `None` for `NULL` or a column the row lacks.
     pub fn bytes(&self, column: usize) -> Option<&'a [u8]> {
         let width = self.rows.columns.len();
         if column >= width {
@@ -193,8 +184,7 @@ impl<'a> Row<'a> {
     }
 }
 
-/// `rows` in Postgres's binary format: each value encoded for its column's
-/// type into one buffer the rows share.
+/// Encodes `rows` in Postgres's binary format into one buffer the rows share.
 pub(super) fn encode(rows: &CachedRows) -> Result<Rows, Refusal> {
     let columns: Arc<[Column]> = rows
         .columns
@@ -225,9 +215,7 @@ pub(super) fn encode(rows: &CachedRows) -> Result<Rows, Refusal> {
 /// A column of one of a statement's tables: the table's node, and its name.
 type NodeColumn = (usize, ColumnName);
 
-/// The columns `select` returns, each by its node and name, and as an
-/// answer names them; a refusal when one is unknown or of a type the engine
-/// does not hold exactly. A count returns none of the tables' columns.
+/// The columns `select` returns, refused when one is unknown or held inexactly; a count returns none.
 pub(super) fn projected_columns(
     select: &Select,
     tables: &[&DbTable],
@@ -269,8 +257,7 @@ pub(super) fn projected_columns(
     Ok((projected, columns))
 }
 
-/// A statement's columns of every joined row of its query, in order:
-/// what every read of the statement slices.
+/// A statement's columns of every joined row, in order, which each read slices.
 #[derive(Debug)]
 pub(super) struct Projected {
     columns: Arc<[CachedColumn]>,
@@ -314,8 +301,7 @@ pub(super) fn slice(projected: &Projected, select: &Select) -> CachedRows {
     }
 }
 
-/// `select`'s columns of every row of `joined`, which is in its order.
-/// `tables` are the `FROM`'s, in its order. Not for a `COUNT(*)`.
+/// `select`'s columns of every joined row, in order; never used for `COUNT(*)`.
 pub(super) fn project(
     joined: &[Joined],
     select: &Select,

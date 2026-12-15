@@ -1,11 +1,4 @@
-//! What a statement parses to, kept so that reads do not parse again.
-//!
-//! Two bounded memos, each sharded by hash: one keeps each statement's
-//! shape (its SQL resolved against the catalog, binds still open), the
-//! other the shape with one set of binds substituted. A statement read
-//! with binds not seen before binds its kept shape, without lexing or
-//! resolving names again; one read again with the same binds is found
-//! whole.
+//! Two bounded memos of what statements parse to, the shape with binds open and the shape bound, so a repeated read never parses again.
 
 use super::{CatalogVersion, state::value_bytes};
 use crate::model::{Catalog, MultiTableReadQuery, Where};
@@ -25,8 +18,7 @@ const MAX_SQL_BYTES: usize = 64 << 10;
 
 /// A statement's shape, or why it is refused whatever its binds.
 type Shape = Result<Arc<PreparedSelect>, Arc<str>>;
-/// A statement with its binds, or why it is refused. Both follow from the
-/// SQL, the binds and the catalog alone, so both are kept.
+/// A statement with its binds, or why it is refused, both kept since they follow from the SQL, binds and catalog alone.
 pub(super) type Parsed = Result<Arc<Select>, Arc<str>>;
 
 /// What a shape is kept under.
@@ -41,8 +33,7 @@ struct BoundKey {
     binds: Vec<Bind>,
     version: CatalogVersion,
 }
-/// One shard: entries by hash, with what they weigh. When full, an
-/// eighth of its hashes give way, whichever they are.
+/// One shard of a memo, where an eighth of its entries give way when it is full.
 struct Memo<K, V> {
     buckets: HashMap<u64, Vec<(K, V, usize)>>,
     bytes: usize,
@@ -107,8 +98,7 @@ impl ParseMemo {
             answers: std::array::from_fn(|_| RwLock::default()),
         }
     }
-    /// What `sql` with `binds` parses to against `catalog`, from the
-    /// memos when it can be.
+    /// What `sql` with `binds` parses to against `catalog`, from the memos when it can be.
     pub fn get_or_parse(
         &self,
         sql: &str,
@@ -172,8 +162,7 @@ impl ParseMemo {
         }
         answer
     }
-    /// What `sql` parses to before any bind is substituted: classifies a
-    /// statement without reading its bind values.
+    /// What `sql` parses to before binds are substituted, which classifies a statement without reading bind values.
     pub fn shape_of(&self, sql: &str, version: &CatalogVersion, catalog: &Catalog) -> Shape {
         if sql.len() > MAX_SQL_BYTES {
             return Err("the SQL exceeds the cache's 64 KiB statement limit".into());
@@ -194,8 +183,7 @@ impl ParseMemo {
         {
             return shape;
         }
-        // Only a genuinely new SQL shape takes this write lock. One compiler
-        // wins if several threads encounter the shape at once.
+        // Only a new SQL shape takes this write lock, and one thread wins when several meet it at once.
         let mut shard = shard.write().unwrap_or_else(|p| p.into_inner());
         if let Some(shape) = shard.get(hash, same) {
             return shape;
@@ -203,8 +191,7 @@ impl ParseMemo {
         let shape = PreparedSelect::parse(sql, catalog)
             .map(Arc::new)
             .map_err(|error| Arc::from(error.to_string()));
-        // Column metadata and the syntax tree are bounded by the SQL length;
-        // this deliberately conservative estimate includes their allocations.
+        // Column metadata and the syntax tree grow with the SQL's length, so this deliberately generous estimate covers them.
         let bytes = sql.len().saturating_mul(64).saturating_add(1024);
         shard.insert(
             hash,
@@ -218,8 +205,7 @@ impl ParseMemo {
         shape
     }
 }
-/// The layout and predicates retained with a composed result. Post-filters
-/// can contain large bound values and belong in the same cache budget.
+/// What a composed result keeps of its layout and post-filters, which may hold large bound values.
 pub(super) fn plan_bytes(plan: &crate::parser::ResultPlan) -> usize {
     128usize
         .saturating_add(

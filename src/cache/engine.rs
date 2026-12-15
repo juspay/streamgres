@@ -1,17 +1,4 @@
-//! The seam between the cache and the engine it keeps its queries in.
-//!
-//! The cache talks to an engine through [`Engine`] and nothing else: it
-//! asks it to run one instance at a time, and drives that instance through
-//! the [`Instance`] it is handed: commands in, events out, the catalog the
-//! engine reads by, and samples of where the source is. Which database the
-//! rows come from, how the change feed reaches the engine, and what an
-//! instance leaves behind to clean up are the engine's own
-//! (`crate::sync::embed` for Postgres). The trait is private to the crate.
-//!
-//! The supervisor here runs one instance after another: when one fails,
-//! panics or does not start in time it is torn down and a fresh one
-//! started after a wait that doubles while instances keep failing soon.
-//! Stopping the cache ends whatever the supervisor is doing.
+//! The seam between the cache and its engine, and the supervisor that restarts a failed instance after a wait that doubles while failures keep coming.
 
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -45,8 +32,7 @@ pub(crate) struct Instance {
     pub events: mpsc::UnboundedReceiver<Event>,
     /// The catalog the instance reads by, as it follows schema changes.
     pub catalog: Arc<Catalog>,
-    /// Where the source is, sampled apart from the change feed, with the
-    /// instant just before each sample was asked for.
+    /// Where the source is, sampled apart from the change feed, with the instant just before each sample was asked.
     pub source: mpsc::UnboundedReceiver<(Position, Instant)>,
     /// Ends when the instance fails, with why.
     pub failed: LocalFuture<'static, String>,
@@ -54,8 +40,7 @@ pub(crate) struct Instance {
     pub name: String,
 }
 
-/// The cache's part of an instance's life: given the running instance, it
-/// serves until the instance fails or the cache stops.
+/// The cache's part of an instance's life, serving until the instance fails or the cache stops.
 pub(crate) type Serve<'a> = Box<dyn FnOnce(Instance) -> LocalFuture<'a, Result<(), String>> + 'a>;
 
 /// The failure of one engine instance.
@@ -81,10 +66,7 @@ impl From<String> for EngineError {
 
 /// An engine the cache can run and read the origin of.
 pub(crate) trait Engine: Send + Sync + 'static {
-    /// Runs one instance on the calling thread: starts it within
-    /// `start_timeout` (unless `stopping` is asked first), hands it to
-    /// `serve`, and tears it down, whatever it left behind, once `serve`
-    /// returns. Why it ended; `Ok` when the cache stopped it.
+    /// Runs one instance on this thread, tearing down whatever it left behind once `serve` returns, and says why it ended.
     fn run(
         &self,
         stopping: &Shutdown,
@@ -92,8 +74,7 @@ pub(crate) trait Engine: Send + Sync + 'static {
         serve: Serve<'_>,
     ) -> Result<(), EngineError>;
 
-    /// Reads the statement from the origin itself, as the fallback
-    /// for a read the engine cannot answer, within `timeout`.
+    /// Reads the statement from Postgres itself within `timeout`, for a read the engine cannot answer.
     fn read_origin<'a>(
         &'a self,
         sql: Arc<Sql>,
@@ -107,14 +88,10 @@ pub(crate) trait Engine: Send + Sync + 'static {
         Box::pin(async { Err("origin catalog discovery is not available".to_owned()) })
     }
 
-    /// Every type of the origin's own schemas (enums, domains, composites)
-    /// with its OID and its array type's OID: what an adapter names a
-    /// custom type's parameters by.
+    /// Every type of the origin's own schemas with its OID and its array type's OID, which an adapter names custom binds by.
     fn origin_types(&self, timeout: Duration) -> SendFuture<'_, Result<Vec<TypeOid>, String>>;
 
-    /// Runs `sql` with three text-array parameters on the origin and
-    /// returns its one row's text columns: how the cache checks which
-    /// tables its own connection reads otherwise than the engine.
+    /// Runs the reader check `sql` on the origin and returns its row, telling which tables Streamgres's connection reads otherwise than the engine.
     fn check_origin<'a>(
         &'a self,
         sql: &'a str,
@@ -122,8 +99,7 @@ pub(crate) trait Engine: Send + Sync + 'static {
     ) -> SendFuture<'a, Result<Vec<String>, String>>;
 }
 
-/// A type of the origin: where it is, what it is called, its OID and its
-/// array type's OID.
+/// A type of the origin: its schema, name, OID and array type's OID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TypeOid {
     pub schema: String,
@@ -137,14 +113,12 @@ pub(crate) struct TypeOid {
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 /// The longest wait between instances.
 const LAST_BACKOFF: Duration = Duration::from_secs(30);
-/// How long an instance must have run for its failure to start the waits
-/// over.
+/// How long an instance must have run for its failure to start the backoff over.
 const STEADY: Duration = Duration::from_secs(60);
 /// How often the kept queries are swept ([`super::state::State::sweep`]).
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
 
-/// Starts the supervisor thread; `None` when the thread could not start,
-/// which leaves the cache down with the reason.
+/// Starts the supervisor thread, or leaves the cache down with the reason when the thread cannot start.
 pub(super) fn spawn(shared: Arc<Shared>) -> Option<std::thread::JoinHandle<()>> {
     let supervised = shared.clone();
     let spawned = std::thread::Builder::new()
@@ -291,8 +265,7 @@ async fn rehydrate(
     Ok(())
 }
 
-/// Marks the cache running on `instance`, then applies its events to the
-/// cache until it fails or the cache is stopped; why it ended.
+/// Marks the cache running on `instance` and applies its events until it fails or the cache stops.
 async fn serve(shared: &Shared, instance: Instance) -> Result<(), String> {
     let Instance {
         commands,
@@ -345,8 +318,7 @@ async fn serve(shared: &Shared, instance: Instance) -> Result<(), String> {
             () = shared.stopping.wait() => return Ok(()),
             reason = &mut failed => return Err(reason),
         };
-        // An unsubscribe waits for room: one lost would leave the engine
-        // keeping a query nobody reads.
+        // An unsubscribe waits for room, since a lost one would keep a query nobody reads.
         for sub in ended {
             tokio::select! {
                 sent = commands.send(Command::Unregister(sub)) => {

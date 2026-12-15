@@ -1,12 +1,4 @@
-//! The last answer each thread read, kept on the thread, so a thread
-//! repeating a read answers it without the state's lock or any shared
-//! reference count.
-//!
-//! An answer is reused only for the same cache, statement, binds and
-//! reader, and while nothing changed: every change of the state bumps its
-//! revision before its lock is let go ([`super::state::StateWrite`]), so a
-//! commit, an eviction, a schema change or a stop retires every kept
-//! answer at once. An answer also expires with the engine's freshness.
+//! Each thread's last answer, kept on the thread and reused until any change to the state bumps its revision or freshness lapses.
 
 use super::state::Usage;
 use super::{CachedRows, Reader, Ttl};
@@ -31,9 +23,7 @@ struct Answer {
 }
 thread_local! { static ANSWER: RefCell<Option<Answer>> = const { RefCell::new(None) }; }
 
-/// What an answer answers: the cache (by its [`super::state::Shared`]'s
-/// identity), the state's revision, the statement, its binds and the
-/// reader.
+/// What an answer answers: the cache, the state's revision, the statement, its binds and the reader.
 pub(super) struct Key<'a> {
     pub identity: &'a Arc<()>,
     pub revision: u64,
@@ -58,8 +48,7 @@ pub(super) fn get(key: &Key<'_>, now: u64, ttl: Option<Ttl>) -> Option<CachedRow
             })
     })
 }
-/// Keeps `rows` as this thread's answer to `key` until `expires`, when
-/// they and the key weigh at most `budget` (and [`MAX_BYTES`]).
+/// Keeps `rows` as this thread's answer to `key` until `expires`, when they weigh at most `budget`.
 pub(super) fn keep(
     key: Key<'_>,
     expires: Instant,

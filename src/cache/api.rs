@@ -132,9 +132,7 @@ impl Sql {
     }
 }
 
-/// A value [`Sql::bind`] takes: its type's OID and its binary form.
-///
-/// Implemented for `i16`, `i32`, `i64`, `f32`, `f64`, `bool`, `&str` and `String`.
+/// A value [`Sql::bind`] takes, as its type's OID and binary form; implemented for the integers, floats, `bool`, `&str` and `String`.
 pub trait Param {
     /// The OID of the value's Postgres type, and the value in that type's binary format; `None` is `NULL`.
     fn encode(self) -> (u32, Option<Vec<u8>>);
@@ -183,8 +181,7 @@ impl<T: Param + Default> Param for Option<T> {
     }
 }
 
-/// How often Streamgres checks whether the engine's catalog changed, to
-/// read the database's types again.
+/// How often Streamgres checks whether the engine's catalog changed, to read the database's types again.
 const TYPES_EVERY: Duration = Duration::from_millis(250);
 const TYPES_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -409,11 +406,7 @@ impl Streamgres {
         Ok(lib)
     }
 
-    /// The rows of `sql`, always from memory unless [`Config::fallback_to_postgres`] allows Postgres.
-    ///
-    /// A query not kept yet is registered and the read waits for its rows to load; from then on the engine keeps them current until the query has gone unread for its ttl ([`LoadLive::ttl`]).
-    /// A read waits up to [`Config::read_wait`] for a loading query or an engine that is not ready, then is [`Error::NotReady`]; one over a budget is [`Error::Unavailable`].
-    /// A statement Streamgres can never answer, such as one with `GROUP BY` or a function, is [`Error::Unsupported`] and never reaches Postgres.
+    /// The rows of `sql` from memory, waiting up to [`Config::read_wait`] for a query still loading; a statement it can never answer is [`Error::Unsupported`] and never reaches Postgres.
     #[track_caller]
     pub fn load_live(&self, sql: Sql) -> LoadLive<'_> {
         LoadLive {
@@ -454,9 +447,7 @@ impl Streamgres {
         })
     }
 
-    /// Reads the database's types again each time the engine's catalog
-    /// changes (a schema change it followed, or a restart), checked every
-    /// [`TYPES_EVERY`], until Streamgres is dropped.
+    /// Reads the database's types again whenever the engine's catalog changes, checked every [`TYPES_EVERY`].
     fn watch_types(&self) {
         let inner = Arc::downgrade(&self.inner);
         self.inner.io.handle().spawn(async move {
@@ -515,17 +506,14 @@ impl Streamgres {
         self.inner.cache.status()
     }
 
-    /// Stops the engine and waits for it to clean up (its replication
-    /// slot dropped). Reads after this go to the fallback. Await it, or
-    /// call [`Op::wait`] from synchronous code.
+    /// Stops the engine and waits until it has cleaned up, its replication slot dropped.
     pub fn shutdown(&self) -> Op<'static, ()> {
         let cache = self.inner.cache.clone();
         let runtime = self.inner.io.handle().clone();
         Op::new(async move { stop(&runtime, cache).await })
     }
 
-    /// Streamgres's own connection as checked against the catalog the
-    /// engine serves by now, checked again when that catalog changed.
+    /// Streamgres's own connection, checked again whenever the catalog the engine serves has changed.
     async fn reader(&self) -> Result<Reader, Refusal> {
         if let Some(reader) = self.current_reader()? {
             return Ok(reader);
@@ -552,8 +540,7 @@ impl Streamgres {
         Ok(reader)
     }
 
-    /// The reader as checked against the catalog the engine serves by
-    /// now, when it was; `None` when it must be checked first.
+    /// The reader checked against the catalog the engine serves now, or `None` when it must be checked first.
     fn current_reader(&self) -> Result<Option<Reader>, Refusal> {
         let version = self
             .inner
@@ -570,9 +557,7 @@ impl Streamgres {
             .cloned())
     }
 
-    /// As far as a read gets on the caller's thread, with no I/O: answered
-    /// from memory or unsupported, or what is left for Streamgres's
-    /// runtime ([`Self::finish`]).
+    /// As far as a read gets on the caller's thread without I/O, leaving the rest for Streamgres's runtime.
     fn begin(&self, sql: &Sql, ttl: Option<Ttl>) -> Begun {
         let reader = match self.current_reader() {
             Ok(Some(reader)) => reader,
@@ -607,8 +592,7 @@ impl Streamgres {
         }
     }
 
-    /// A degraded engine does not turn unsupported statements into implicit
-    /// Postgres reads. Source admission is single-flight and briefly memoized.
+    /// A degraded engine never turns an unsupported statement into a Postgres read; the check runs once at a time and is briefly remembered.
     async fn validate_degraded(&self, sql: &Sql) -> Result<(), Refusal> {
         let mut admission = self.inner.admission.lock().await;
         if admission
@@ -642,8 +626,7 @@ impl Streamgres {
         }
     }
 
-    /// The rest of a read [`Self::begin`] left, on Streamgres's runtime:
-    /// the reader checked, and the fallback.
+    /// The rest of a read, on Streamgres's runtime: the reader checked, then the wait or the fallback.
     async fn finish(self, sql: Arc<Sql>, ttl: Option<Ttl>, begun: Begun) -> Outcome {
         let refusal = match begun {
             Begun::Done(outcome) => return outcome,
@@ -703,8 +686,7 @@ impl Streamgres {
         (read, served, Some(reason))
     }
 
-    /// One read, awaited: a memory hit on the caller's thread, anything
-    /// else on Streamgres's runtime.
+    /// One awaited read, a memory hit answered on the caller's thread and anything else on Streamgres's runtime.
     async fn traced(
         &self,
         sql: Sql,
@@ -830,9 +812,7 @@ pub struct LoadLive<'a> {
 }
 
 impl<'a> LoadLive<'a> {
-    /// Keeps the query this long after its last read, overriding the
-    /// default. Of several reads of one query, the
-    /// longest ttl stands.
+    /// Keeps the query this long after its last read; of several reads of one query, the longest ttl stands.
     pub fn ttl(mut self, ttl: impl Into<Ttl>) -> Self {
         self.ttl = Some(ttl.into());
         self
@@ -900,8 +880,7 @@ impl<'a> IntoFuture for LoadLive<'a> {
 pub struct WithTrace<'a>(LoadLive<'a>);
 
 impl WithTrace<'_> {
-    /// The read and its trace for synchronous code
-    /// ([`LoadLive::wait`]); likewise for synchronous code only.
+    /// The read and its trace for synchronous code, like [`LoadLive::wait`].
     pub fn wait(self) -> (Result<Rows, Error>, Trace) {
         block_on(self.into_future())
     }
@@ -948,9 +927,7 @@ fn ended(reason: &str) -> Outcome {
     )
 }
 
-/// An operation of Streamgres's: a future to await or spawn, or
-/// [`Op::wait`] for it in synchronous code. Either way its I/O runs on
-/// Streamgres's own runtime.
+/// An operation whose I/O runs on Streamgres's own runtime, awaited or finished with [`Op::wait`].
 #[must_use = "an operation does nothing until it is awaited or waited for"]
 pub struct Op<'a, T>(Pin<Box<dyn Future<Output = T> + Send + 'a>>);
 
@@ -959,11 +936,7 @@ impl<'a, T> Op<'a, T> {
         Op(Box::pin(work))
     }
 
-    /// Blocks this thread until the operation is done.
-    ///
-    /// For synchronous code only: in async code, a `LocalSet` included, use
-    /// `.await`. Tokio panics when a read that must wait blocks inside a
-    /// `LocalSet` on a multi-thread runtime.
+    /// Blocks this thread until the operation is done; async code, a `LocalSet` included, must `.await` instead.
     pub fn wait(self) -> T {
         block_on(self.0)
     }
@@ -977,15 +950,7 @@ impl<T> Future for Op<'_, T> {
     }
 }
 
-/// Runs `work` to completion on this thread, which sleeps while it waits.
-/// Only for Streamgres's own futures and those built on them: they do
-/// their I/O on Streamgres's runtime and need no reactor of the caller's.
-/// What is ready at once (a memory hit) returns before any blocking
-/// machinery, so it works anywhere, a `LocalSet` included. Otherwise, on
-/// a multi-thread Tokio worker, the worker's other tasks move off first,
-/// so they are not held up. That move is impossible inside a `LocalSet` on
-/// a multi-thread runtime, where its tasks are pinned to this thread, so
-/// Tokio panics there: async code awaits instead of calling this.
+/// Runs `work` on this thread, a ready answer returning at once and a Tokio worker handing its other tasks off before it sleeps.
 pub(crate) fn block_on<F: Future>(work: F) -> F::Output {
     let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut context = std::task::Context::from_waker(&waker);

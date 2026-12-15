@@ -1,20 +1,4 @@
-//! Who is reading, as far as it changes an answer.
-//!
-//! The engine reads every table as its own role, with each table at the
-//! name the catalog gives it. A reader gets the same rows from Postgres
-//! only when its connection resolves the table's name to that same table
-//! and may read it. The reader is Streamgres's own origin connection, the
-//! one its fallback reads over. [`ReaderCheck`] is the one query that
-//! finds, for that connection, the tables it would see otherwise; the
-//! [`Reader`] built from its answer goes with every read, and the cache
-//! refuses a read of one of those tables.
-//!
-//! The settings a session can change do not change an answer the engine
-//! gives: values travel in binary format and every accepted comparison is
-//! typed by its column, so the time zone, the date style and the float
-//! digits play no part. Custom settings matter only through row-level
-//! security or functions. Tables with row-level security enabled are excluded
-//! from caching, since WAL delivery does not enforce their policies.
+//! Who is reading, as far as it changes an answer: tables a reader's connection resolves or may read otherwise than the engine are refused, and tables with row-level security are never kept.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -26,11 +10,7 @@ const AUTHORIZATION_TTL: Duration = Duration::from_secs(5);
 use crate::model::{Catalog, TableName};
 use crate::sync::pg::sql::{quote_ident, quote_table};
 
-/// The query that checks a reader's connection, with its parameters.
-///
-/// Run it on the reader's connection with the three arrays as its `$1`,
-/// `$2` and `$3`, its one column read as text, and hand it to
-/// [`Reader::new`] along with [`ReaderCheck::version`].
+/// The query that checks a reader's connection, run with its three arrays and handed to [`Reader::new`].
 #[derive(Debug, Clone)]
 pub struct ReaderCheck {
     pub sql: &'static str,
@@ -44,9 +24,7 @@ pub struct ReaderCheck {
     pub version: CatalogVersion,
 }
 
-/// Identifies one catalog the engine served by: a reader checked against
-/// an older one must be checked again. It holds the catalog, so no later
-/// catalog can take its place in memory and pass for it.
+/// One catalog the engine served by, held so no later catalog can take its place in memory.
 #[derive(Debug, Clone)]
 pub struct CatalogVersion(Arc<Catalog>);
 
@@ -70,10 +48,7 @@ impl std::hash::Hash for CatalogVersion {
     }
 }
 
-/// The SQL of [`ReaderCheck`]: the tables whose name resolves elsewhere
-/// for the reader or that it may not read. Its functions, types and operator are named in `pg_catalog`: the
-/// reader's search path decides which table a name resolves to, and nothing
-/// else, so a function of the reader's own cannot stand in for one of them.
+/// The tables whose name resolves elsewhere for the reader or that it may not read, with every function named in `pg_catalog` so the reader cannot shadow them.
 const CHECK_SQL: &str =
     "SELECT COALESCE(pg_catalog.json_agg(t.name) FILTER (WHERE
            (pg_catalog.to_regclass(t.as_written) OPERATOR(pg_catalog.=) pg_catalog.to_regclass(t.qualified)) IS NOT TRUE
@@ -110,8 +85,7 @@ impl ReaderCheck {
     }
 }
 
-/// A reader's connection as checked: the tables it would read otherwise
-/// than the engine.
+/// A reader's connection as checked: the tables it would read otherwise than the engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reader {
     excluded: Option<HashSet<TableName>>,
@@ -120,10 +94,7 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// The reader [`ReaderCheck`]'s row describes: its `excluded` column,
-    /// the JSON array of table names returned by the check, checked
-    /// against catalog `version`. Invalid input refuses every table, never
-    /// grants access.
+    /// The reader described by the check's `excluded` column, where invalid input refuses every table rather than granting any.
     #[cfg(test)]
     pub fn new(excluded: &str, version: CatalogVersion) -> Self {
         Self::checked_at(excluded, version, Instant::now())

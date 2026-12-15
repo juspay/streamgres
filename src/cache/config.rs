@@ -1,7 +1,4 @@
-//! What the cache keeps and for how long: everything about it that does
-//! not depend on which database the engine streams. The database's own
-//! settings (where it is, its publication, its schemas) belong to the
-//! engine (`crate::sync::embed`).
+//! What the cache keeps and for how long, apart from anything about the database the engine streams.
 
 use std::time::Duration;
 
@@ -51,8 +48,7 @@ impl From<Duration> for Ttl {
 /// The cache's limits and timings. The memory budget, the default ttl, the read wait, the lag bound and the start timeout are set from the builder; the rest are fixed.
 #[derive(Debug, Clone)]
 pub(crate) struct CacheConfig {
-    /// At most this many queries are kept: a bound on the cache's own
-    /// bookkeeping, far above what the byte budget usually allows.
+    /// The most queries kept, a bound on bookkeeping far above what the byte budget usually allows.
     pub max_entries: usize,
     /// What every kept query's rows weigh together, at most.
     pub max_bytes: usize,
@@ -92,8 +88,7 @@ impl Default for CacheConfig {
 }
 
 impl CacheConfig {
-    /// The ttl a read that named `asked` keeps its query for: what it
-    /// named, else the default.
+    /// The ttl a read that named `asked` keeps its query for, else the default.
     pub fn ttl_for(&self, asked: Option<Ttl>) -> Ttl {
         asked.unwrap_or(self.default_ttl)
     }

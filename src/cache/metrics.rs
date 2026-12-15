@@ -1,5 +1,4 @@
-//! What a cache has done and what it holds, for the application's own
-//! metrics: counters since the cache started, and gauges read now.
+//! What a cache has done and holds, as counters since start and gauges read now, for the application's own metrics.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -9,8 +8,7 @@ static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
 thread_local! { static SHARD: usize = NEXT_SHARD.fetch_add(1, Ordering::Relaxed) % SHARDS; }
 #[repr(align(128))]
 struct Cell(AtomicU64);
-/// Per-cache counters spread updates across cache lines. The thread-local
-/// index is only a placement hint; no measurements are process-global.
+/// A counter sharded across cache lines, the thread-local index being only a placement hint.
 pub(super) struct Counter([Cell; SHARDS]);
 impl Default for Counter {
     fn default() -> Self {

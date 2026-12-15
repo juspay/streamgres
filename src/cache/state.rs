@@ -1,11 +1,4 @@
-//! What the cache holds, shared between the engine's thread and the
-//! threads that read: the engine's phase, each query kept current with
-//! its rows, and where the engine is.
-//!
-//! Readers take the state's lock shared: a read of a query already kept
-//! changes nothing but an atomic. Only the engine's thread, a first read
-//! of a query and a read that composes a changed query's rows take it
-//! alone.
+//! What the cache holds, shared between the engine's thread and readers, where a read of a kept query takes the lock shared and touches only an atomic.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,9 +33,7 @@ pub(super) enum Phase {
 /// A running engine: how to talk to it and the catalog it reads by.
 pub(super) struct Running {
     pub commands: mpsc::Sender<Command<MultiTableReadQuery>>,
-    /// Subscriptions to end, taken up by the engine's thread: a reader
-    /// cannot wait for room in `commands`, and an unsubscribe must not be
-    /// lost.
+    /// Subscriptions to end, on an unbounded channel since a reader cannot wait and an unsubscribe must not be lost.
     pub unsubscribe: mpsc::UnboundedSender<SubId>,
     pub catalog: Arc<Catalog>,
     /// What the engine calls this instance (its replication slot).
@@ -84,15 +75,12 @@ pub(super) struct Entry {
     pub fill: Fill,
     /// The rows of each part of the query's tree.
     pub parts: HashMap<QueryPart, HashMap<DataFrameKey, Arc<DataFrameRow>>>,
-    /// The joined rows in the statement's order, kept until the rows next
-    /// change.
+    /// The joined rows in the statement's order, kept until the rows next change.
     pub ordered: Option<Arc<[Joined]>>,
     pub ordered_by: Option<ResultPlan>,
-    /// Each statement shape's projection of `ordered` read so far;
-    /// dropped with `ordered`.
+    /// Each statement shape's projection of `ordered`, dropped with it.
     pub projected: Vec<Kept>,
-    /// Bumped by every change of the rows, so an ordering built from an
-    /// older snapshot is not kept.
+    /// Bumped by every change of the rows, so an ordering built from an older snapshot is not kept.
     pub generation: u64,
     /// Its last read and longest requested ttl, also updated by local hits.
     pub usage: Arc<Usage>,
@@ -126,8 +114,7 @@ pub(super) struct Carried {
     pub usage: Arc<Usage>,
 }
 
-/// Retention shared with thread-local answers. A hit updates the same
-/// atomics even when it needs no state lock.
+/// Retention shared with answers kept on threads, so a hit counts even when it takes no lock.
 pub(super) struct Usage {
     last_read: AtomicU64,
     ttl: AtomicU64,
@@ -166,11 +153,9 @@ pub(super) struct State {
     pub position: Position,
     /// When the engine last told where the feed is.
     heard: Option<Instant>,
-    /// How long the last event waited in this process before it was
-    /// applied.
+    /// How long the last event waited in this process before it was applied.
     queued: Duration,
-    /// How far behind its commit the source sent the last transaction,
-    /// and when that was heard.
+    /// How far behind its commit the source sent the last transaction, and when that was heard.
     behind: Option<(Duration, Instant)>,
     /// Source samples waiting for the engine to apply their WAL position.
     samples: VecDeque<(Position, Instant)>,
@@ -184,9 +169,7 @@ pub(super) struct State {
     overweight: Vec<u64>,
 }
 
-/// How long the source's lag, as the last transaction told it, is
-/// believed without another: after this of only position marks, the
-/// stream is quiet and the source is not behind.
+/// How long the source's reported lag is believed without another transaction, after which a quiet stream means the source is not behind.
 const BEHIND_STANDS: Duration = Duration::from_secs(1);
 
 /// How long an answer kept on a thread stands without touching its entry.
@@ -194,12 +177,10 @@ const LOCAL_TOUCH: Duration = Duration::from_secs(1);
 
 pub(super) use super::parse::ParseMemo;
 
-/// The state behind its lock, the condition readers wait on for it to
-/// change, and what does not need the lock.
+/// The state behind its lock, the condition readers wait on, and what needs no lock.
 pub(super) struct Shared {
     state: RwLock<State>,
-    /// This cache's own allocation: what tells its answers kept on a
-    /// thread ([`super::local`]) from another cache's.
+    /// This cache's own allocation, which tells its thread-kept answers from another cache's.
     pub identity: Arc<()>,
     /// Bumped by every change of the state, before its lock is let go.
     pub revision: AtomicU64,
@@ -219,9 +200,7 @@ pub(super) struct Shared {
     started: Instant,
 }
 
-/// The state's lock, held to change it. Letting it go bumps
-/// [`Shared::revision`] first, so no reader can see the change and still
-/// find an answer kept under the revision before it.
+/// The state's write lock, which bumps the revision as it is released so no reader keeps an answer from before the change.
 pub(super) struct StateWrite<'a> {
     shared: &'a Shared,
     guard: RwLockWriteGuard<'a, State>,
@@ -278,17 +257,14 @@ impl Shared {
         }
     }
 
-    /// The state, shared with other readers. A poisoned lock is read
-    /// through: every change to the state is complete before its lock is
-    /// let go.
+    /// The state shared with other readers, read through a poisoned lock since every change completes before release.
     pub fn read(&self) -> RwLockReadGuard<'_, State> {
         self.state
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The state, to change it; follow the change with [`Shared::notify`]
-    /// once the lock is let go, to wake the readers waiting on it.
+    /// The state to change, followed by [`Shared::notify`] once released to wake waiting readers.
     pub fn write(&self) -> StateWrite<'_> {
         StateWrite {
             shared: self,
@@ -299,8 +275,7 @@ impl Shared {
         }
     }
 
-    /// The count of the state's changes so far. Taken before looking at
-    /// the state, it lets [`Shared::wait`] tell a change made since.
+    /// How many times the state has changed, so [`Shared::wait`] can tell a change made since.
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
     }
@@ -332,14 +307,12 @@ impl Shared {
         self.wakes.subscribe()
     }
 
-    /// Milliseconds since the cache started: the clock of
-    /// [`Entry::touch`].
+    /// Milliseconds since the cache started, the clock of [`Entry::touch`].
     pub fn now(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// Marks the cache stopped and asks whatever engine is starting or
-    /// running to stop.
+    /// Marks the cache stopped and asks any starting or running engine to stop.
     pub fn stop(&self) {
         self.write().phase = Phase::Stopped;
         self.stopping.request();
@@ -347,16 +320,14 @@ impl Shared {
     }
 }
 
-/// Both copies of the query and the entry/index bookkeeping are retained
-/// even when its result is empty, so they belong in the byte budget too.
+/// The bytes of a query's two copies and its bookkeeping, counted even when its result is empty.
 pub(super) fn entry_metadata_bytes(query: &MultiTableReadQuery) -> usize {
     super::parse::query_bytes(query)
         .saturating_mul(2)
         .saturating_add(std::mem::size_of::<Entry>() + 128)
 }
 
-/// What a row weighs in the cache's budget: an estimate of its heap, by
-/// the lengths of its values.
+/// A row's weight in the budget, estimated from the lengths of its values.
 pub(super) fn row_bytes(row: &DataFrameRow) -> usize {
     128 + row
         .data
@@ -368,10 +339,7 @@ pub(super) fn row_bytes(row: &DataFrameRow) -> usize {
 pub(super) use crate::compose::value_bytes;
 
 impl State {
-    /// How stale an answer given now may be: the longer of how long ago
-    /// the newest source position the engine has applied was sampled, and
-    /// how long the last event waited in this process plus how far behind
-    /// the source last said it was.
+    /// How stale an answer given now may be, from the newest applied sample and the last event's wait and reported lag.
     pub fn lag(&self) -> Duration {
         let behind = match self.behind {
             Some((behind, at)) if at.elapsed() < BEHIND_STANDS => behind,
@@ -382,9 +350,7 @@ impl State {
             .max(self.confirmed.map_or(Duration::ZERO, |at| at.elapsed()))
     }
 
-    /// Whether reads can be answered now: the engine running, a source
-    /// position sampled within `max_lag` applied, the engine heard from
-    /// within `max_lag`, and its [`State::lag`] within it.
+    /// Whether reads can be answered now: the engine running, recently heard, and within `max_lag` of a fresh sample.
     pub fn readiness(&self, config: &CacheConfig) -> Result<(), Refusal> {
         match &self.phase {
             Phase::Running(_)
@@ -417,10 +383,7 @@ impl State {
         }
     }
 
-    /// Until when an answer kept on a thread may stand: until the engine's
-    /// freshness lapses, or [`LOCAL_TOUCH`] (so its entry is touched again
-    /// before it would be swept), whichever is sooner. `None` when reads
-    /// cannot be answered now.
+    /// Until when a thread-kept answer may stand, the sooner of freshness lapsing and the next touch the sweep needs.
     pub fn answer_deadline(&self, config: &CacheConfig) -> Option<Instant> {
         self.readiness(config).ok()?;
         let confirmed = self.confirmed?.checked_add(config.max_lag)?;
@@ -468,9 +431,7 @@ impl State {
         (self.entries.len(), self.bytes)
     }
 
-    /// A new, pending entry for `query`, read at `now`, and the
-    /// subscriptions of the entries that gave way to it to keep at most
-    /// `max_entries`.
+    /// A new pending entry for `query`, and the subscriptions of entries evicted to stay within `max_entries`.
     pub fn add_entry(
         &mut self,
         query: MultiTableReadQuery,
@@ -510,8 +471,7 @@ impl State {
         (id, evicted)
     }
 
-    /// Drops the `count` entries read longest ago, those kept
-    /// [`Ttl::Forever`] only after every other; their subscriptions.
+    /// Drops the `count` entries read longest ago, keeping [`Ttl::Forever`] ones until last.
     fn evict_oldest(&mut self, count: usize) -> Vec<SubId> {
         let mut by_age: Vec<(bool, u64, u64)> = self
             .entries
@@ -548,9 +508,7 @@ impl State {
         Some(sub)
     }
 
-    /// Keeps `kept` and its ordering (replacing the previous ordering) for entry `id`
-    /// if its rows are still those of `generation` and the byte budget has
-    /// room for them.
+    /// Keeps `kept` and its ordering for entry `id` while its rows are still those of `generation` and the budget allows.
     pub fn keep_projection(
         &mut self,
         id: u64,
@@ -610,10 +568,7 @@ impl State {
             .saturating_add(bytes);
     }
 
-    /// The housekeeping of one tick: entries nobody has read within their
-    /// ttl, or filling or settling for over `stuck_after`, are
-    /// dropped, and refusals older than `refusal_ttl` are forgotten. The
-    /// subscriptions to end.
+    /// One tick of housekeeping: unread, stuck and expired entries dropped and old refusals forgotten.
     pub fn sweep(&mut self, now: u64, config: &CacheConfig) -> Vec<SubId> {
         let stuck = config.stuck_after;
         let gone: Vec<u64> = self
@@ -658,8 +613,7 @@ impl State {
             .collect()
     }
 
-    /// A fresh engine is running: everything kept for the one before is
-    /// gone with it.
+    /// A fresh engine is running, and everything kept for the one before is gone.
     pub fn started(&mut self, running: Running) {
         self.entries.clear();
         self.by_query.clear();
@@ -677,13 +631,11 @@ impl State {
         self.phase = Phase::Running(running);
     }
 
-    /// Records a WAL watermark sampled over SQL independently of the feed.
-    /// Receipt of old transactions or synthetic position marks cannot refresh it.
+    /// Records a WAL position sampled apart from the feed, which old transactions and position marks can never refresh.
     pub fn observe_source(&mut self, position: Position, sampled: Instant) {
         self.samples.push_back((position, sampled));
         self.confirm_samples();
-        // At five samples a second this retains over 25 seconds of history.
-        // Dropping an old unconfirmed sample can only cause extra fallback.
+        // At five samples a second this keeps over 25 seconds, and dropping an unconfirmed sample can only make a read wait.
         while self.samples.len() > 128 {
             self.samples.pop_front();
         }
@@ -702,8 +654,7 @@ impl State {
         }
     }
 
-    /// Takes in one event of the engine; the subscriptions to unsubscribe
-    /// that it leaves without an entry.
+    /// Takes in one engine event, returning the subscriptions it leaves without an entry.
     pub fn absorb(
         &mut self,
         event: Event,
@@ -799,10 +750,7 @@ impl State {
             .and_then(|id| self.entries.get_mut(id))
     }
 
-    /// Holds the cache to its budget: a query weighing more than one may
-    /// is refused, and while everything together weighs more than the
-    /// cache may, the queries read longest ago give way. The
-    /// subscriptions to end.
+    /// Holds the cache to its budgets, refusing an overweight query and evicting the least recently read, and returns the subscriptions to end.
     pub fn keep_within(&mut self, config: &CacheConfig, counters: &Counters) -> Vec<SubId> {
         let mut ended = Vec::new();
         let heavy: Vec<SubId> = std::mem::take(&mut self.overweight)
@@ -837,8 +785,7 @@ impl State {
         ended
     }
 
-    /// Remembers that `sub`'s query is refused and empties its entry, so
-    /// readers waiting on it see the reason.
+    /// Remembers that `sub`'s query is refused and empties its entry, so waiting readers see the reason.
     fn refuse(&mut self, sub: SubId, reason: Arc<str>, capacity: usize, byte_budget: usize) {
         if let Some(id) = self.by_sub.get(&sub).copied() {
             self.refuse_entry(id, reason, capacity, byte_budget);
@@ -885,8 +832,7 @@ impl State {
         self.refused.insert(query, (reason, Instant::now()));
     }
 
-    /// Applies the engine's row changes to the entries they concern,
-    /// noting those left weighing more than `max_entry_bytes`.
+    /// Applies the engine's row changes to their entries, noting those left over `max_entry_bytes`.
     fn apply(
         &mut self,
         updates: &[Delta],
