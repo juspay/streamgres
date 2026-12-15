@@ -1,31 +1,13 @@
-//! Predicate evaluation: does a row satisfy a `Where` tree?
-//!
-//! NULL semantics follow SQL, collapsed to two-valued logic: any comparison
-//! that touches `Null` — the row's value, the condition's value, or a
-//! missing column — evaluates to `false`, for every operator including
-//! `NEQ` and `NOT_IN`. The null tests are the exception: `IS NULL` holds
-//! for a `Null` or missing column and `IS NOT NULL` for a present,
-//! non-`Null` one; with any operand but `Null` neither ever holds.
-//!
-//! Every function threads an `evaluated` counter so callers can observe how
-//! much work routing a write actually costs (see `crate::ivm::IvmStats`).
+//! Whether a row satisfies a filter, any comparison touching `NULL` being false except the null tests.
 
 use crate::model::{ComparisonOperator, Condition, RowData, Value, Where};
 
-/// Evaluate a full `Where` tree against a row image; an `EXISTS` leaf is
-/// never true here (see [`evaluate_with`] for a caller that can answer
-/// it).
-///
-/// `AND` and `OR` short-circuit, so `evaluated` counts conditions actually
-/// looked at, not the size of the tree. `AND(vec![])` is `true`,
-/// `OR(vec![])` is `false`.
+/// Evaluates `filter` against a row, short-circuiting, with every `EXISTS` leaf false.
 pub fn evaluate(filter: &Where, row: &RowData, evaluated: &mut u64) -> bool {
     evaluate_with(filter, row, evaluated, &|_| false)
 }
 
-/// [`evaluate`] with the `EXISTS` leaves answered by `exists` (the join
-/// layer answers them from its per-edge counts when it decides whether a
-/// row is shown); every other leaf evaluates as usual.
+/// [`evaluate`] with `EXISTS` leaves answered by `exists`.
 pub fn evaluate_with(
     filter: &Where,
     row: &RowData,
@@ -47,16 +29,7 @@ pub fn evaluate_with(
     }
 }
 
-/// Evaluate a single leaf condition against a row image.
-///
-/// `IN` / `NOT_IN` expect the condition value to be a [`Value::List`];
-/// anything else matches nothing (the parser's job is to reject it earlier).
-/// A `Null` inside the list makes `NOT_IN` unsatisfiable, per the
-/// module-level NULL rule (SQL agrees: `x NOT IN (a, NULL)` is never true);
-/// `IN` needs no such guard — a `Null` element simply never matches.
-/// A composite key is compared whole or not at all (`EQ`, `NEQ`, `IN`,
-/// `NOT_IN`): it has no order and is never `NULL` as such, since a key
-/// with a `NULL` in it simply has no value.
+/// Evaluates one leaf, a `NULL` in a `NOT IN` list making it never true and a composite compared only whole.
 pub fn eval_condition(cond: &Condition, row: &RowData, evaluated: &mut u64) -> bool {
     *evaluated += 1;
 

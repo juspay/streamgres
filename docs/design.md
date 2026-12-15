@@ -84,6 +84,33 @@ The planner sizes each side of a join from estimates rather than counts (`sync::
 - Changes to one key arrive in order: a row changing in place is a delete of the old image followed at once by an add of the new, and a row added and dropped within one step shows its add before its delete. Changes to different keys carry no order between them.
 - An update's image is whole, except columns Postgres left out as unchanged; the engine fills those from the image it holds, or reads the row again before anyone sees it.
 
+## Routing a write
+
+The engine (`ivm`) keeps one frame per table, not per query. A subscription's view is the rows tagged with its id, mirrored in a held index so a view is walked in time proportional to its own size. A query identical to one already registered is served from the frame with no read; a twin whose read is still out shares that read when it lands.
+
+A write can affect a subscription in two ways, and both are checked:
+
+1. The new image matches the query. At registration each filter is put in disjunctive normal form, and every distinct disjunct gets one counter shared by all subscriptions that contain it. Each value the write carries is looked up in its column's value index, which returns the conditions it satisfies. Each satisfied condition bumps the counters containing it, and a counter reaching its size fires its subscribers. The cost follows the conditions matched, not the number of queries.
+2. The subscription held the row before. This is found from the row's holder tags, since a delete carries no values to match.
+
+| Matches after | Held before | Emitted |
+|---|---|---|
+| yes | no | add |
+| yes | yes | delete old, add new (folded to one add on the way out) |
+| no | yes | delete |
+| no | no | nothing |
+
+The value index files each condition by operator family, so one value reaches exactly its matches, each once:
+
+- `=` and `IN` sit in a hash map by value, an `IN` under each member. A set past `SET_FILING_LIMIT` members is probed by membership instead.
+- `<>`, `NOT IN` and `IS NOT NULL` are filed where they fail; a value matches every one not filed under it.
+- `IS NULL` is filed under the `NULL` key, which nothing else uses.
+- Ranges sit in an ordered map per comparison class, so incomparable types never fall inside a range.
+
+A join edge gaining or losing a value edits its set `IN` leaf in place, with no new DNF. A finite `LIMIT` keeps a window of twice the limit. Rows enter past a full window only when they beat its worst row, and a window drained to its limit reads a refill. The window's boundary is checked apart from the counters, since it moves with every admission. A step's changes leave the engine folded per row, each tagged with every audience it applies to, so a step costs the rows it touches and not the subscribers behind them.
+
+The engine is single-threaded: its shared counters are `Rc<RefCell<_>>`, which the compiler keeps on one thread. If threads come, the sketch is one owning thread per table, since nothing is shared between tables.
+
 ## Joins
 
 A query is a tree of single-table queries; each edge joins a child to its parent on equal keys. The edge's driver is the side whose rows pick the join values; the other side holds only rows matching one of them.

@@ -1,34 +1,11 @@
-//! What an engine hands the transport: **deltas**, each one row operation
-//! with everything it applies to. The engine knows subscriptions, never
-//! clients: which client or socket a subscription belongs to, what that
-//! client already holds and what it should therefore be sent are the
-//! transport's business ([`crate::client`]'s row ledger).
-//!
-//! Inside the engine every operation is produced per *audience*: one
-//! single-table subscription, or, in the join layer, one part of a tree
-//! with **every subscriber of that tree at once** ([`Subs::Many`], the
-//! tree's own list behind an `Arc`, shared by every operation of the tree
-//! and never copied per subscriber). The fold here groups one step's
-//! operations per row: each row image leaves the engine once, tagged with
-//! every audience it applies to, and an audience that lost and regained
-//! the row within the step (an in-place change) appears only on the
-//! `Add`, which a receiver applies as insert-or-replace. A step's cost in
-//! the engine therefore grows with the rows and the trees it touches, not
-//! with the number of subscribers behind them; the per-subscriber work is
-//! the transport's, on its own threads.
+//! What an engine emits: one delta per row with every audience it applies to, so a step costs the rows touched and never the number of subscribers.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::model::{DataFrameKey, DataFrameOperation, DataFrameRow, SubId, TableName};
 
-/// Which node of a subscription's join tree a part is: the path of join
-/// positions from the root. The root is the empty path; a single-table
-/// subscription has only the root.
-///
-/// The path is kept inline, at most [`QueryPart::MAX_DEPTH`] steps of at
-/// most 255 each, so a part is eight bytes, `Copy`, and hashed as one
-/// integer: every delta names its part without an allocation.
+/// A node of a subscription's join tree as its path from the root, kept inline in eight bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub struct QueryPart {
     len: u8,
@@ -50,8 +27,7 @@ impl QueryPart {
         QueryPart::main().child(index)
     }
 
-    /// The part at `path`; `None` when it nests deeper than
-    /// [`QueryPart::MAX_DEPTH`] or a step is past 255.
+    /// The part at `path`, `None` when deeper than [`QueryPart::MAX_DEPTH`] or a step is past 255.
     pub fn try_new(path: &[usize]) -> Option<Self> {
         if path.len() > Self::MAX_DEPTH {
             return None;
@@ -64,12 +40,7 @@ impl QueryPart {
         Some(part)
     }
 
-    /// The part at `path`.
-    ///
-    /// # Panics
-    ///
-    /// When the path nests deeper than [`QueryPart::MAX_DEPTH`] or a step
-    /// is past 255 (a tree the translation would have refused).
+    /// The part at `path`, panicking on a path the translation would have refused.
     #[cfg(feature = "internals")]
     pub fn new(path: &[usize]) -> Self {
         Self::try_new(path).expect("a query part within the engine's depth and width")
@@ -86,8 +57,7 @@ impl QueryPart {
         self.len == 0
     }
 
-    /// The join index of a first-level part; `None` for the root and for
-    /// nested parts.
+    /// The join index of a first-level part.
     #[cfg(feature = "internals")]
     pub fn join_index(&self) -> Option<usize> {
         (self.len == 1).then_some(self.path[0] as usize)
@@ -131,9 +101,7 @@ pub struct Target {
     pub part: QueryPart,
 }
 
-/// The subscriptions one operation applies to: a single one, or every
-/// subscriber of a shared tree, as the tree's own list (shared, so an
-/// operation for ten thousand subscribers costs the engine one pointer).
+/// The subscriptions one operation applies to: one, or a shared tree's list costing one pointer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subs {
     One(SubId),
@@ -173,8 +141,7 @@ impl Subs {
         self.len() == 0
     }
 
-    /// What tells two audiences of one step apart: the subscription, or
-    /// the shared list's address.
+    /// What tells two audiences of one step apart.
     fn identity(&self) -> (u8, u64) {
         match self {
             Subs::One(sub) => (0, sub.0),
@@ -183,19 +150,14 @@ impl Subs {
     }
 }
 
-/// The subscriptions an operation applies to under one part of their
-/// query: one part of one tree with all its subscribers, or a
-/// single-table subscription (the root part).
+/// One part of one tree with all its subscribers, or a single-table subscription.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Audience {
     pub part: QueryPart,
     pub subs: Subs,
 }
 
-/// One delta: the operation, the table it lands on, and every audience it
-/// applies to. The transport resolves the audiences to its clients,
-/// applies the operation to each client's row ledger once and to each
-/// target's membership.
+/// One delta: the operation, its table and every audience it applies to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Delta {
     pub table: TableName,
@@ -204,8 +166,7 @@ pub struct Delta {
 }
 
 impl Delta {
-    /// Every (subscription, part) the delta applies to, audience by
-    /// audience: the expanded form, for a consumer that wants it flat.
+    /// Every subscription and part the delta applies to, flattened.
     pub fn targets(&self) -> impl Iterator<Item = Target> + '_ {
         self.audiences.iter().flat_map(|audience| {
             audience.subs.iter().map(move |sub| Target {
@@ -232,12 +193,7 @@ pub(crate) struct Raw {
     pub op: DataFrameOperation,
 }
 
-/// Where one audience stands on one row within a step: the three slots
-/// the per-key ordering contract allows. `leaving`: a `Delete` before any
-/// `Add` (the row leaving). `entering`: the `Add` (the row entering, or
-/// its new image when it was held: the old half of an in-place change is
-/// dropped). `evicted`: a `Delete` after an `Add` (admitted and evicted
-/// within the step).
+/// Where one audience stands on one row within a step: leaving, entering, or admitted and evicted.
 #[derive(Default, Clone, Copy)]
 struct Standing {
     leaving: bool,
@@ -245,13 +201,10 @@ struct Standing {
     evicted: bool,
 }
 
-/// How many audiences a row is searched through one by one before they
-/// are indexed.
+/// How many audiences are scanned before they are indexed.
 const SCAN: usize = 16;
 
-/// One row's operations within a step: the image of each slot (every
-/// audience of a slot sees the same one) and where each audience stands,
-/// in first-appearance order.
+/// One row's operations within a step, each audience in first-appearance order.
 struct Folded {
     table: TableName,
     key: DataFrameKey,
@@ -263,8 +216,7 @@ struct Folded {
 }
 
 impl Folded {
-    /// The position of `audience` among the row's, added when new; found
-    /// by scanning while they are few, through an index past [`SCAN`].
+    /// The position of `audience` among the row's, added when new.
     fn position(&mut self, audience: Audience) -> usize {
         let identity = (audience.part, audience.subs.identity());
         if self.audiences.len() < SCAN {
@@ -372,12 +324,10 @@ impl Folded {
     }
 }
 
-/// How many rows a step is searched through one by one before they are
-/// indexed: most steps touch one row or a handful.
+/// How many rows are scanned before they are indexed, since most steps touch a handful.
 const SCAN_ROWS: usize = 8;
 
-/// Fold one step's per-audience operations per row, keeping rows in the
-/// order they first appear.
+/// Folds one step's operations per row, in first-appearance order.
 pub(crate) fn fold(raw: Vec<Raw>) -> Vec<Delta> {
     let mut folded: Vec<Folded> = Vec::new();
     let mut index: HashMap<(TableName, DataFrameKey), usize> = HashMap::new();

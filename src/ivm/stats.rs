@@ -1,77 +1,8 @@
-//! Operation counters for the IVM engine.
-//!
-//! The whole point of the DNF counting index is that a write's routing cost
-//! scales with how *relevant* the write is (conditions matched, counters
-//! bumped), not with how many subscriptions exist. These counters make that
-//! claim measurable. The demo binary (`src/main.rs`) prints a per-write diff
-//! of them.
+//! The engine's operation counters, which show that a write's cost follows its relevance rather than the number of subscriptions.
 
 use std::fmt;
 
-/// Cumulative counters, monotonically increasing over an [`crate::ivm::SingleTableIVM`]'s
-/// lifetime. Use [`IvmStats::diff`] to isolate the cost of a single write.
-///
-/// Registration:
-/// - `queries_registered`: calls to `register_query` — including identical
-///   re-registrations, which are otherwise no-ops.
-/// - `disjuncts_registered`: DNF disjuncts created across all registrations.
-/// - `conditions_indexed`: (condition → disjunct) links added to the reverse
-///   index.
-/// - `snapshots_shared`: registrations whose initial result set was served
-///   from an identical already-registered query's rows instead of a storage
-///   query.
-/// - `conditions_replaced`: in-place edits of indexed conditions — one per
-///   value added to or removed from a set-valued `IN` leaf (a join edge
-///   crossing zero), the cheap alternative to re-registration.
-///
-/// Write routing:
-/// - `writes_processed`: writes processed by `incremental_update`.
-/// - `columns_probed`: row columns looked up in the per-column value
-///   index — the `O(columns)` term of routing.
-/// - `conditions_evaluated`: conditions the column index produced for the
-///   row image; every one is a match, so this equals `index_hits`, and it
-///   is independent of how many conditions the table carries.
-/// - `index_hits`: conditions that matched the row image.
-/// - `disjunct_increments`: disjunct counter bumps performed for matching
-///   conditions — the output-sensitive part of routing (work ∝ matching
-///   links, not subscriptions).
-/// - `disjuncts_fired`: disjuncts whose counter reached its size — each
-///   firing impacts *every* subscription sharing that disjunct shape, so
-///   this can be smaller than the subscriptions found by counting.
-/// - `membership_probes`: holder tags read off the written row's shared
-///   frame entry — O(1) per holder, no subscription scan, so probes equal
-///   hits.
-/// - `membership_hits`: subscriptions found holding the row.
-/// - `queries_impacted`: subscriptions confirmed impacted.
-///
-/// Storage reads:
-/// - `storage_reads`: reads asked for — registration snapshots, narrowed
-///   join fetches, and window refills together; each is one storage
-///   round trip the runtime runs.
-///
-/// Window maintenance:
-/// - `window_evictions`: rows evicted past a window's doubled buffer (a
-///   page's admitted rows demoted past it counted too).
-/// - `window_refills`: refill reads asked for by drained windows and by
-///   pages reaching further.
-/// - `window_rejections`: rows a join gate rejected inside a page: dropped
-///   by a page read in batches, kept apart by one read whole.
-/// - `window_capped`: pages that stopped reaching further after
-///   [`super::PAGE_ROUNDS`] rounds without filling.
-/// - `page_rounds`: rounds pages took past their first batch, each a
-///   batch twice the size of the last (a read, or a promotion from the
-///   rows a page read whole holds).
-/// - `page_lookups`: reads pages asked for of one join value they had
-///   dropped, because a write on the driven side concerned it.
-/// - `row_reads`: rows read again by primary key because the only image
-///   at hand of a row a subscription needed was partial (the feed left a
-///   large unchanged value out of an update's image and no complete copy
-///   was held) — one per row, however many subscriptions wait on it.
-///
-/// Emitted operations:
-/// - `ops_add`: `Add` operations emitted (row entered a result set, or
-///   changed in place).
-/// - `ops_delete`: `Delete` operations emitted (row left a result set).
+/// Cumulative counters of registration, routing, storage reads, window upkeep and emitted operations, diffed to isolate one write's cost.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IvmStats {
     pub queries_registered: u64,
@@ -101,8 +32,7 @@ pub struct IvmStats {
 }
 
 impl IvmStats {
-    /// Counter movement since `earlier` — the cost of the work done between
-    /// the two snapshots.
+    /// The counters' movement since `earlier`.
     #[cfg(feature = "internals")]
     pub fn diff(&self, earlier: &IvmStats) -> IvmStats {
         IvmStats {

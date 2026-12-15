@@ -1,16 +1,4 @@
-//! The seam between an engine and the runtime that feeds it: the engine
-//! never reads storage itself. Where it needs rows it does not hold (a
-//! registration's initial result set, a join edge's newly referenced
-//! value, a drained window's refill, a row a write brought in with
-//! columns the feed left out) it records a [`Fetch`] request and
-//! carries on; the runtime runs the read, brings its result up to the
-//! point the engine has reached, and lands the rest through
-//! [`Engine::land`]. Positions never enter the engine: what lands is
-//! current by construction. [`Engine`] is what the two engines
-//! (single-table and join tree) expose to that runtime. An engine knows
-//! subscriptions and nothing of the clients behind them: every delta it
-//! emits names the subscriptions it applies to ([`super::Delta`]), and
-//! whose they are is the transport's business.
+//! The seam between an engine and its runtime: the engine records the reads it needs and the runtime lands them current, so positions never enter the engine.
 
 use std::sync::Arc;
 
@@ -18,29 +6,11 @@ use super::Delta;
 use crate::model::frame::SharedRow;
 use crate::model::{DataFrameKey, DataFrameRow, SingleTableReadQuery, SubId, WriteQuery};
 
-/// The engine's handle for one storage read it asked for; unique for the
-/// life of the engine.
+/// The engine's handle for one storage read, unique for its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FetchId(pub u64);
 
-/// Why a read was asked for. Every kind runs the same way, in the
-/// background while writes keep flowing; the subscription routes natively
-/// meanwhile and the runtime brings the result up to the engine before it
-/// lands.
-///
-/// - `Snapshot`: a registration's initial result set.
-/// - `Narrowed`: the subscription's filter narrowed to one join value a
-///   driving edge started referencing.
-/// - `Refill`: a window drained to its limit, read again from its
-///   frontier.
-/// - `Lookup`: a page asked for the rows of one join value it dropped
-///   earlier, because a write on the driven side concerns them; the rows
-///   land like a write's and the frontier is left where it was.
-/// - `Row`: one row read again by primary key, because the only image at
-///   hand of a row its readers need is partial (the feed left columns out
-///   of a write's image and no complete copy is held); the row lands like
-///   the write's own `Add` would have, and the frontier is left where it
-///   was.
+/// Why a read was asked for: a snapshot, a narrowed join value, a refill, a page's lookup, or one row whose only image is partial.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchKind {
     Snapshot,
@@ -50,15 +20,7 @@ pub enum FetchKind {
     Row,
 }
 
-/// One storage read an engine wants run on its behalf.
-///
-/// - `id`: the engine's handle for it.
-/// - `sub`: the (inner) subscription whose rows the read feeds.
-/// - `kind`: why it was asked for.
-/// - `query`: exactly what to run; its `limit` is what the window
-///   bookkeeping treats as the requested row count. Shared, so the read
-///   travels to the runtime, the driver and the storage's task without
-///   the filter tree being copied.
+/// One storage read an engine wants run, its query shared so the filter is never copied.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fetch {
     pub id: FetchId,
@@ -67,56 +29,35 @@ pub struct Fetch {
     pub query: Arc<SingleTableReadQuery>,
 }
 
-/// What an engine exposes to the runtime: subscribe, route, land reads,
-/// hand over the reads it wants run.
+/// What an engine exposes to the runtime: subscribe, route, land reads, and hand over the reads it wants.
 pub trait Engine {
     /// The subscription spec this engine registers.
     type Query;
 
-    /// Register a subscription: its id, and whatever of its initial
-    /// result set is available at once (a twin's rows; nothing when a read
-    /// was requested instead).
+    /// Registers a subscription, returning its id and whatever of its first rows is at hand.
     fn subscribe(&mut self, query: Self::Query) -> (SubId, Vec<Delta>);
 
     /// Remove a subscription; reads still in flight for it land as no-ops.
     fn unsubscribe(&mut self, sub: SubId);
 
-    /// The read `fetch` will never be served: remove every subscription
-    /// that was waiting on it (all of a shared tree's) and name them, so
-    /// the owner of each can be told.
+    /// Removes every subscription waiting on a read that will never be served, naming them so their owners can be told.
     fn refuse(&mut self, fetch: &Fetch) -> Vec<SubId>;
 
-    /// The subscriptions whose first rows may complete when `fetch` lands
-    /// (all of a shared tree's), so a consumer checks those and not every
-    /// subscription still hydrating.
+    /// The subscriptions whose first rows may complete when `fetch` lands.
     fn waiting_on(&self, fetch: &Fetch) -> Vec<SubId>;
 
-    /// The rows dropped since the last call (their last holder released
-    /// them), handed out so the caller can free them off this thread.
+    /// The rows dropped since the last call, to be freed off this thread.
     fn take_dead(&mut self) -> Vec<SharedRow>;
 
-    /// The subscriptions one of whose pages has stopped reaching past the
-    /// rows its join gate rejects since the last call (the page then holds
-    /// fewer rows than asked for): queries to report by name. None for an
-    /// engine without joins.
+    /// The subscriptions one of whose pages stopped reaching past rows its join gate rejects since the last call.
     fn take_capped(&mut self) -> Vec<SubId> {
         Vec::new()
     }
 
-    /// Route one write to every subscription it affects, grouped per
-    /// client.
+    /// Routes one write to every subscription it affects.
     fn route(&mut self, write: &WriteQuery) -> Vec<Delta>;
 
-    /// Land the rows a requested read returned, already brought up to the
-    /// engine's position by the runtime: each row is adopted into the
-    /// shared frame if the frame does not hold it and tagged for the
-    /// reading subscription. A partial row (a write since the snapshot
-    /// brought it in with columns the feed left out) is never adopted: a
-    /// held row is tagged with the frame's image, and one nobody holds is
-    /// read again ([`FetchKind::Row`]), the subscription waiting on it.
-    /// `worst_read` is the worst row the read returned when it came back
-    /// full, before it was brought up to date (`None` when it came back
-    /// short): what a window's frontier is set from.
+    /// Lands a read's rows, already brought up to date, adopting and tagging each, never adopting a partial row; `worst_read` sets a full read's frontier.
     fn land(
         &mut self,
         fetch: &Fetch,
@@ -124,13 +65,10 @@ pub trait Engine {
         worst_read: Option<&DataFrameRow>,
     ) -> Vec<Delta>;
 
-    /// Take the reads recorded since the last call, in the order they were
-    /// asked for.
+    /// Takes the reads recorded since the last call, in order.
     fn requests(&mut self) -> Vec<Fetch>;
 
-    /// Whether every row of `sub`'s initial result has arrived: no read it
-    /// waits on is still out and, for a tree, every part is live. False
-    /// for a subscription the engine does not know.
+    /// Whether every row of `sub`'s first result has arrived and, for a tree, every part is live.
     fn hydrated(&self, sub: SubId) -> bool;
 
     /// The engine's routing counters.

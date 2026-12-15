@@ -1,40 +1,4 @@
-//! Per-column value index over one table's conditions: given a written
-//! value, the conditions it satisfies, found by lookup instead of by
-//! evaluating every condition on the table.
-//!
-//! Each [`ColumnIndex`] files the conditions on one column by operator
-//! family so that one written value reaches exactly its matches:
-//!
-//! - **Equality** (`=`, `IN`): a hash map from value to conditions; an
-//!   `IN` is filed under each of its list values (or, for a set-valued
-//!   `IN`, its current members, with [`ColumnIndex::file_key`] and
-//!   [`ColumnIndex::unfile_key`] following the set one member at a time;
-//!   a set past [`SET_FILING_LIMIT`] members is filed once and probed by
-//!   membership instead). Keys fold in the numeric
-//!   coercion of [`Value::loose_eq`] (an integral float files as the
-//!   integer), so `Int(5)` finds `= 5.0`.
-//! - **Inequality** (`<>`, `NOT IN`, `IS NOT NULL`): the mirror map records
-//!   where each condition *fails*; the matches for a value are every
-//!   inequality on the column except those filed under it. A `NOT IN`
-//!   whose list holds `NULL` is never true and is never filed. `IS NOT
-//!   NULL` fails only at `NULL`, so it is filed under the `NULL` key and
-//!   matched by every other value.
-//! - **Null** (`IS NULL`): filed under the `NULL` key of the equality map,
-//!   a key no `=` or `IN` ever files under; a written `NULL` yields that
-//!   key and nothing else, since every comparison is false for it.
-//! - **Ranges** (`>`, `>=`, `<`, `<=`): ordered maps from threshold to
-//!   conditions, one per comparison class (numeric, string, bool, date,
-//!   datetime) so incomparable types never fall inside a range; the
-//!   matches for a value are one ordered-map range scan, with the strict
-//!   operators dropped at a tying threshold.
-//!
-//! `NaN` matches only what equality semantics say it does (`= NaN`, and
-//! every inequality). Each condition sits in one family under keys a
-//! single value hits at most once, so a probe yields every condition at
-//! most once and the disjunct counting stays exact. Conditions are held as
-//! [`CondRef`]s, shared pointers hashed by identity, so filing an `IN`
-//! under a thousand keys costs a thousand pointer inserts, not a thousand
-//! copies of the list.
+//! A per-column value index that finds the conditions a written value satisfies by lookup, each at most once, instead of evaluating every condition; the operator families are in docs/design.md under Routing a write.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -44,8 +8,7 @@ use std::rc::Rc;
 use super::window::order_cmp;
 use crate::model::{ComparisonOperator, Condition, Value};
 
-/// A shared handle to an indexed condition, hashed and compared by pointer
-/// identity: the same condition object under every key it is filed at.
+/// A shared handle to an indexed condition, compared by pointer, so filing an `IN` under many keys copies no list.
 #[derive(Clone, Debug)]
 pub(super) struct CondRef(pub(super) Rc<Condition>);
 
@@ -65,8 +28,7 @@ impl Hash for CondRef {
     }
 }
 
-/// A range-map key: a value ordered by [`order_cmp`], with equality meaning
-/// "compares equal", so `Int(1)` and `Float(1.0)` share one key.
+/// A range key ordered by [`order_cmp`], so `Int(1)` and `Float(1.0)` share one key.
 #[derive(Clone, Debug)]
 struct OrdValue(Value);
 
@@ -101,26 +63,17 @@ pub(super) struct ColumnIndex {
     unequal_all: HashSet<CondRef>,
     above: HashMap<u8, BTreeMap<OrdValue, HashSet<CondRef>>>,
     below: HashMap<u8, BTreeMap<OrdValue, HashSet<CondRef>>>,
-    /// Set-valued `IN` conditions (a join edge's driven values) with more
-    /// than [`SET_FILING_LIMIT`] members, filed once each and probed by
-    /// membership at routing time: registering one costs its condition
-    /// alone rather than a filing per member. A smaller set is filed under
-    /// each member like a list, since a probe per set on every write
-    /// would cost the number of subscriptions carrying one.
+    /// Set-valued `IN` conditions past [`SET_FILING_LIMIT`] members, filed once and probed by membership on each write.
     sets: HashSet<CondRef>,
     /// Set-valued `NOT IN` conditions past the limit, probed by non-membership.
     not_sets: HashSet<CondRef>,
 }
 
-/// The most members a set-valued condition is filed under one by one; a
-/// larger set is probed by membership instead.
+/// The most members a set condition is filed under one by one before it is probed by membership instead.
 pub(super) const SET_FILING_LIMIT: usize = 1024;
 
 impl ColumnIndex {
-    /// File one condition under every key it can match at; a condition
-    /// that can never be true (`= NULL`, `NOT IN` with a `NULL`, a
-    /// threshold nothing compares with, `IS` with a non-`NULL` operand, an
-    /// unbound `EXISTS`) is filed nowhere.
+    /// Files one condition under every key it can match at, and nowhere when it can never be true.
     #[allow(clippy::too_many_lines)]
     pub(super) fn file(&mut self, condition: &CondRef) {
         use ComparisonOperator::*;
@@ -239,10 +192,7 @@ impl ColumnIndex {
         }
     }
 
-    /// A set-valued condition already indexed here gained `value`: file it
-    /// under that one key, unless the set is probed by membership, in
-    /// which case the set itself (the caller's to mutate) is the whole
-    /// change. The O(1) edit of a join edge gaining a value.
+    /// Files a set condition under one new member, the constant-time edit of a join edge gaining a value.
     pub(super) fn file_key(&mut self, condition: &CondRef, value: &Value) {
         use ComparisonOperator::*;
         if self.sets.contains(condition) || self.not_sets.contains(condition) {
@@ -265,8 +215,7 @@ impl ColumnIndex {
         }
     }
 
-    /// A set-valued condition lost `value`: unfile it from that key, unless
-    /// the set is probed by membership.
+    /// Unfiles a set condition from one member it lost.
     pub(super) fn unfile_key(&mut self, condition: &CondRef, value: &Value) {
         use ComparisonOperator::*;
         if self.sets.contains(condition) || self.not_sets.contains(condition) {
@@ -289,10 +238,7 @@ impl ColumnIndex {
             && self.not_sets.is_empty()
     }
 
-    /// Append the conditions a written value satisfies to `out`: for a
-    /// `NULL`, the null tests alone. The value is looked up as it is; a
-    /// copy is made only for the range probe, and only when the column
-    /// has range conditions of the value's class.
+    /// Appends the conditions a written value satisfies to `out`, a `NULL` matching only the null tests.
     pub(super) fn candidates(&self, value: &Value, out: &mut Vec<CondRef>) {
         use ComparisonOperator::*;
         if value.is_null() {
@@ -381,8 +327,7 @@ fn remove_under(
     }
 }
 
-/// Remove `condition` from the threshold map of its class, dropping
-/// emptied sets and maps.
+/// Removes `condition` from its class's threshold map, dropping emptied entries.
 fn remove_threshold(
     maps: &mut HashMap<u8, BTreeMap<OrdValue, HashSet<CondRef>>>,
     value: &Value,
@@ -406,8 +351,7 @@ fn remove_threshold(
     }
 }
 
-/// The equality keys of an `IN` / `NOT IN` operand: one per non-null list
-/// item, or the current members of a shared set; empty for anything else.
+/// The equality keys of an `IN` operand: its non-null items, or a shared set's members.
 fn member_keys(value: &Value) -> Vec<Value> {
     match value {
         Value::List(items) => items.iter().filter_map(Value::equality_key).collect(),
@@ -416,15 +360,12 @@ fn member_keys(value: &Value) -> Vec<Value> {
     }
 }
 
-/// Whether a set-valued operand is probed by membership rather than filed
-/// under each member: a shared set with more than [`SET_FILING_LIMIT`]
-/// members.
+/// Whether a set operand is probed by membership because it is past [`SET_FILING_LIMIT`].
 fn probed(value: &Value) -> bool {
     matches!(value, Value::Set(set) if set.len() > SET_FILING_LIMIT)
 }
 
-/// Whether a `NOT IN` operand can ever be true: a list holding `NULL`
-/// cannot; a shared set never holds `NULL`.
+/// Whether a `NOT IN` operand can ever be true, which a list holding `NULL` cannot.
 fn negation_is_satisfiable(value: &Value) -> bool {
     match value {
         Value::List(items) => !items.iter().any(Value::is_null),
@@ -433,9 +374,7 @@ fn negation_is_satisfiable(value: &Value) -> bool {
     }
 }
 
-/// The comparison class a value takes part in range comparisons under;
-/// `None` for values no range condition can match (`NULL`, `NaN`, lists,
-/// maps).
+/// The class a value compares under in range conditions, `None` for values no range can match.
 fn class_of(value: &Value) -> Option<u8> {
     match value {
         Value::Int(_) => Some(1),

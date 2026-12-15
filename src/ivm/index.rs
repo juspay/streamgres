@@ -1,37 +1,4 @@
-//! Per-table routing index: DNF disjunct counters keyed by their conditions,
-//! reached through a per-column value index.
-//!
-//! One [`TableIndex`] holds everything needed to answer "which subscriptions
-//! does this row image match" for one table. Each DNF disjunct is a single
-//! [`DisjunctCounter`] shared (via `Rc<RefCell<_>>`) under every condition
-//! it contains — sharing is what makes counting correct: all conditions of
-//! an AND-disjunct must bump the *same* counter for it to ever reach its
-//! size. The same sharing also deduplicates across subscriptions: filters
-//! that normalize to an identical [`Disjunct`] reuse one counter, and a
-//! single firing fans out to every subscriber. A write reaches its matching
-//! conditions by looking each of its column values up in the column's
-//! [`ColumnIndex`] (`O(columns · log n)`), never by evaluating the table's
-//! conditions one by one; the conditions found are then counted exactly as
-//! before.
-//!
-//! # Single-threaded by design (for now)
-//!
-//! The engine works on a single thread only; multithreading is a later step
-//! to be thought through deliberately when it comes up. `Rc<RefCell<_>>` is
-//! not a concession to threading — it is the single-threaded tool for the
-//! aliasing this index needs: one counter object *owned by several map
-//! entries* (`Rc`), mutated through those shared handles (`RefCell`).
-//! Without it, the same counter could not sit under N condition keys at
-//! all. "Shared" therefore means strictly within the one engine: across
-//! condition keys and across subscriptions — never across threads, and the
-//! compiler enforces exactly that: `Rc` is not `Send`, so code trying to
-//! move or share the engine across threads is rejected at compile time
-//! instead of racing at runtime.
-//!
-//! For whenever multithreading is designed, the sketch on record is table
-//! sharding (one owning thread per table; no counter, frame, or epoch is
-//! ever shared between tables), under which this module can stay as it is
-//! per shard.
+//! The routing index of one table: one shared counter per distinct disjunct, reached through per-column value indexes; single-threaded, as docs/design.md explains.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -42,20 +9,10 @@ use super::predicate::evaluate;
 use super::stats::IvmStats;
 use crate::model::{ColumnName, Condition, Disjunct, IdMap, RowData, SubId, Value, Where};
 
-/// Shared handle to one disjunct's counting state; cloned under every
-/// condition key the disjunct contains.
+/// One disjunct's counting state, shared under every condition key it contains.
 type SharedCounter = Rc<RefCell<DisjunctCounter>>;
 
-/// One DNF disjunct's counting state plus every subscription it fires.
-///
-/// - `size`: number of distinct conditions in the disjunct; the counter
-///   fires when `satisfied` reaches it.
-/// - `epoch`: the write that `satisfied` belongs to. A stale counter is
-///   reset the first time the current write touches it, so no per-write
-///   sweep is needed.
-/// - `satisfied`: conditions of this disjunct matched so far in `epoch`.
-/// - `subscribers`: the subscriptions whose filters contain this disjunct
-///   shape; all of them are impacted when the counter fires.
+/// One disjunct's counter: its size, the write its count belongs to so stale counts reset lazily, and the subscriptions it fires.
 struct DisjunctCounter {
     size: usize,
     epoch: u64,
@@ -63,45 +20,18 @@ struct DisjunctCounter {
     subscribers: Vec<SubId>,
 }
 
-/// One indexed condition: the shared handle it is filed under in its
-/// column's [`ColumnIndex`], and the counters of the disjuncts containing
-/// it.
+/// One indexed condition: its handle in the column index and the counters containing it.
 struct Linked {
     handle: CondRef,
     counters: Vec<SharedCounter>,
 }
 
-/// The routing index for one table.
-///
-/// - `by_condition`: condition → the shared counters of every disjunct
-///   containing it, plus the handle the column index files it under.
-/// - `columns`: column → the value index over that column's conditions;
-///   the probe path of a write.
-/// - `by_disjunct`: [`Disjunct`] (as produced by
-///   [`crate::model::Where::to_dnf`], its conditions carried inside) → its
-///   shared counter, so an identical disjunct registered again reuses the
-///   counter instead of duplicating it. Disjuncts are canonical
-///   ([`Disjunct::new`] sorts and dedups their conditions), so the order a
-///   filter names its conditions in never splits a counter.
-/// - `unconditional`: subscriptions owning an empty (vacuously true)
-///   disjunct; they match every row write on the table and never appear in
-///   `by_condition`.
-/// - `boundaries`: per-subscription ORDER BY / LIMIT admission boundary —
-///   an extra condition a fired candidate must also satisfy (unless it
-///   already holds the row), published and re-published by the engine's
-///   window maintenance as the boundary value moves. Kept beside the
-///   disjuncts, never inside them: it changes with every admission and
-///   would otherwise churn the counting structures.
-/// - `by_subscriber`: each subscription's non-empty disjuncts, so that
-///   releasing or editing one subscription touches its own counters and
-///   not every counter of the table.
+/// One table's routing: counters by condition and by disjunct, value indexes by column, unconditional subscribers, window boundaries kept apart, and each subscriber's own disjuncts.
 #[derive(Default)]
 pub(super) struct TableIndex {
     by_condition: HashMap<Condition, Linked>,
     columns: HashMap<ColumnName, ColumnIndex>,
-    /// The composite keys among `columns`: a row has no column of such a
-    /// name, so a probe computes their values from the row
-    /// ([`ColumnName::of`]) after the row's own columns are probed.
+    /// The composite keys among `columns`, whose values a probe computes from the row.
     composite: Vec<ColumnName>,
     by_disjunct: HashMap<Disjunct, SharedCounter>,
     unconditional: Vec<SubId>,
@@ -110,13 +40,7 @@ pub(super) struct TableIndex {
 }
 
 impl TableIndex {
-    /// Index `subscriber`'s DNF disjuncts.
-    ///
-    /// An empty disjunct goes to `unconditional`; a disjunct already present
-    /// (from another subscription, or a duplicate within this one) only
-    /// gains the subscriber — no new counter, no new links, and therefore no
-    /// double-counting. `conditions_indexed` counts only links actually
-    /// added.
+    /// Indexes `subscriber`'s disjuncts, reusing an existing counter so nothing is counted twice.
     pub(super) fn register(
         &mut self,
         subscriber: SubId,
@@ -130,9 +54,7 @@ impl TableIndex {
         }
     }
 
-    /// Attach `subscriber` to one disjunct, creating or reusing its shared
-    /// counter (an empty disjunct goes to `unconditional`); returns how
-    /// many condition links were actually added.
+    /// Attaches `subscriber` to one disjunct and returns how many condition links were added.
     fn attach(&mut self, subscriber: SubId, disjunct: Disjunct) -> u64 {
         if disjunct.conditions.is_empty() {
             if !self.unconditional.contains(&subscriber) {
@@ -183,8 +105,7 @@ impl TableIndex {
         links
     }
 
-    /// Drop `dead`'s link from `condition`; a condition no counter needs
-    /// anymore is unfiled from its column index and forgotten.
+    /// Drops `dead`'s link from `condition`, unfiling a condition nothing needs any more.
     fn unlink(&mut self, condition: &Condition, dead: &SharedCounter) {
         let Some(linked) = self.by_condition.get_mut(condition) else {
             return;
@@ -207,8 +128,7 @@ impl TableIndex {
         }
     }
 
-    /// The index of `column`'s conditions, made when first needed; a
-    /// composite key is noted for probing.
+    /// The index of `column`'s conditions, made when first needed.
     fn column_index(&mut self, column: &ColumnName) -> &mut ColumnIndex {
         if column.is_composite() && !self.columns.contains_key(column) {
             self.composite.push(column.clone());
@@ -216,13 +136,7 @@ impl TableIndex {
         self.columns.entry(column.clone()).or_default()
     }
 
-    /// A set-valued condition already indexed here gained `value`: file it
-    /// under that one key (a set past the filing limit is probed instead
-    /// and needs nothing). The set itself is the caller's to mutate;
-    /// nothing else in the index moves. The column's index is made anew
-    /// when it is gone: an empty set files nothing, so the last other
-    /// condition leaving the column drops the column's index from under
-    /// it.
+    /// Files a set condition under a new member, remaking the column index if the last other condition took it away.
     pub(super) fn set_insert(&mut self, condition: &Condition, value: &Value) {
         if let Some(linked) = self.by_condition.get(condition) {
             let handle = linked.handle.clone();
@@ -252,10 +166,7 @@ impl TableIndex {
         }
     }
 
-    /// Remove every trace of `subscriber`: its unconditional entry, its
-    /// boundary, its membership in shared counters, and — once a counter
-    /// has no subscribers left — the counter itself and all its condition
-    /// links.
+    /// Removes every trace of `subscriber`, and each counter left with no subscribers.
     pub(super) fn unregister(&mut self, subscriber: SubId) {
         self.unconditional
             .retain(|candidate| *candidate != subscriber);
@@ -288,21 +199,7 @@ impl TableIndex {
         self.by_disjunct.is_empty() && self.unconditional.is_empty() && self.boundaries.is_empty()
     }
 
-    /// The subscriptions whose filters the row image satisfies **and**
-    /// whose admission boundary (if any) it passes, sorted, each once.
-    ///
-    /// Looks each column value of the row up in that column's index (and
-    /// each composite key's value, computed from the row, up in the
-    /// key's), which yields exactly the conditions the value satisfies
-    /// (each at most once); every one bumps the shared counters of the disjuncts
-    /// containing it, and a counter reaching its size fires all of its
-    /// subscribers. `epoch` must be a
-    /// fresh, monotonically increased write number — it is what lazily
-    /// invalidates counts left over from earlier writes. Unconditional
-    /// subscribers are always included. Fired candidates are then filtered
-    /// through their `boundaries` entry — except subscribers in `holders`
-    /// (sorted), which already hold the written row: the boundary gates
-    /// admission, not residence.
+    /// The subscriptions the row satisfies and whose window boundary it passes, sorted, holders exempt from the boundary; `epoch` must be a fresh write number.
     pub(super) fn matched(
         &self,
         row: &RowData,

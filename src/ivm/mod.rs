@@ -1,117 +1,4 @@
-//! Incremental View Maintenance (IVM) — the core of the engine.
-//!
-//! Clients subscribe with [`SingleTableReadQuery`]s and get back an engine
-//! id ([`SubId`]); every incoming [`WriteQuery`] is routed to the
-//! subscriptions it affects, and each affected subscription receives the
-//! minimal [`DataFrameOperation`]s that bring its result set up to date,
-//! folded per row with every subscription they apply to ([`Delta`]).
-//!
-//! # Shared frames
-//!
-//! The engine keeps **one materialized frame per table**, not per
-//! subscription: each row carries the set of subscriptions currently
-//! holding it. A row wanted by many queries is stored once; a new
-//! subscriber to data already present just tags itself onto the rows. A
-//! subscription's own view (what its client holds) is exactly the rows
-//! tagged with its id — mirrored in a per-subscription **held-key index**
-//! (subscription → row keys), so a view is enumerated in time proportional
-//! to its own size, never by scanning the table. Every tag change reaches
-//! that client as an `Add` or `Delete` — engine tags and client frames
-//! stay in lockstep.
-//!
-//! Registration exploits the sharing: a query **structurally identical**
-//! to one already registered is served straight from the shared frame —
-//! the twin's current rows are tagged for the new subscription and
-//! returned as its snapshot, with no storage query. A twin whose own read
-//! is still out donates what it holds so far, and the read, when it
-//! lands, serves every subscription of its query, so a burst of identical
-//! registrations costs one storage read.
-//!
-//! # How a write is routed
-//!
-//! A write can affect a subscription in exactly two ways, and the engine
-//! checks for both:
-//!
-//! 1. **The new row matches the query** (insert, or update moving a row in /
-//!    changing it in place) — decided by *DNF counting*. At registration a
-//!    query's `Where` is normalized to disjunctive normal form
-//!    ([`crate::model::Where::to_dnf`]): an OR of **disjuncts**, each an AND
-//!    of leaf conditions. Each distinct condition on the write's table is
-//!    evaluated against the row image exactly once; every condition that
-//!    matches bumps the shared counter of each disjunct containing it, and
-//!    a counter reaching its size **fires** every subscription whose filter
-//!    contains that disjunct — identical disjunct shapes share one counter
-//!    across subscriptions. Firing is exact (there is no verification pass)
-//!    and the bookkeeping after evaluation is proportional to the
-//!    *matching* links only, not to the number of registered subscriptions.
-//!    A disjunct with no conditions (no `WHERE` at all, or shapes like
-//!    `x OR TRUE`) is invisible to the condition index and fires on every
-//!    same-table row write. The machinery lives in one `TableIndex` per
-//!    table (see the `index` module). A single condition whose value list
-//!    changes — the join layer's `IN` gaining or losing a value — is
-//!    edited **in place**, in the stored filter and inside this
-//!    subscription's indexed disjuncts alone
-//!    ([`SingleTableIVM::set_insert`]), with no DNF re-normalization. Windowed candidates not
-//!    already holding the row are additionally checked against the
-//!    window's admission boundary (see the `window` module) — admission
-//!    only, never residence: a held row worsening in place keeps its slot
-//!    until a better arrival evicts it.
-//! 2. **The query currently holds the row** (delete, or update moving a row
-//!    out) — found by checking whether the shared row is tagged with the
-//!    subscription. A delete carries no column values, so predicate
-//!    matching cannot find these.
-//!
-//! From `matches_after` (1) and `present_before` (2) the operation follows:
-//!
-//! | `matches_after` | `present_before` | emitted operation(s)                           |
-//! |-----------------|------------------|------------------------------------------------|
-//! | yes             | no               | `Add` (row enters)                             |
-//! | yes             | yes              | `Delete(old)` + `Add(new)` (replaced in place) |
-//! | no              | yes              | `Delete(old)` (row leaves)                     |
-//! | no              | no               | not impacted                                   |
-//!
-//! Every emitted operation is self-contained: a `Delete` carries the row
-//! image it removed, and an in-place replacement is the adjacent
-//! `Delete(old)` + `Add(new)` pair inside the engine (the join layer diffs
-//! it); leaving the engine the pair folds into the one `Add` (see the
-//! `update` module).
-//!
-//! # Scope notes
-//!
-//! - A finite `limit` is enforced through a per-subscription **window**
-//!   (see the `window` module): the engine buffers twice the requested
-//!   limit (storage reads are issued with the doubled limit), admits new
-//!   rows past a full buffer only when they beat the worst held value,
-//!   evicts past capacity, and asks for a refill from storage when a
-//!   removal drains the buffer to the requested limit. `order_by` decides
-//!   *which* rows the window keeps — it does not order the operation
-//!   stream (clients sort their own frames). A query without a finite
-//!   limit keeps every matching row; a `LIMIT 0` subscription is
-//!   permanently empty (its registration reads nothing and later writes
-//!   never admit).
-//! - The engine **never reads storage itself**. Frames fill four ways:
-//!   the initial result set of a registration, writes seen afterwards,
-//!   the narrowed reads the join layer asks for when a join value
-//!   becomes referenced ([`SingleTableIVM::fetch`]), and a row read
-//!   again by primary key when the only image of it at hand is partial
-//!   (`FetchKind::Row`). A frame never holds a partial image. Each read is
-//!   recorded as a [`Fetch`] request (see the `engine` module) and landed
-//!   later by the runtime through [`Engine::land`]; between the two the
-//!   subscription's routing is live, its window publishes no admission
-//!   boundary (so nothing the read will miss is turned away), and it is
-//!   skipped as a twin donor. **Positions never enter the engine**: the
-//!   runtime brings every read up to the point the engine has reached
-//!   before landing it (a delivered write past the read's snapshot is
-//!   applied to the result first), so a landed row is current, and a row
-//!   the frame already holds is simply tagged. The whole engine sits at
-//!   one position at every moment.
-//! - DNF can blow up exponentially for adversarial filters; a size cap with
-//!   a tree-evaluation fallback is deliberately deferred (see
-//!   [`crate::model::Where::to_dnf`]).
-//! - The engine is **single-threaded by design** for now, enforced at
-//!   compile time (the index's shared counter handles are not `Send`).
-//!   Multithreading is a later, deliberate step — see the `index` module
-//!   header.
+//! Incremental view maintenance for single-table queries over shared per-table frames; how a write is routed is in docs/design.md under Routing a write.
 
 mod columns;
 mod engine;
@@ -156,14 +43,7 @@ use index::TableIndex;
 use update::{Raw, fold};
 use window::Window;
 
-/// One operation for one single-table subscription — what
-/// [`SingleTableIVM::incremental_update`] emits; the join layer consumes
-/// these for its parts, and the [`Engine`] impl folds them per row.
-///
-/// - `query`: which subscription (the engine id `register_query` returned).
-/// - `table`: the table the operation lands on — the written table, which
-///   is also the subscription's table.
-/// - `op`: the delta itself.
+/// One operation for one single-table subscription, which the join layer consumes for its parts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SingleTableUpdate {
     pub query: SubId,
@@ -171,52 +51,7 @@ pub struct SingleTableUpdate {
     pub op: DataFrameOperation,
 }
 
-/// The engine. One instance maintains all subscriptions over one logical
-/// database, one subscription per single-table query; multi-table joins
-/// are layered on top by [`MultiTableIVM`].
-///
-/// - `select_queries`: subscription id → its query. Ids are `u64`s the
-///   engine hands out at registration; the transport maps client ids to
-///   them.
-/// - `by_query`: query → the subscriptions registered with exactly that
-///   query, the one-lookup twin index; re-keyed whenever a stored query
-///   changes shape.
-/// - `frames`: ONE shared frame per table, rows tagged with their
-///   subscribers' ids (see the module header).
-/// - `held`: subscription → the row ids of the shared rows it currently
-///   holds — the forward mirror of the rows' subscriber tags, kept in
-///   lockstep with them, so a subscription's view is enumerable without
-///   scanning its table's frame. A (subscription, row) pair is two small
-///   integers, one in each direction.
-/// - `windows`: subscription → its ORDER BY / LIMIT window (finite-limit
-///   queries only): the order-value → row-key map whose worst entry is
-///   the admission boundary, published into the table's routing index
-///   whenever it moves (see the `window` module).
-/// - `tables`: one routing index per table — the condition →
-///   shared-disjunct-counter machinery (see the `index` module).
-/// - `pending`: subscription → how many storage reads it is waiting on,
-///   its own and its twins' (a read serves every subscription of its
-///   query); while nonzero the subscription publishes no admission
-///   boundary and asks for no refill.
-/// - `readers`: read out → the subscriptions it will land into: the one
-///   that asked and every subscription of its query, joined by twins
-///   registered while it is out.
-/// - `requests`: the reads asked for since the runtime last took them.
-/// - `rows_out`: the rows being read again by primary key
-///   ([`FetchKind::Row`]), by table and key: one read per row, which a
-///   subscription needing the row meanwhile joins instead of asking again.
-/// - `write_epoch`: monotonic write number; disjunct counters are lazily
-///   invalidated by comparing against it, so no per-write reset sweep is
-///   needed.
-/// - `next_sub`: the next subscription id to hand out; never reused.
-/// - `next_fetch`: the next read id to hand out; never reused.
-/// - `graveyard`: rows dropped since the last [`Engine::take_dead`], so
-///   that freeing them (a hash map and its strings per row) happens off
-///   the engine's thread; a release of a large subscription is otherwise
-///   spent in the allocator.
-/// - `row_limit`: the most rows one read of a page's batch asks for (the
-///   storage refuses reads past it, so no batch is sized past it).
-/// - `stats`: operation counters; not part of the sync state.
+/// The engine for single-table subscriptions: queries and twins, shared frames with each subscription's held index, windows, routing indexes and reads in flight.
 pub struct SingleTableIVM {
     select_queries: IdMap<SubId, SingleTableReadQuery>,
     by_query: HashMap<SingleTableReadQuery, BTreeSet<SubId>>,
@@ -236,13 +71,7 @@ pub struct SingleTableIVM {
     stats: IvmStats,
 }
 
-/// One confirmed impact of a write on a subscription, with the two facts
-/// that determine which operation to emit.
-///
-/// - `matches_after`: does the post-write row image satisfy the query's
-///   `Where`? Always `false` for deletes.
-/// - `present_before`: was the shared row tagged with this subscription
-///   before the write?
+/// Whether a write's new image matches a subscription and whether it held the row before, which decide the operation.
 struct Impact {
     sub: SubId,
     matches_after: bool,
@@ -279,9 +108,7 @@ impl SingleTableIVM {
         }
     }
 
-    /// The engine with `limit` as the most rows one batch of a page
-    /// reads: the storage's row limit, so that no read is sized past what
-    /// it would refuse.
+    /// The engine with `limit` as the most rows one batch of a page reads.
     #[cfg(feature = "internals")]
     pub fn with_row_limit(mut self, limit: usize) -> Self {
         self.row_limit = limit.max(1);
@@ -303,9 +130,7 @@ impl SingleTableIVM {
         self.pending.get(&sub).is_some_and(|count| *count > 0)
     }
 
-    /// The subscriptions a read out will land into (the one that asked
-    /// and its twins); a read the engine does not know lands into the one
-    /// that asked.
+    /// The subscriptions a read will land into, the asker and its twins.
     pub fn readers_of(&self, fetch: &Fetch) -> Vec<SubId> {
         self.readers
             .get(&fetch.id)
@@ -313,10 +138,7 @@ impl SingleTableIVM {
             .unwrap_or_else(|| vec![fetch.sub])
     }
 
-    /// Which registered subscriptions does this write affect?
-    ///
-    /// Returns subscription ids in deterministic (sorted) order. Records
-    /// routing counters in [`SingleTableIVM::stats`].
+    /// The subscriptions a write affects, sorted.
     #[cfg(feature = "internals")]
     pub fn search_impacted_queries(&mut self, write_query: &WriteQuery) -> Vec<SubId> {
         self.analyze(
@@ -329,25 +151,7 @@ impl SingleTableIVM {
         .collect()
     }
 
-    /// Route a write: find the impacted subscriptions, emit one
-    /// [`SingleTableUpdate`] per self-contained operation, and bring the
-    /// shared frame's data and tags in line.
-    ///
-    /// Per impacted subscription: a holder of the row's pre-image gets
-    /// `Delete(key, old)`, a subscription the new image fires gets
-    /// `Add(key, new)`, and one in both camps gets the adjacent pair — the
-    /// in-place replacement row of the module header's table. The shared
-    /// row's data is written once; each firing subscription tags itself,
-    /// each no-longer-matching holder untags itself, and the row is
-    /// dropped when its last tag goes.
-    ///
-    /// A partial image (the feed left a large unchanged value out) is
-    /// completed from the frame's image of the row. When nobody holds the
-    /// row there is nothing to complete it from: no subscription is sent
-    /// it and the frame does not take it; the row is read again by
-    /// primary key for the subscriptions it enters
-    /// ([`SingleTableIVM::read_row`]) and reaches them when that read
-    /// lands.
+    /// Routes a write, emitting adds, deletes or an in-place pair per impacted subscription, completing a partial image from the frame or reading the row again.
     #[allow(clippy::too_many_lines)]
     pub fn incremental_update(&mut self, write_query: &WriteQuery) -> Vec<SingleTableUpdate> {
         self.stats.writes_processed += 1;
@@ -442,10 +246,7 @@ impl SingleTableIVM {
         self.gate_updates(&impacted, ops)
     }
 
-    /// Tag `sub` onto the frame row `key` of `table` (which must be
-    /// materialized), emitting its `Add` with `image` (the frame's image);
-    /// nothing when it already holds the row. The caller maintains the
-    /// window.
+    /// Tags `sub` onto a held row with its add, nothing when it already holds it.
     pub(super) fn tag_row(
         &mut self,
         sub: SubId,
@@ -483,8 +284,7 @@ impl SingleTableIVM {
             .collect()
     }
 
-    /// One step's per-subscription updates folded per row: what the
-    /// [`Engine`] seam hands out.
+    /// One step's updates folded per row.
     fn folded(&self, updates: Vec<SingleTableUpdate>) -> Vec<Delta> {
         fold(
             updates
@@ -501,26 +301,13 @@ impl SingleTableIVM {
         )
     }
 
-    /// The engine's operation counters, accumulated since creation or the
-    /// last [`SingleTableIVM::reset_stats`].
+    /// The engine's counters since creation or the last reset.
     #[cfg(feature = "internals")]
     pub fn stats(&self) -> &IvmStats {
         &self.stats
     }
 
-    /// The single source of truth for "is this subscription impacted, and
-    /// how" by a row of `table_name` identified by `key` taking the image
-    /// `row_image` (`None` for a delete) — every routing entry point
-    /// builds on it.
-    ///
-    /// Way 1 (row matches after the write) delegates to the table's routing
-    /// index under a freshly bumped write epoch — the index itself also
-    /// applies each candidate's admission boundary, exempting holders;
-    /// deletes carry no row image and skip it entirely. Way 2 (row held
-    /// before the write) reads the shared row's subscriber tags — catches
-    /// updates moving a row out, and deletes. Both come sorted and are
-    /// merged, so every returned [`Impact`] has at least one of the two
-    /// facts set and the impacts are in id order.
+    /// Whether and how each subscription is impacted by a row taking `row_image`, by DNF counting for the new image and holder tags for the old.
     fn analyze(
         &mut self,
         table_name: &TableName,
@@ -595,15 +382,7 @@ impl SingleTableIVM {
     }
 }
 
-/// The new image of a write completed from an earlier image of the same
-/// row (the one the frame holds, or the one a read brought): a column the
-/// feed left out (one PostgreSQL reported unchanged, a large value the
-/// update did not touch) takes its earlier value, so the row the
-/// subscribers see stays whole. The result is laid out like `old` when
-/// `old` has every column `new` has (the table's own layout, for a row
-/// decoded from the feed or from storage), and is partial only when
-/// `old` was. `None` when nothing was missing or there is no earlier
-/// image, and the write's own image serves.
+/// A write's image with columns the feed left out filled from an earlier image, or `None` when nothing was missing or no earlier image exists.
 pub fn complete_image(
     new: Option<&DataFrameRow>,
     old: Option<&DataFrameRow>,
