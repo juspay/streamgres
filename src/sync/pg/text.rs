@@ -26,7 +26,7 @@
 
 use std::borrow::Cow;
 
-use crate::model::{Value, ValueType};
+use crate::model::{Day, Time, Timestamp, Value, ValueType};
 
 /// A JSON value in the standard form (see the module docs): what a
 /// literal compared with a JSON column is written as, so equality of the
@@ -193,46 +193,151 @@ pub fn json_as_jsonb(text: &str) -> String {
     }
 }
 
-/// Milliseconds since the Unix epoch of a Postgres `timestamp`,
-/// `timestamptz` or `date` in its text form (`2026-09-15 10:00:00.123`,
-/// with an optional `+05:30` style offset, or `2026-09-15`); a timestamp
-/// without a zone is read as UTC, the protocol's convention. `None` when the text
-/// is not a time (`infinity` included).
-pub fn epoch_millis(text: &str) -> Option<i64> {
-    let text = text.trim();
-    if text.len() == 10 {
-        let date = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?;
-        return Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis());
+// Days from 1970-01-01 to Postgres's epoch, 2000-01-01.
+const PG_EPOCH_DAYS: i64 = 10_957;
+const MICROS_PER_DAY: i64 = 86_400_000_000;
+
+// The feed's session writes dates as ISO in UTC (`replication_config`), so these are the only forms to read and write.
+
+/// A `timestamp` or `timestamptz` as Postgres writes it under `DateStyle=ISO, TimeZone=UTC`.
+pub fn timestamp(text: &str) -> Option<Timestamp> {
+    match text {
+        "infinity" => return Some(Timestamp::INFINITY),
+        "-infinity" => return Some(Timestamp::NEG_INFINITY),
+        _ => {}
     }
-    let (naive, offset_seconds) = split_offset(text);
-    let parsed = chrono::NaiveDateTime::parse_from_str(naive, "%Y-%m-%d %H:%M:%S%.f")
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(naive, "%Y-%m-%d %H:%M:%S"))
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(naive, "%Y-%m-%dT%H:%M:%S%.f"))
-        .ok()?;
-    Some(parsed.and_utc().timestamp_millis() - offset_seconds * 1000)
+    let (text, bc) = era(text);
+    let (date, rest) = text.split_once(' ')?;
+    let zone_at = rest.find(['+', '-']).unwrap_or(rest.len());
+    let (clock, zone) = rest.split_at(zone_at);
+    let micros = days(date, bc)?
+        .checked_mul(MICROS_PER_DAY)?
+        .checked_add(time_micros(clock)?)?
+        .checked_sub(offset_micros(zone)?)?;
+    Some(Timestamp(micros))
 }
 
-/// Split a trailing `+HH`, `+HH:MM` or `+HHMM` zone offset off a timestamp
-/// text, returning the rest and the offset in seconds east of UTC.
-fn split_offset(text: &str) -> (&str, i64) {
-    let Some(position) = text.rfind(['+', '-']) else {
-        return (text, 0);
-    };
-    if position < 11 {
-        return (text, 0);
+/// A `date` as Postgres writes it under `DateStyle=ISO`.
+pub fn day(text: &str) -> Option<Day> {
+    match text {
+        "infinity" => return Some(Day::INFINITY),
+        "-infinity" => return Some(Day::NEG_INFINITY),
+        _ => {}
     }
-    let (rest, zone) = text.split_at(position);
-    let sign = if zone.starts_with('-') { -1 } else { 1 };
-    let digits: String = zone[1..].chars().filter(char::is_ascii_digit).collect();
-    let (hours, minutes) = match digits.len() {
-        2 => (digits.parse::<i64>().unwrap_or(0), 0),
-        4 => (
-            digits[..2].parse::<i64>().unwrap_or(0),
-            digits[2..].parse::<i64>().unwrap_or(0),
-        ),
-        _ => return (text, 0),
-    };
-    (rest, sign * (hours * 3600 + minutes * 60))
+    let (text, bc) = era(text);
+    i32::try_from(days(text, bc)?).ok().map(Day)
+}
+
+/// A `time` as Postgres writes it; `24:00:00` is its own value.
+pub fn time(text: &str) -> Option<Time> {
+    time_micros(text).map(Time)
+}
+
+/// `at` as an untyped literal both time types read alike: a `timestamptz` as this instant in UTC, a `timestamp` ignoring the offset.
+pub fn timestamp_literal(at: Timestamp) -> String {
+    match at {
+        Timestamp::INFINITY => return "infinity".to_owned(),
+        Timestamp::NEG_INFINITY => return "-infinity".to_owned(),
+        _ => {}
+    }
+    let days = at.0.div_euclid(MICROS_PER_DAY);
+    let clock = Time(at.0.rem_euclid(MICROS_PER_DAY)).text();
+    let (date, bc) = date_text(days);
+    format!("{date} {clock}+00{bc}")
+}
+
+/// `day` as Postgres writes it.
+pub fn day_literal(day: Day) -> String {
+    match day {
+        Day::INFINITY => "infinity".to_owned(),
+        Day::NEG_INFINITY => "-infinity".to_owned(),
+        _ => {
+            let (date, bc) = date_text(i64::from(day.0));
+            format!("{date}{bc}")
+        }
+    }
+}
+
+// The text without its ` BC` suffix, and whether it had one.
+fn era(text: &str) -> (&str, bool) {
+    match text.strip_suffix(" BC") {
+        Some(rest) => (rest, true),
+        None => (text, false),
+    }
+}
+
+// Days since 2000-01-01 of `YYYY-MM-DD`, the year counted back from 1 BC when `bc`.
+fn days(date: &str, bc: bool) -> Option<i64> {
+    let mut parts = date.splitn(3, '-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || year < 1 {
+        return None;
+    }
+    let year = if bc { 1 - year } else { year };
+    Some(days_from_civil(year, month, day) - PG_EPOCH_DAYS)
+}
+
+// `YYYY-MM-DD` and its era suffix for a day counted from 2000-01-01.
+fn date_text(days: i64) -> (String, &'static str) {
+    let (year, month, day) = civil_from_days(days + PG_EPOCH_DAYS);
+    let (year, bc) = if year < 1 { (1 - year, " BC") } else { (year, "") };
+    (format!("{year:04}-{month:02}-{day:02}"), bc)
+}
+
+// Microseconds of `HH:MM:SS[.ffffff]`.
+fn time_micros(text: &str) -> Option<i64> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let mut parts = whole.splitn(3, ':');
+    let hours: i64 = parts.next()?.parse().ok()?;
+    let minutes: i64 = parts.next()?.parse().ok()?;
+    let seconds: i64 = parts.next()?.parse().ok()?;
+    if fraction.len() > 6 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let fraction: i64 = format!("{fraction:0<6}").parse().ok()?;
+    let micros = ((hours * 60 + minutes) * 60 + seconds) * 1_000_000 + fraction;
+    (0..=MICROS_PER_DAY).contains(&micros).then_some(micros)
+}
+
+// Microseconds east of UTC of `+HH`, `+HH:MM` or `+HH:MM:SS`; none is UTC.
+fn offset_micros(zone: &str) -> Option<i64> {
+    if zone.is_empty() {
+        return Some(0);
+    }
+    let (sign, rest) = zone.split_at(1);
+    let sign = if sign == "-" { -1 } else { 1 };
+    let mut seconds = 0;
+    for (index, part) in rest.split(':').enumerate() {
+        let unit = [3600, 60, 1].get(index)?;
+        seconds += part.parse::<i64>().ok()? * unit;
+    }
+    Some(sign * seconds * 1_000_000)
+}
+
+// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's algorithm), year 0 being 1 BC.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+// The inverse of `days_from_civil`.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days - era * 146_097;
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 /// A JSON array text (what `to_json(column)::text` returns for an array
@@ -331,7 +436,7 @@ fn array_item(text: &str, was_quoted: bool, inner: &ValueType) -> Value {
 /// does not parse as the type stays a string.
 fn scalar_text(text: &str, inner: &ValueType) -> Value {
     match inner {
-        ValueType::Int | ValueType::Timestamp => text
+        ValueType::Int => text
             .parse()
             .map(Value::Int)
             .unwrap_or_else(|_| Value::String(text.to_owned())),

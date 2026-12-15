@@ -936,9 +936,9 @@ checksum = "03462d520225c102d2a2ab96f12ac90abdbcbc1161e9aa0e1f007e315ecfed16"
 
 [[package]]
 name = "pgwire-replication"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62dd737cbc9ef6eb7d0702a80b5a53ca974088a4edf04da40bc2b946747ca810"
+checksum = "20f9e5e3d56a31f59f606cedb6526b6e16dc06e4b34790804796c009940d70c2"
 dependencies = [
  "anyhow",
  "base64",

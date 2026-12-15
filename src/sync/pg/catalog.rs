@@ -265,11 +265,11 @@ pub fn scalar_type(name: &str) -> Option<ValueType> {
         "real" | "double precision" | "float4" | "float8" | "money" => ValueType::Float,
         "boolean" | "bool" => ValueType::Bool,
         "json" | "jsonb" => ValueType::Json,
-        "timestamp without time zone"
-        | "timestamp with time zone"
-        | "timestamp"
-        | "timestamptz"
-        | "date" => ValueType::Timestamp,
+        "timestamp without time zone" | "timestamp with time zone" | "timestamp" | "timestamptz" => {
+            ValueType::Timestamp
+        }
+        "date" => ValueType::Day,
+        "time without time zone" | "time" => ValueType::Time,
         "text"
         | "character varying"
         | "character"
@@ -279,9 +279,7 @@ pub fn scalar_type(name: &str) -> Option<ValueType> {
         | "uuid"
         | "citext"
         | "name"
-        | "time without time zone"
         | "time with time zone"
-        | "time"
         | "timetz"
         | "interval"
         | "inet"

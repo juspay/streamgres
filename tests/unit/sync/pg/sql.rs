@@ -1,6 +1,6 @@
 use streamgres::model::{
     Catalog, ComparisonOperator, Condition, DbTable, MultiTableReadQuery, Order,
-    SingleTableReadQuery, Value, ValueType, Where,
+    SingleTableReadQuery, Timestamp, Value, ValueType, Where,
 };
 use streamgres::sync::pg::sql::*;
 
@@ -74,7 +74,7 @@ fn comments_where(condition: Condition) -> String {
 #[test]
 fn a_composite_key_renders_as_a_row_constructor() {
     let key = streamgres::model::ColumnName::composite(["org", "at"]);
-    let pair = |org: &str, at: i64| Value::List(vec![org.into(), Value::Int(at)]);
+    let pair = |org: &str, at: i64| Value::List(vec![org.into(), Value::Timestamp(Timestamp(at))]);
     let set = SharedSet::new();
     set.insert(&pair("acme", 1000));
     assert_eq!(
@@ -83,7 +83,7 @@ fn a_composite_key_renders_as_a_row_constructor() {
             ComparisonOperator::IN,
             Value::Set(set)
         )),
-        "(\"org\", \"at\") IN (('acme', (TIMESTAMP 'epoch' + 1000 * INTERVAL '1 millisecond')))"
+        "(\"org\", \"at\") IN (('acme', '2000-01-01 00:00:00.001+00'))"
     );
     assert_eq!(
         comments_where(Condition::new(
@@ -91,7 +91,7 @@ fn a_composite_key_renders_as_a_row_constructor() {
             ComparisonOperator::EQ,
             pair("acme", 1000)
         )),
-        "(\"org\", \"at\") = ('acme', (TIMESTAMP 'epoch' + 1000 * INTERVAL '1 millisecond'))"
+        "(\"org\", \"at\") = ('acme', '2000-01-01 00:00:00.001+00')"
     );
     assert_eq!(
         comments_where(Condition::new(
@@ -99,9 +99,9 @@ fn a_composite_key_renders_as_a_row_constructor() {
             ComparisonOperator::NEQ,
             pair("acme", 1000)
         )),
-        "((\"org\", \"at\") <> ('acme', (TIMESTAMP 'epoch' + 1000 * INTERVAL '1 millisecond')) AND \"org\" IS NOT NULL AND \"at\" IS NOT NULL)"
+        "((\"org\", \"at\") <> ('acme', '2000-01-01 00:00:00.001+00') AND \"org\" IS NOT NULL AND \"at\" IS NOT NULL)"
     );
-    let with_null = Value::List(vec![Value::Null, Value::Int(1000)]);
+    let with_null = Value::List(vec![Value::Null, Value::Timestamp(Timestamp(1000))]);
     let narrow = Value::List(vec!["acme".into()]);
     assert_eq!(
         comments_where(Condition::new(
@@ -114,7 +114,7 @@ fn a_composite_key_renders_as_a_row_constructor() {
                 pair("acme", 1000)
             ]),
         )),
-        "(\"org\", \"at\") IN (('acme', (TIMESTAMP 'epoch' + 1000 * INTERVAL '1 millisecond')))"
+        "(\"org\", \"at\") IN (('acme', '2000-01-01 00:00:00.001+00'))"
     );
     assert_eq!(
         comments_where(Condition::new(
@@ -138,7 +138,7 @@ fn a_composite_key_renders_as_a_row_constructor() {
             ComparisonOperator::NOT_IN,
             Value::List(vec![pair("acme", 1000)])
         )),
-        "((\"org\", \"at\") NOT IN (('acme', (TIMESTAMP 'epoch' + 1000 * INTERVAL '1 millisecond'))) AND \"org\" IS NOT NULL AND \"at\" IS NOT NULL)"
+        "((\"org\", \"at\") NOT IN (('acme', '2000-01-01 00:00:00.001+00')) AND \"org\" IS NOT NULL AND \"at\" IS NOT NULL)"
     );
     assert_eq!(
         comments_where(Condition::new(
@@ -427,9 +427,7 @@ fn a_count_joins_the_tree_through_its_exists() {
     );
 }
 
-/// A time condition compares the bare column against the timestamp
-/// the millisecond literal names, so an index on the column answers
-/// it; the projection still returns milliseconds.
+/// A time condition compares the bare column, so an index on it answers, against an untyped UTC literal; the projection reads Postgres's own integer.
 #[test]
 fn a_time_condition_compares_the_column_itself() {
     let table = DbTable::new(
@@ -443,31 +441,23 @@ fn a_time_condition_compares_the_column_itself() {
     let query = SingleTableReadQuery::new(
         streamgres::model::TableName::from("events"),
         Where::AND(vec![
-            Where::condition("createdAt", ComparisonOperator::GT, 1_750_000_000_000i64),
+            Where::condition("createdAt", ComparisonOperator::GT, Value::Timestamp(Timestamp::INFINITY)),
             Where::Condition(Condition::new(
                 "createdAt",
                 ComparisonOperator::IN,
-                Value::List(vec![Value::Int(1_000), Value::Float(2_000.0)]),
+                Value::List(vec![Value::Timestamp(Timestamp(1_000)), Value::Timestamp(Timestamp(-1))]),
             )),
         ]),
         OrderBy::new("id", Order::ASC),
         u32::MAX,
     );
     let sql = select_sql(&query, &table);
+    assert!(sql.contains("\"createdAt\" > 'infinity'"), "{sql}");
     assert!(
-        sql.contains(
-            "\"createdAt\" > (TIMESTAMP 'epoch' + 1750000000000 * INTERVAL '1 millisecond')"
-        ),
+        sql.contains("\"createdAt\" IN ('2000-01-01 00:00:00.001+00', '1999-12-31 23:59:59.999999+00')"),
         "{sql}"
     );
-    assert!(
-        sql.contains("\"createdAt\" IN ((TIMESTAMP 'epoch' + 1000 * INTERVAL '1 millisecond'), (TIMESTAMP 'epoch' + 2000 * INTERVAL '1 millisecond'))"),
-        "{sql}"
-    );
-    assert!(
-        sql.contains("floor(extract(epoch from \"createdAt\") * 1000)::int8"),
-        "the projection still reads milliseconds: {sql}"
-    );
+    assert!(sql.contains("WHEN \"createdAt\" = 'infinity'"), "the projection reads Postgres's integer: {sql}");
 }
 
 #[test]

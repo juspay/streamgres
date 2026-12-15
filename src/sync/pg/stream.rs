@@ -1029,6 +1029,7 @@ fn position(lsn: pgwire_replication::Lsn) -> Position {
 /// The replication connection's settings, taken from the SQL connection's
 /// (`tokio-postgres` cannot open a replication connection itself). Plain
 /// TCP or a Unix socket, no TLS; standby feedback once a second.
+/// The session writes dates as ISO in UTC and floats exactly, whatever the server's defaults, since the feed reads their text.
 fn replication_config(
     config: &tokio_postgres::Config,
     slot: &str,
@@ -1050,7 +1051,11 @@ fn replication_config(
         .with_port(port)
         .with_tls(TlsConfig::disabled())
         .with_status_interval(Duration::from_secs(1))
+        .with_options(FEED_SESSION)
 }
+
+/// The settings the feed's text forms are read under ([`super::text::timestamp`]).
+const FEED_SESSION: &str = "-c datestyle=ISO -c timezone=UTC -c extra_float_digits=1";
 
 /// The primary key of a decoded row image, laid out on the table's
 /// shared key schema.
@@ -1100,6 +1105,13 @@ fn image(
             TupleDataColumn::Value(text) if described.plain_json => {
                 Value::String(super::text::json_as_jsonb(text))
             }
+            // Shortest text names a float4 exactly, but not the float8 nearest to it.
+            TupleDataColumn::Value(text) if declared.type_oid == super::binary::oid::FLOAT4 => {
+                let narrow: f32 = text
+                    .parse()
+                    .map_err(|_| StorageError(format!("`{text}` is not a float4")))?;
+                Value::Float(f64::from(narrow))
+            }
             TupleDataColumn::Value(text) => convert(text, &declared.r#type)?,
             TupleDataColumn::PGUnchangedToastedValue => {
                 unchanged.push(declared.name.clone());
@@ -1138,20 +1150,14 @@ fn convert(raw: &str, declared: &ValueType) -> Result<Value, StorageError> {
         ValueType::Json => Value::String(super::text::standard_json(raw).into_owned()),
         ValueType::String | ValueType::Map(_, _) => Value::String(raw.to_owned()),
         ValueType::List(inner) => super::text::array_literal(raw, inner),
-        ValueType::Timestamp => Value::Int(super::text::epoch_millis(raw).ok_or_else(unreadable)?),
+        ValueType::Timestamp => Value::Timestamp(super::text::timestamp(raw).ok_or_else(unreadable)?),
+        ValueType::Day => Value::Day(super::text::day(raw).ok_or_else(unreadable)?),
+        ValueType::Time => Value::Time(super::text::time(raw).ok_or_else(unreadable)?),
         ValueType::Bool => Value::Bool(match raw {
             "true" | "t" => true,
             "false" | "f" => false,
             _ => return Err(unreadable()),
         }),
-        ValueType::Date => Value::Date(
-            chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").map_err(|_| unreadable())?,
-        ),
-        ValueType::Datetime => Value::Datetime(
-            chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S%.f")
-                .or_else(|_| chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S"))
-                .map_err(|_| unreadable())?,
-        ),
     })
 }
 

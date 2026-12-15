@@ -59,7 +59,9 @@ fn exact_types() {
     assert!(exact(&column(ValueType::Int, oid::INT8)));
     assert!(exact(&column(ValueType::String, oid::UUID)));
     assert!(!exact(&column(ValueType::Float, oid::NUMERIC)));
-    assert!(!exact(&column(ValueType::Timestamp, oid::TIMESTAMPTZ)));
+    assert!(exact(&column(ValueType::Timestamp, oid::TIMESTAMPTZ)));
+    assert!(exact(&column(ValueType::Day, oid::DATE)));
+    assert!(!exact(&column(ValueType::Day, oid::TIMESTAMP)));
     assert!(!exact(&column(ValueType::Int, 0)));
     assert!(!exact(&column(ValueType::String, 99_001)));
     assert!(exact(&column(ValueType::String, 99_001).with_enum_type()));

@@ -157,3 +157,115 @@ async fn a_numeric_bind_compares_by_value() {
     until_memory(&lib, Sql::new(sql).bind(Raw(1700, bytes)), &expected).await;
     clean(lib, &dsn, "val_bind").await;
 }
+
+const TIMES: &str = "CREATE TABLE {s}.events (id int8 PRIMARY KEY, at timestamptz, ts timestamp, d date, t time);
+     INSERT INTO {s}.events VALUES
+       (1, '2026-01-02 03:04:05.123456+00', '2026-01-02 03:04:05.654321', '2026-01-02', '03:04:05.5'),
+       (2, 'infinity', '-infinity', 'infinity', '24:00:00'),
+       (3, '-infinity', 'infinity', '-infinity', '00:00:00'),
+       (4, '0044-03-15 12:00:00+00 BC', '0044-03-15 12:00:00 BC', '4713-01-01 BC', '23:59:59.999999'),
+       (5, '294276-12-31 23:59:59.999999+00', '294276-12-31 23:59:59.999999', '5874897-12-31', NULL),
+       (6, '2000-01-01 05:29:59.999999+05:30', '1970-01-01 00:00:00.000001', '2000-02-29', '12:00:00'),
+       (7, NULL, NULL, NULL, NULL);";
+
+fn times(schema: &str) -> String {
+    TIMES.replace("{s}", schema)
+}
+
+const FOREIGN_DATES: &str = "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET datestyle = %L', current_database(), 'SQL, DMY');
+    EXECUTE format('ALTER DATABASE %I SET timezone = %L', current_database(), 'Asia/Kolkata'); END $$;";
+const OWN_DATES: &str = "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I RESET datestyle', current_database());
+    EXECUTE format('ALTER DATABASE %I RESET timezone', current_database()); END $$;";
+
+// Every new session of the database writes dates its own way while this lives; the reset runs even when the test fails.
+struct ForeignDates(String);
+
+impl ForeignDates {
+    async fn set(dsn: &str) -> Self {
+        admin(dsn).await.batch_execute(FOREIGN_DATES).await.expect("date settings");
+        ForeignDates(dsn.to_owned())
+    }
+}
+
+impl Drop for ForeignDates {
+    fn drop(&mut self) {
+        let dsn = self.0.clone();
+        let reset = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+            runtime.block_on(async { admin(&dsn).await.batch_execute(OWN_DATES).await.expect("reset date settings") });
+        });
+        reset.join().expect("reset thread");
+    }
+}
+
+// The infinities, BC, the far future, microseconds and 24:00:00 survive the load and the feed byte for byte, whatever the server's date settings.
+#[tokio::test(flavor = "multi_thread")]
+async fn times_are_served_as_postgres_sends_them() {
+    let Some(dsn) = support::pg_dsn("values scenario") else { return };
+    let _serial = SERIAL.lock().await;
+    let _dates = ForeignDates::set(&dsn).await;
+    let lib = prepare(&dsn, "val_time", &times("val_time")).await;
+    let sql = "SELECT id, at, ts, d, t FROM val_time.events ORDER BY id";
+    until_memory(&lib, Sql::new(sql), &postgres(&dsn, sql).await).await;
+    let write = "INSERT INTO val_time.events VALUES (8, '2026-06-30 23:59:60+00', 'epoch', 'epoch', '24:00:00');
+                 UPDATE val_time.events SET at = '-infinity', d = '0001-01-01 BC' WHERE id = 1;
+                 UPDATE val_time.events SET t = '00:00:00.000001', ts = '1999-12-31 23:59:59.999999 BC' WHERE id = 6;";
+    admin(&dsn).await.batch_execute(write).await.expect("write");
+    until_memory(&lib, Sql::new(sql), &postgres(&dsn, sql).await).await;
+    clean(lib, &dsn, "val_time").await;
+}
+
+// The infinities sort at the ends and 24:00:00 after every other time of day.
+#[tokio::test(flavor = "multi_thread")]
+async fn time_ranges_and_order_follow_postgres() {
+    let Some(dsn) = support::pg_dsn("values scenario") else { return };
+    let _serial = SERIAL.lock().await;
+    let lib = prepare(&dsn, "val_tord", &times("val_tord")).await;
+    for sql in [
+        "SELECT id FROM val_tord.events ORDER BY at, id",
+        "SELECT id FROM val_tord.events ORDER BY ts DESC, id",
+        "SELECT id FROM val_tord.events ORDER BY d, id LIMIT 4",
+        "SELECT id FROM val_tord.events ORDER BY t DESC, id",
+        "SELECT id FROM val_tord.events WHERE d IS NOT NULL ORDER BY d DESC, id",
+    ] {
+        until_memory(&lib, Sql::new(sql), &postgres(&dsn, sql).await).await;
+    }
+    clean(lib, &dsn, "val_tord").await;
+}
+
+// A bound time compares with a column of its own type, by Postgres's own value.
+#[tokio::test(flavor = "multi_thread")]
+async fn time_binds_compare_by_value() {
+    let Some(dsn) = support::pg_dsn("values scenario") else { return };
+    let _serial = SERIAL.lock().await;
+    let lib = prepare(&dsn, "val_tbind", &times("val_tbind")).await;
+    let cases = [
+        ("at", "'2000-01-01 00:00:00+00'::timestamptz", 1184),
+        ("ts", "'1970-01-01'::timestamp", 1114),
+        ("d", "'2000-02-29'::date", 1082),
+        ("t", "'23:59:59.999999'::time", 1083),
+    ];
+    for (column, value, type_oid) in cases {
+        let bytes = postgres(&dsn, &format!("SELECT {value}")).await[0][0].clone().expect("a value");
+        let sql = format!("SELECT id FROM val_tbind.events WHERE {column} > $1 ORDER BY id");
+        let expected = postgres(&dsn, &format!("SELECT id FROM val_tbind.events WHERE {column} > {value} ORDER BY id")).await;
+        until_memory(&lib, Sql::new(sql).bind(Raw(type_oid, bytes)), &expected).await;
+    }
+    clean(lib, &dsn, "val_tbind").await;
+}
+
+// A float4 written after the start arrives as its shortest text, which must widen from the float4 it names, not from the nearest float8.
+#[tokio::test(flavor = "multi_thread")]
+async fn floats_are_served_as_postgres_sends_them() {
+    let Some(dsn) = support::pg_dsn("values scenario") else { return };
+    let _serial = SERIAL.lock().await;
+    let tables = "CREATE TABLE val_float.points (id int8 PRIMARY KEY, small float4, big float8);
+        INSERT INTO val_float.points VALUES (1, 0.1, 0.1), (2, 'NaN', '-Infinity'), (3, 1e-45, 5e-324), (4, -0.0, 1.7976931348623157e308);";
+    let lib = prepare(&dsn, "val_float", tables).await;
+    let sql = "SELECT id, small, big FROM val_float.points ORDER BY id";
+    until_memory(&lib, Sql::new(sql), &postgres(&dsn, sql).await).await;
+    let write = "INSERT INTO val_float.points VALUES (5, 0.1, 0.1), (6, 3.4028235e38, 'NaN'), (7, 1e-45, -0.0);";
+    admin(&dsn).await.batch_execute(write).await.expect("write");
+    until_memory(&lib, Sql::new(sql), &postgres(&dsn, sql).await).await;
+    clean(lib, &dsn, "val_float").await;
+}

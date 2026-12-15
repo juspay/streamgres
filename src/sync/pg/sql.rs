@@ -257,37 +257,48 @@ pub fn select_columns(table: &DbTable) -> Vec<&crate::model::ColumnName> {
 /// way out, so decoding is uniform whatever the column's own type.
 pub fn cast_of(declared: &ValueType) -> &'static str {
     match declared {
-        ValueType::Int | ValueType::Timestamp => "int8",
+        ValueType::Int | ValueType::Timestamp | ValueType::Day | ValueType::Time => "int8",
         ValueType::Float => "float8",
         ValueType::Numeric => "numeric",
         ValueType::String | ValueType::Json => "text",
         ValueType::Bool => "bool",
-        ValueType::Date => "date",
-        ValueType::Datetime => "timestamp",
         ValueType::List(_) | ValueType::Map(_, _) => "text",
     }
 }
 
 /// The SQL reading one column in the form the engine keeps it: a time
-/// column as epoch milliseconds, a JSON column as the text of its `jsonb`
+/// column as Postgres's own integer ([`postgres_time`]), a JSON column as the text of its `jsonb`
 /// (the cast is nothing for a `jsonb` column, and gives a `json` column's
 /// stored text the one spelling `jsonb` has), an array or map column as
 /// JSON text, every other cast to its declared type's Postgres form.
 pub fn select_expr(column: &str, declared: &ValueType) -> String {
     let quoted = quote_ident(column);
     match declared {
-        ValueType::Timestamp => epoch_millis(&quoted),
+        ValueType::Timestamp | ValueType::Day | ValueType::Time => postgres_time(&quoted, declared),
         ValueType::Json => format!("{quoted}::jsonb::text"),
         ValueType::List(_) | ValueType::Map(_, _) => format!("to_json({quoted})::text"),
         other => format!("{quoted}::{}", cast_of(other)),
     }
 }
 
-/// `expr` as whole milliseconds since the epoch, rounded down as the
-/// change feed reads a timestamp's text ([`super::text::epoch_millis`]):
-/// a cast alone would round `.0005` up and disagree with it.
-fn epoch_millis(expr: &str) -> String {
-    format!("floor(extract(epoch from {expr}) * 1000)::int8")
+/// A time column as the integer Postgres stores: microseconds or days since 2000-01-01, the infinities at the integer's ends, microseconds since midnight for a `time`.
+/// A timestamp is subtracted from the epoch first, since `extract(epoch …)` rounds far from it; the untyped `+00` epoch reads as UTC for `timestamptz` and as plain midnight for `timestamp`, so no session setting is involved.
+fn postgres_time(expr: &str, declared: &ValueType) -> String {
+    let (finite, top, bottom) = match declared {
+        ValueType::Time => return format!("(extract(epoch FROM {expr}) * 1000000)::int8"),
+        ValueType::Day => (format!("{expr} - DATE '2000-01-01'"), i32::MAX.to_string(), i32::MIN.to_string()),
+        _ => (
+            {
+                let since = format!("({expr} - '2000-01-01 00:00:00+00')");
+                format!(
+                    "((extract(day FROM {since}) * 24 + extract(hour FROM {since})) * 60 + extract(minute FROM {since})) * 60000000 + extract(microseconds FROM {since})"
+                )
+            },
+            i64::MAX.to_string(),
+            i64::MIN.to_string(),
+        ),
+    };
+    format!("(CASE WHEN {expr} = 'infinity' THEN {top} WHEN {expr} = '-infinity' THEN {bottom} ELSE {finite} END)::int8")
 }
 
 /// A column as the SQL its conditions compare it by: the bare column
@@ -304,21 +315,12 @@ fn column_expr(column: &str, scope: &Scope<'_>) -> String {
     }
 }
 
-/// A literal compared against a column of `declared` type: the engine
-/// keeps a time as milliseconds since the epoch, so against a time
-/// column the number becomes the timestamp it names, and the column
-/// itself stays bare for the index; against a JSON column the text the
-/// engine holds is the `jsonb` it names.
+/// A literal compared against a column of `declared` type: against a JSON column the text the engine holds is the `jsonb` it names.
 fn literal_as(value: &Value, declared: Option<&ValueType>) -> String {
-    if let (Value::String(text), Some(ValueType::Json)) = (value, declared) {
-        return format!("{}::jsonb", quote_literal(text));
+    match (value, declared) {
+        (Value::String(text), Some(ValueType::Json)) => format!("{}::jsonb", quote_literal(text)),
+        _ => literal(value),
     }
-    let millis = match (value, declared) {
-        (Value::Int(millis), Some(ValueType::Timestamp)) => *millis,
-        (Value::Float(millis), Some(ValueType::Timestamp)) if millis.is_finite() => *millis as i64,
-        _ => return literal(value),
-    };
-    format!("(TIMESTAMP 'epoch' + {millis} * INTERVAL '1 millisecond')")
 }
 
 /// A double-quoted identifier.
@@ -493,10 +495,10 @@ fn literal(value: &Value) -> String {
         Value::Float(float) => format!("{float:?}::float8"),
         Value::Bool(true) => "TRUE".to_owned(),
         Value::Bool(false) => "FALSE".to_owned(),
-        Value::Date(date) => format!("DATE '{}'", date.format("%Y-%m-%d")),
-        Value::Datetime(datetime) => {
-            format!("TIMESTAMP '{}'", datetime.format("%Y-%m-%d %H:%M:%S%.6f"))
-        }
+        // Untyped, so each takes its column's type; the `+00` makes a `timestamptz` read it as UTC.
+        Value::Timestamp(at) => quote_literal(&super::text::timestamp_literal(*at)),
+        Value::Day(day) => quote_literal(&super::text::day_literal(*day)),
+        Value::Time(time) => quote_literal(&time.text()),
         Value::Numeric(number) => format!("'{number}'::numeric"),
         Value::List(_) | Value::Map(_) | Value::Set(_) => "NULL".to_owned(),
     }

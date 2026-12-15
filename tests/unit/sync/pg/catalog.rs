@@ -9,7 +9,7 @@ fn types_map_like_the_protocol() {
         value_type("timestamp without time zone", "timestamp"),
         Some(ValueType::Timestamp)
     );
-    assert_eq!(value_type("date", "date"), Some(ValueType::Timestamp));
+    assert_eq!(value_type("date", "date"), Some(ValueType::Day));
     assert_eq!(value_type("jsonb", "jsonb"), Some(ValueType::Json));
     assert_eq!(
         value_type("ARRAY", "_text"),

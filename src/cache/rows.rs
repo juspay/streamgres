@@ -255,13 +255,7 @@ pub(super) fn projected_columns(
             .get(*node)
             .and_then(|table| table.column(name.as_str()))
             .ok_or_else(|| Refusal::Unsupported(format!("unknown column `{name}`")))?;
-        // These types are admitted for the incoming exact-value engine work.
-        // Until its codecs are available, encoding still chooses fallback.
-        let pending_exact = matches!(
-            column.type_oid,
-            oid::TIMESTAMP | oid::TIMESTAMPTZ
-        );
-        if !pending_exact && !binary::exact(column) {
+        if !binary::exact(column) {
             return Err(Refusal::Unsupported(format!(
                 "`{name}` is of a type the engine does not hold exactly as Postgres does"
             )));

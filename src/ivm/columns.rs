@@ -441,8 +441,10 @@ fn class_of(value: &Value) -> Option<u8> {
         Value::Float(f) if !f.is_nan() => Some(1),
         Value::String(_) => Some(2),
         Value::Bool(_) => Some(3),
-        Value::Date(_) => Some(4),
-        Value::Datetime(_) => Some(5),
+        Value::Numeric(_) => Some(1),
+        Value::Timestamp(_) => Some(4),
+        Value::Day(_) => Some(5),
+        Value::Time(_) => Some(6),
         _ => None,
     }
 }

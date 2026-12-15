@@ -13,7 +13,6 @@
 //! - `Map`: equality is order-independent (as for any `HashMap`), so the
 //!   hash combines per-entry hashes with an order-independent fold.
 
-use chrono::{NaiveDate, NaiveDateTime};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -30,13 +29,16 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Bool(bool),
-    Date(NaiveDate),
-    Datetime(NaiveDateTime),
     List(Vec<Value>),
     Map(std::collections::HashMap<Value, Value>),
     Set(SharedSet),
     // Exact, as Postgres holds it: equal and ordered by value, the scale kept for writing it back.
     Numeric(super::Numeric),
+    // Postgres's own numbers: microseconds or days since 2000-01-01, the extremes standing for the infinities.
+    Timestamp(super::Timestamp),
+    Day(super::Day),
+    // Microseconds since midnight; 24:00:00 is its own value.
+    Time(super::Time),
 }
 
 /// The static type of a [`Value`], used to describe columns in a schema.
@@ -46,15 +48,12 @@ pub enum ValueType {
     Int,
     Float,
     Bool,
-    Date,
-    Datetime,
     List(Box<ValueType>),
     Map(Box<ValueType>, Box<ValueType>),
     Numeric,
-    /// A point in time carried as milliseconds since the Unix epoch, the
-    /// form protocol clients see for `timestamp`, `timestamptz` and `date`
-    /// columns; the cell is a [`Value::Int`].
     Timestamp,
+    Day,
+    Time,
     /// A JSON document carried as its text, the form the engine keeps for
     /// `json` and `jsonb` columns; the cell is a [`Value::String`] and the
     /// transport writes it out as the JSON it holds.
@@ -84,9 +83,10 @@ impl Value {
             (Float(a), Int(b)) => a.partial_cmp(&(*b as f64)),
             (String(a), String(b)) => Some(a.cmp(b)),
             (Bool(a), Bool(b)) => Some(a.cmp(b)),
-            (Date(a), Date(b)) => Some(a.cmp(b)),
-            (Datetime(a), Datetime(b)) => Some(a.cmp(b)),
             (Numeric(a), Numeric(b)) => Some(a.cmp(b)),
+            (Timestamp(a), Timestamp(b)) => Some(a.cmp(b)),
+            (Day(a), Day(b)) => Some(a.cmp(b)),
+            (Time(a), Time(b)) => Some(a.cmp(b)),
             _ => None,
         }
     }
@@ -122,12 +122,13 @@ impl Value {
                 Int(_) => 2,
                 Float(_) => 3,
                 Bool(_) => 4,
-                Date(_) => 5,
-                Datetime(_) => 6,
+                Timestamp(_) => 5,
+                Day(_) => 6,
                 List(_) => 7,
                 Map(_) => 8,
                 Set(_) => 9,
                 Numeric(_) => 10,
+                Time(_) => 11,
             }
         }
         fn canonical_f64(f: f64) -> f64 {
@@ -145,9 +146,10 @@ impl Value {
             (Int(a), Int(b)) => a.cmp(b),
             (Float(a), Float(b)) => canonical_f64(*a).total_cmp(&canonical_f64(*b)),
             (Bool(a), Bool(b)) => a.cmp(b),
-            (Date(a), Date(b)) => a.cmp(b),
-            (Datetime(a), Datetime(b)) => a.cmp(b),
             (Numeric(a), Numeric(b)) => a.cmp(b),
+            (Timestamp(a), Timestamp(b)) => a.cmp(b),
+            (Day(a), Day(b)) => a.cmp(b),
+            (Time(a), Time(b)) => a.cmp(b),
             (List(a), List(b)) => a
                 .iter()
                 .zip(b)
@@ -306,8 +308,9 @@ impl PartialEq for Value {
             (Int(a), Int(b)) => a == b,
             (Float(a), Float(b)) => a == b || (a.is_nan() && b.is_nan()),
             (Bool(a), Bool(b)) => a == b,
-            (Date(a), Date(b)) => a == b,
-            (Datetime(a), Datetime(b)) => a == b,
+            (Timestamp(a), Timestamp(b)) => a == b,
+            (Day(a), Day(b)) => a == b,
+            (Time(a), Time(b)) => a == b,
             (List(a), List(b)) => a == b,
             (Map(a), Map(b)) => a == b,
             (Set(a), Set(b)) => a == b,
@@ -332,8 +335,9 @@ impl Hash for Value {
             Int(i) => i.hash(state),
             Float(f) => canonical_f64_bits(*f).hash(state),
             Bool(b) => b.hash(state),
-            Date(d) => d.hash(state),
-            Datetime(dt) => dt.hash(state),
+            Timestamp(at) => at.hash(state),
+            Day(day) => day.hash(state),
+            Time(time) => time.hash(state),
             List(items) => items.hash(state),
             Map(entries) => unordered_map_hash(entries).hash(state),
             Set(set) => set.hash(state),

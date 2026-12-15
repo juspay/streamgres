@@ -1525,7 +1525,9 @@ fn coerce_to_type(
         (value @ Value::Float(_), ValueType::Float) => value,
         (value @ Value::String(_), ValueType::String) => value,
         (value @ Value::Bool(_), ValueType::Bool) => value,
-        (value @ Value::Int(_), ValueType::Timestamp) => value,
+        (value @ Value::Timestamp(_), ValueType::Timestamp) => value,
+        (value @ Value::Day(_), ValueType::Day) => value,
+        (value @ Value::Time(_), ValueType::Time) => value,
         (value @ Value::String(_), ValueType::Json) => value,
         (Value::Int(int), ValueType::Float) => Value::Float(int as f64),
         (value @ Value::Numeric(_), ValueType::Numeric) => value,
@@ -1545,15 +1547,6 @@ fn coerce_to_type(
                 .map(|item| coerce_to_type(item, inner, column, at))
                 .collect::<Result<_, _>>()?,
         ),
-        (Value::String(_), ValueType::Date | ValueType::Datetime) => {
-            return Err(ParseError {
-                message: format!(
-                    "column `{column}` is declared {declared:?} — date/datetime literals \
-                     are not supported yet"
-                ),
-                position: at,
-            });
-        }
         (value, _) => {
             return Err(ParseError {
                 message: format!(

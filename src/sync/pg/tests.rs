@@ -128,8 +128,8 @@ fn aliases_flip_only_behind_the_feed() {
 fn text_columns_decode_by_declared_type() {
     assert_eq!(decode_text("42", &ValueType::Int).unwrap(), Value::Int(42));
     assert_eq!(
-        decode_text("1700000000123", &ValueType::Timestamp).unwrap(),
-        Value::Int(1_700_000_000_123)
+        decode_text("-1", &ValueType::Timestamp).unwrap(),
+        Value::Timestamp(Timestamp(-1))
     );
     assert_eq!(
         decode_text("1.5", &ValueType::Float).unwrap(),
@@ -146,14 +146,11 @@ fn text_columns_decode_by_declared_type() {
         decode_text("[1,2]", &ValueType::List(Box::new(ValueType::Int))).unwrap(),
         Value::List(vec![Value::Int(1), Value::Int(2)])
     );
+    assert_eq!(decode_text("9750", &ValueType::Day).unwrap(), Value::Day(Day(9750)));
     assert_eq!(
-        decode_text("2026-09-11", &ValueType::Date).unwrap(),
-        Value::Date(chrono::NaiveDate::from_ymd_opt(2026, 9, 11).unwrap())
+        decode_text("86400000000", &ValueType::Time).unwrap(),
+        Value::Time(Time(86_400_000_000))
     );
-    assert!(matches!(
-        decode_text("2026-09-11 10:00:00.5", &ValueType::Datetime).unwrap(),
-        Value::Datetime(_)
-    ));
     assert_eq!(
         decode_text("{\"a\": 1.50}", &ValueType::Json).unwrap(),
         Value::String("{\"a\": 1.5}".into()),

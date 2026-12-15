@@ -363,13 +363,15 @@ fn binds_take_the_column_type() {
         type_oid: oid::TIMESTAMPTZ,
         bytes: Some(1_000_000i64.to_be_bytes().to_vec()),
     };
-    assert!(
-        parse(
-            r#"SELECT * FROM "orders" WHERE "orders"."created_at" >= $1"#,
-            &[at]
-        )
-        .is_err(),
-        "a time compares as the engine does not hold it"
+    let select = parse(r#"SELECT * FROM "orders" WHERE "orders"."created_at" >= $1"#, &[at]).unwrap();
+    assert_eq!(
+        select.query.main_table.filter,
+        Where::AND(vec![Where::condition(
+            "created_at",
+            ComparisonOperator::GTE,
+            Value::Timestamp(crate::model::Timestamp(1_000_000)),
+        )]),
+        "a time is held as Postgres's own microseconds"
     );
 }
 

@@ -1,6 +1,6 @@
 use super::*;
 use crate::ivm::evaluate;
-use crate::model::{ComparisonOperator, DbColumn, DbTable, Where};
+use crate::model::{ComparisonOperator, Day, DbColumn, DbTable, Timestamp, Where};
 
 /// `probe_t`, the table the session was recorded from.
 fn catalog() -> Arc<Catalog> {
@@ -12,8 +12,8 @@ fn catalog() -> Arc<Catalog> {
             DbColumn::new("name", ValueType::String),
             DbColumn::new("points", ValueType::Int),
             DbColumn::new("flag", ValueType::Bool),
-            DbColumn::new("d", ValueType::Date),
-            DbColumn::new("ts", ValueType::Datetime),
+            DbColumn::new("d", ValueType::Day),
+            DbColumn::new("ts", ValueType::Timestamp),
             DbColumn::new("amount", ValueType::Float),
             DbColumn::new("tag", ValueType::String),
         ],
@@ -359,11 +359,8 @@ fn decodes_a_recorded_session() {
     assert_eq!(image.data["tag"], Value::String("a b".into()));
     assert_eq!(image.data["flag"], Value::Bool(true));
     assert_eq!(image.data["amount"], Value::Float(1.5));
-    assert_eq!(
-        image.data["d"],
-        Value::Date(chrono::NaiveDate::from_ymd_opt(2026, 9, 11).unwrap())
-    );
-    assert!(matches!(image.data["ts"], Value::Datetime(_)));
+    assert_eq!(image.data["d"], Value::Day(Day(9750)));
+    assert_eq!(image.data["ts"], Value::Timestamp(Timestamp(842_436_000_500_000)));
     assert!(evaluate(
         &Where::condition("points", ComparisonOperator::GTE, 3),
         &image.data,

@@ -1079,16 +1079,18 @@ enum Comparable {
 /// Postgres compares it.
 fn comparable(column: &DbColumn) -> Comparable {
     match &column.r#type {
-        ValueType::Int | ValueType::Bool | ValueType::Numeric => Comparable::Fully,
+        // Times hold Postgres's own numbers, so they order as Postgres orders them, infinities included.
+        ValueType::Int
+        | ValueType::Bool
+        | ValueType::Numeric
+        | ValueType::Timestamp
+        | ValueType::Day
+        | ValueType::Time => Comparable::Fully,
         // Postgres orders NaN above every number; the engine leaves it
         // unordered, so a float compares only for equality.
         ValueType::Float => Comparable::Equality,
-        // Times are held to the millisecond and JSON as text: neither
-        // compares as Postgres compares it.
-        ValueType::Timestamp
-        | ValueType::Date
-        | ValueType::Datetime
-        | ValueType::Json
+        // JSON is held as text, which does not compare as Postgres compares it.
+        ValueType::Json
         | ValueType::List(_)
         | ValueType::Map(_, _) => Comparable::Not,
         ValueType::String => match column.type_oid {
@@ -1198,6 +1200,9 @@ fn fits(value: &Value, declared: &ValueType) -> bool {
             | (Value::Int(_), ValueType::Int)
             | (Value::Float(_), ValueType::Float)
             | (Value::Numeric(_), ValueType::Numeric)
+            | (Value::Timestamp(_), ValueType::Timestamp)
+            | (Value::Day(_), ValueType::Day)
+            | (Value::Time(_), ValueType::Time)
             | (Value::Bool(_), ValueType::Bool)
             | (Value::String(_), ValueType::String)
     )

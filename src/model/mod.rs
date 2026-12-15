@@ -28,6 +28,7 @@ pub mod position;
 pub mod query;
 pub mod row;
 pub mod schema;
+pub mod time;
 pub mod value;
 
 pub use frame::{DataFrameKey, DataFrameOperation, DataFrameRow};
@@ -41,4 +42,5 @@ pub use query::{
 pub use row::{RowData, RowSchema};
 pub use schema::{Catalog, Collation, ColumnName, DbColumn, DbTable, PutPlan, TableName};
 pub use numeric::Numeric;
+pub use time::{Day, Time, Timestamp};
 pub use value::{SharedSet, Value, ValueType};

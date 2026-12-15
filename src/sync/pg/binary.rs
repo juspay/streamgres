@@ -4,13 +4,13 @@
 //! back in binary, so a cache in front of it speaks the same format. This
 //! covers the types whose engine value is exactly Postgres's: booleans,
 //! integers, floats, numeric, text and the text-like types, UUIDs, JSON, and enum
-//! labels. Everything else (dates and times, bytea, intervals,
+//! labels, dates, times and timestamps. Everything else (bytea, intervals,
 //! arrays) is not encoded here; [`exact`] says which types a cache may
 //! answer for.
 
 use std::fmt;
 
-use crate::model::{DbColumn, Numeric, Value, ValueType};
+use crate::model::{Day, DbColumn, Numeric, Time, Timestamp, Value, ValueType};
 
 /// The OIDs of the built-in types the codec knows.
 pub mod oid {
@@ -72,6 +72,9 @@ pub fn exact(column: &DbColumn) -> bool {
         ),
         ValueType::Float => matches!(column.type_oid, oid::FLOAT4 | oid::FLOAT8),
         ValueType::Numeric => column.type_oid == oid::NUMERIC,
+        ValueType::Timestamp => matches!(column.type_oid, oid::TIMESTAMP | oid::TIMESTAMPTZ),
+        ValueType::Day => column.type_oid == oid::DATE,
+        ValueType::Time => column.type_oid == oid::TIME,
         ValueType::Json => matches!(column.type_oid, oid::JSON | oid::JSONB),
         ValueType::String => {
             matches!(
@@ -162,6 +165,11 @@ pub fn decode_scalar(type_oid: u32, bytes: &[u8]) -> Result<Value, CodecError> {
         oid::OID => Value::Int(i64::from(u32::from_be_bytes(fixed::<4>(bytes, type_oid)?))),
         oid::FLOAT4 => Value::Float(f64::from(f32::from_be_bytes(fixed::<4>(bytes, type_oid)?))),
         oid::FLOAT8 => Value::Float(f64::from_be_bytes(fixed::<8>(bytes, type_oid)?)),
+        oid::TIMESTAMP | oid::TIMESTAMPTZ => {
+            Value::Timestamp(Timestamp(i64::from_be_bytes(fixed::<8>(bytes, type_oid)?)))
+        }
+        oid::DATE => Value::Day(Day(i32::from_be_bytes(fixed::<4>(bytes, type_oid)?))),
+        oid::TIME => Value::Time(Time(i64::from_be_bytes(fixed::<8>(bytes, type_oid)?))),
         oid::NUMERIC => Value::Numeric(Numeric::from_binary(bytes).map_err(|_| fail("not a numeric"))?),
         oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::CHAR => {
             Value::String(utf8(bytes).map_err(|_| fail("not UTF-8"))?.to_owned())
@@ -299,6 +307,18 @@ pub fn encode_into(value: &Value, type_oid: u32, enum_type: bool, out: &mut Vec<
                 out.extend_from_slice(&narrow.to_be_bytes());
             }
             exact
+        }
+        (Value::Timestamp(at), oid::TIMESTAMP | oid::TIMESTAMPTZ) => {
+            out.extend_from_slice(&at.0.to_be_bytes());
+            true
+        }
+        (Value::Day(day), oid::DATE) => {
+            out.extend_from_slice(&day.0.to_be_bytes());
+            true
+        }
+        (Value::Time(time), oid::TIME) => {
+            out.extend_from_slice(&time.0.to_be_bytes());
+            true
         }
         (Value::Numeric(number), oid::NUMERIC) => {
             out.extend_from_slice(&number.to_binary());

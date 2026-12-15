@@ -75,8 +75,8 @@ use self::connections::TextRow;
 use super::storage::{Storage, StorageError};
 use crate::log::{log_info, log_warn};
 use crate::model::{
-    Catalog, DataFrameKey, DataFrameRow, DbTable, MultiTableReadQuery, Numeric, Position, RowData,
-    SingleTableReadQuery, Snapshot, Value, ValueType,
+    Catalog, DataFrameKey, DataFrameRow, Day, DbTable, MultiTableReadQuery, Numeric, Position, RowData,
+    SingleTableReadQuery, Snapshot, Time, Timestamp, Value, ValueType,
 };
 use replication::ReplicationConnection;
 
@@ -1122,9 +1122,10 @@ fn decode_row(
 fn decode_text(text: &str, declared: &ValueType) -> Result<Value, StorageError> {
     let unreadable = || StorageError(format!("`{text}` is not a {declared:?}"));
     Ok(match declared {
-        ValueType::Int | ValueType::Timestamp => {
-            Value::Int(text.parse().map_err(|_| unreadable())?)
-        }
+        ValueType::Int => Value::Int(text.parse().map_err(|_| unreadable())?),
+        ValueType::Timestamp => Value::Timestamp(Timestamp(text.parse().map_err(|_| unreadable())?)),
+        ValueType::Day => Value::Day(Day(text.parse().map_err(|_| unreadable())?)),
+        ValueType::Time => Value::Time(Time(text.parse().map_err(|_| unreadable())?)),
         ValueType::Float => Value::Float(text.parse().map_err(|_| unreadable())?),
         ValueType::Numeric => Value::Numeric(Numeric::parse(text).map_err(|_| unreadable())?),
         ValueType::Json => Value::String(text::standard_json(text).into_owned()),
@@ -1135,14 +1136,6 @@ fn decode_text(text: &str, declared: &ValueType) -> Result<Value, StorageError> 
             "f" | "false" => false,
             _ => return Err(unreadable()),
         }),
-        ValueType::Date => Value::Date(
-            chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").map_err(|_| unreadable())?,
-        ),
-        ValueType::Datetime => Value::Datetime(
-            chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f")
-                .or_else(|_| chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S"))
-                .map_err(|_| unreadable())?,
-        ),
     })
 }
 

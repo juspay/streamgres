@@ -241,14 +241,14 @@ A query is answered from memory only if every column it returns or compares hold
 | `text`, `varchar`, `name`, `"char"` | Yes | Yes (deterministic collation) | Only with a byte-order collation (`C`, `POSIX`, `C.UTF-8`, `ucs_basic`, `pg_c_utf8`) |
 | `uuid` | Yes | Yes | Yes |
 | enum | Yes | Yes | No (Postgres orders by declaration) |
-| `float4`, `float8` | Yes | Yes | No (NaN ordering differs) |
+| `float4`, `float8` | Yes; a `float4` arriving by the feed is read as the `float4` its text names | Yes | No (NaN ordering differs) |
 | `json`, `jsonb` | Yes | No | No |
 | `numeric` | Yes, byte for byte, display scale included | Yes, by value (`1.5 = 1.50`) | Yes; `NaN` above every number, the infinities at the ends |
-| `timestamp`, `timestamptz` | Admitted; encoding falls back until main's exact values land | No | No |
+| `timestamp`, `timestamptz`, `date`, `time` | Yes, as Postgres's own microseconds or days; the infinities, BC dates and `24:00:00` included | Yes, with a bind of the column's own type | Yes |
 | `char(n)` | No (padding comparison) | No | No |
-| `date`, `time`, `bytea`, `interval`, arrays, other types | No | No | No |
+| `timetz`, `bytea`, `interval`, arrays, other types | No | No | No |
 
-- Timestamp columns pass the projection admission check, but until their exact values land a value the encoder cannot write exactly sends the read to the fallback, a run-time refusal. Nothing is encoded lossily.
+- Times are held as the integers Postgres stores. The feed reads their text under a session pinned to `DateStyle=ISO`, `TimeZone=UTC` and `extra_float_digits=1`, whatever the server's defaults; storage reads compute the integer in SQL with no session setting, since a pooled read cannot rely on one. A string literal against a time column is refused.
 - A literal with a point or an exponent is `numeric`, as in Postgres. Against a `float` column it becomes a `float8`, as Postgres casts it; a `float` value against a `numeric` column is refused, because Postgres would compare the two as floats.
 - Bind values arrive in Postgres's binary format with their type OIDs. A bind whose type does not compare with its column the way Postgres compares them is refused.
 - Custom type OIDs (enums, domains) are read at start. A watcher checks catalog identity every 250 ms, including its first observation, and retries failed refreshes without marking them complete; 250 ms is the polling interval, not a completion deadline. Unqualified names use PostgreSQL type visibility for the configured search path. An awaited or blocking Diesel read that names an unknown type refreshes once and renders again; refresh errors preserve the underlying query error.
@@ -285,7 +285,8 @@ Brought in, because the library cannot run without them:
 | Schema changes restart the library's engine instead of a DDL trigger (section 5) | The library needs no event trigger, which only a superuser can install. The server keeps its trigger. |
 | Kept queries register again after every engine restart | A restart, from a schema change or a crash, does not leave every query cold. |
 | The publication check refuses partition names, row filters and column lists; unlogged tables are left out (from main's #48) | A partitioned table's result never changed, a filtered table was held incomplete, and an unlogged table made `start()` fail for good. |
-| A storage read rounds a timestamp down to the millisecond | The feed's text parse truncates; the `::int8` cast rounded, so a value with half a millisecond or more read 1 ms apart from the feed's copy. |
+| Exact times (from main's #43) | Timestamps were held as milliseconds, so ordering and equality below a millisecond were wrong, and one `timestamp 'infinity'` kept its table from ever loading. Dates and times are now served from memory. |
+| The feed reads a `float4` as the `float4` its text names | Its shortest text widened as a `float8` named a different number, so every read of the column fell back after the first write. |
 | `sync::pg::binary` for the exact types only | Decodes binds and encodes rows. |
 | Exact `numeric` (from main's #43) | A decimal literal is `numeric`, as in Postgres, so `= 0.3` no longer matched `0.30000000000000001` from memory; numeric results are served from memory instead of falling back. |
 | `log_debug!` in the engine-only build | Fallback reads log at debug level. |
@@ -294,7 +295,7 @@ Left out, for separate PRs:
 
 | Change | Effect of leaving it out |
 |---|---|
-| Exact timestamps, dates, times, bytea, JSON; reading Postgres in binary | Those values go to the fallback. Coming from main. |
+| Exact `timetz`, `interval`, bytea, JSON; reading Postgres in binary | Those values go to the fallback. |
 | Postgres comparison rules in the engine (floats, NaN, collations) | Float ordering and non-C text ordering go to the fallback. |
 | Slot ownership by advisory lock | A process that dies without cleanup leaves its slot behind until the next engine start drops inactive ones older than 10 minutes, on PostgreSQL 17+. |
 | Source lag reported by the feed (`behind`) | Freshness comes from the 200 ms samples alone. |
@@ -322,5 +323,5 @@ Left out, for separate PRs:
 ## 13. Open for review
 
 1. **Fixed values.** Section 3 lists them. Should any be in `Config`?
-2. **Exact types from main.** `numeric` is in. Timestamps, dates and times are next, including codec, bind and parser updates and exactness regressions.
+2. **Exact types from main.** `numeric`, timestamps, dates and times are in. JSON is the last of #43.
 3. **Idle start.** Should `start()` ask the server for a keepalive so an idle database is ready at once?

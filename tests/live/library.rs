@@ -408,29 +408,6 @@ async fn reads_are_traced_and_counted_in_the_status() {
     assert!(status.queries >= 1 && status.memory_bytes > 0, "{status:?}");
     assert!(status.memory_hits >= 2 && status.fallbacks >= 1, "{status:?}");
 
-    let rates = Sql::new(r#"SELECT "rates"."rate" FROM "lib_inspect"."rates""#);
-    let (rows, trace) = lib.load_live(rates.clone()).with_trace().await;
-    assert_eq!(rows.expect("fallback read").len(), 2);
-    assert_eq!(trace.served, Served::Postgres);
-    assert!(
-        trace
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("rate")),
-        "{trace}"
-    );
-    // Once loaded, the numeric column still cannot be sent from memory, and the trace says why.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let (rows, trace) = lib.load_live(rates.clone()).with_trace().await;
-        assert_eq!(rows.expect("numeric encoding still uses fallback").len(), 2);
-        assert_eq!(trace.served, Served::Postgres);
-        if trace.reason.as_deref().is_some_and(|reason| reason.contains("encode")) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "{trace}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
     lib.shutdown().await;
     clean(&dsn, "lib_inspect").await;
 }
@@ -735,49 +712,6 @@ async fn cancelled_queued_fallback_never_executes() {
     other.batch_execute("ROLLBACK").await.expect("unlock");
     lib.shutdown().await;
     clean(&dsn, "lib_queue").await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn encoding_refusal_is_plan_scoped_and_never_counted_as_memory() {
-    let Some(dsn) = dsn() else { return };
-    prepare(&dsn, "lib_encode","CREATE TABLE lib_encode.t (id bigint PRIMARY KEY, amount timestamptz); INSERT INTO lib_encode.t VALUES (1,'2026-01-01 10:00:00.123456+00');").await;
-    let lib = start(&dsn, "lib_encode").await;
-    let id = Sql::new("SELECT id FROM lib_encode.t");
-    until_memory(&lib, &id).await;
-    let amount = Sql::new("SELECT amount FROM lib_encode.t");
-    let before = lib.status().memory_hits;
-    let mut last = None;
-    for _ in 0..3 {
-        let (result, trace) = lib.load_live(amount.clone()).with_trace().await;
-        result.unwrap();
-        assert_eq!(trace.served, Served::Postgres);
-        last = Some(trace);
-    }
-    assert_eq!(lib.status().memory_hits, before);
-    let last = last.expect("three reads");
-    assert!(
-        last.reason.as_deref().is_some_and(|reason| reason.contains("encode")),
-        "{last}"
-    );
-    let (result, trace) = lib.load_live(id).with_trace().await;
-    result.unwrap();
-    assert_eq!(
-        trace.served,
-        Served::Memory,
-        "a failed projection poisoned id"
-    );
-    admin(&dsn)
-        .await
-        .batch_execute("UPDATE lib_encode.t SET amount = NULL")
-        .await
-        .unwrap();
-    let recovered = until_memory(&lib, &amount).await;
-    assert!(
-        recovered.row(0).unwrap().bytes(0).is_none(),
-        "an old encoding refusal survived a row generation change"
-    );
-    lib.shutdown().await;
-    clean(&dsn, "lib_encode").await;
 }
 
 /// Every I/O of Streamgres's runs on its own runtime, so waiting on it
