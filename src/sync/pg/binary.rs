@@ -3,14 +3,14 @@
 //! An application's driver sends bind parameters in binary and reads rows
 //! back in binary, so a cache in front of it speaks the same format. This
 //! covers the types whose engine value is exactly Postgres's: booleans,
-//! integers, floats, text and the text-like types, UUIDs, JSON, and enum
-//! labels. Everything else (numeric, dates and times, bytea, intervals,
+//! integers, floats, numeric, text and the text-like types, UUIDs, JSON, and enum
+//! labels. Everything else (dates and times, bytea, intervals,
 //! arrays) is not encoded here; [`exact`] says which types a cache may
 //! answer for.
 
 use std::fmt;
 
-use crate::model::{DbColumn, Value, ValueType};
+use crate::model::{DbColumn, Numeric, Value, ValueType};
 
 /// The OIDs of the built-in types the codec knows.
 pub mod oid {
@@ -71,6 +71,7 @@ pub fn exact(column: &DbColumn) -> bool {
             oid::INT2 | oid::INT4 | oid::INT8 | oid::OID
         ),
         ValueType::Float => matches!(column.type_oid, oid::FLOAT4 | oid::FLOAT8),
+        ValueType::Numeric => column.type_oid == oid::NUMERIC,
         ValueType::Json => matches!(column.type_oid, oid::JSON | oid::JSONB),
         ValueType::String => {
             matches!(
@@ -161,6 +162,7 @@ pub fn decode_scalar(type_oid: u32, bytes: &[u8]) -> Result<Value, CodecError> {
         oid::OID => Value::Int(i64::from(u32::from_be_bytes(fixed::<4>(bytes, type_oid)?))),
         oid::FLOAT4 => Value::Float(f64::from(f32::from_be_bytes(fixed::<4>(bytes, type_oid)?))),
         oid::FLOAT8 => Value::Float(f64::from_be_bytes(fixed::<8>(bytes, type_oid)?)),
+        oid::NUMERIC => Value::Numeric(Numeric::from_binary(bytes).map_err(|_| fail("not a numeric"))?),
         oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::CHAR => {
             Value::String(utf8(bytes).map_err(|_| fail("not UTF-8"))?.to_owned())
         }
@@ -297,6 +299,10 @@ pub fn encode_into(value: &Value, type_oid: u32, enum_type: bool, out: &mut Vec<
                 out.extend_from_slice(&narrow.to_be_bytes());
             }
             exact
+        }
+        (Value::Numeric(number), oid::NUMERIC) => {
+            out.extend_from_slice(&number.to_binary());
+            true
         }
         (Value::String(text), oid::UUID) => match uuid_bytes(text) {
             Some(bytes) => {

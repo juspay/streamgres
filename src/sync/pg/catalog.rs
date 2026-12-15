@@ -261,9 +261,8 @@ pub fn scalar_type(name: &str) -> Option<ValueType> {
     Some(match name {
         "smallint" | "integer" | "bigint" | "int2" | "int4" | "int8" | "serial" | "bigserial"
         | "smallserial" | "oid" => ValueType::Int,
-        "numeric" | "decimal" | "real" | "double precision" | "float4" | "float8" | "money" => {
-            ValueType::Float
-        }
+        "numeric" | "decimal" => ValueType::Numeric,
+        "real" | "double precision" | "float4" | "float8" | "money" => ValueType::Float,
         "boolean" | "bool" => ValueType::Bool,
         "json" | "jsonb" => ValueType::Json,
         "timestamp without time zone"

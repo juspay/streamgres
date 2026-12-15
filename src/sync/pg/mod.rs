@@ -75,7 +75,7 @@ use self::connections::TextRow;
 use super::storage::{Storage, StorageError};
 use crate::log::{log_info, log_warn};
 use crate::model::{
-    Catalog, DataFrameKey, DataFrameRow, DbTable, MultiTableReadQuery, Position, RowData,
+    Catalog, DataFrameKey, DataFrameRow, DbTable, MultiTableReadQuery, Numeric, Position, RowData,
     SingleTableReadQuery, Snapshot, Value, ValueType,
 };
 use replication::ReplicationConnection;
@@ -1126,6 +1126,7 @@ fn decode_text(text: &str, declared: &ValueType) -> Result<Value, StorageError> 
             Value::Int(text.parse().map_err(|_| unreadable())?)
         }
         ValueType::Float => Value::Float(text.parse().map_err(|_| unreadable())?),
+        ValueType::Numeric => Value::Numeric(Numeric::parse(text).map_err(|_| unreadable())?),
         ValueType::Json => Value::String(text::standard_json(text).into_owned()),
         ValueType::String | ValueType::Map(_, _) => Value::String(text.to_owned()),
         ValueType::List(inner) => text::json_list(text, inner),

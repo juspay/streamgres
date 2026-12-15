@@ -189,14 +189,15 @@ fn true_false_filters_and_keyword_case() {
     );
 }
 
-/// Literals carry their spelled types: negative ints, floats, `NULL`,
+/// Literals carry their spelled types: negative ints, exact decimals, `NULL`,
 /// and `''`-escaped strings.
 #[test]
 fn values_parse_with_types() {
     let q = read("SELECT * FROM tickets WHERE points = -3");
     assert!(matches!(&q.filter, Where::Condition(c) if c.value == Value::Int(-3)));
     let q = read("SELECT * FROM tickets WHERE points > 1.5");
-    assert!(matches!(&q.filter, Where::Condition(c) if c.value == Value::Float(1.5)));
+    let exact = Value::Numeric(Numeric::parse("1.5").unwrap());
+    assert!(matches!(&q.filter, Where::Condition(c) if c.value == exact));
     let q = read("SELECT * FROM tickets WHERE status = NULL");
     assert!(matches!(&q.filter, Where::Condition(c) if c.value == Value::Null));
     let q = read("SELECT * FROM tickets WHERE status = 'it''s'");

@@ -35,6 +35,8 @@ pub enum Value {
     List(Vec<Value>),
     Map(std::collections::HashMap<Value, Value>),
     Set(SharedSet),
+    // Exact, as Postgres holds it: equal and ordered by value, the scale kept for writing it back.
+    Numeric(super::Numeric),
 }
 
 /// The static type of a [`Value`], used to describe columns in a schema.
@@ -48,6 +50,7 @@ pub enum ValueType {
     Datetime,
     List(Box<ValueType>),
     Map(Box<ValueType>, Box<ValueType>),
+    Numeric,
     /// A point in time carried as milliseconds since the Unix epoch, the
     /// form protocol clients see for `timestamp`, `timestamptz` and `date`
     /// columns; the cell is a [`Value::Int`].
@@ -83,6 +86,7 @@ impl Value {
             (Bool(a), Bool(b)) => Some(a.cmp(b)),
             (Date(a), Date(b)) => Some(a.cmp(b)),
             (Datetime(a), Datetime(b)) => Some(a.cmp(b)),
+            (Numeric(a), Numeric(b)) => Some(a.cmp(b)),
             _ => None,
         }
     }
@@ -123,6 +127,7 @@ impl Value {
                 List(_) => 7,
                 Map(_) => 8,
                 Set(_) => 9,
+                Numeric(_) => 10,
             }
         }
         fn canonical_f64(f: f64) -> f64 {
@@ -142,6 +147,7 @@ impl Value {
             (Bool(a), Bool(b)) => a.cmp(b),
             (Date(a), Date(b)) => a.cmp(b),
             (Datetime(a), Datetime(b)) => a.cmp(b),
+            (Numeric(a), Numeric(b)) => a.cmp(b),
             (List(a), List(b)) => a
                 .iter()
                 .zip(b)
@@ -305,6 +311,7 @@ impl PartialEq for Value {
             (List(a), List(b)) => a == b,
             (Map(a), Map(b)) => a == b,
             (Set(a), Set(b)) => a == b,
+            (Numeric(a), Numeric(b)) => a == b,
             _ => false,
         }
     }
@@ -330,6 +337,7 @@ impl Hash for Value {
             List(items) => items.hash(state),
             Map(entries) => unordered_map_hash(entries).hash(state),
             Set(set) => set.hash(state),
+            Numeric(n) => n.hash(state),
         }
     }
 }

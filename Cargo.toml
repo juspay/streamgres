@@ -127,3 +127,7 @@ required-features = ["diesel"]
 
 [profile.release]
 debug = "limited"
+
+[[test]]
+name = "live_library_values"
+path = "tests/live/library_values.rs"

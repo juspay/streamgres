@@ -1091,8 +1091,9 @@ impl Parser {
                 } else {
                     number
                 };
-                let parsed = if text.contains('.') {
-                    text.parse::<f64>().map(Value::Float).ok()
+                // Postgres types a literal with a point or an exponent as numeric, so it stays exact until a column says otherwise.
+                let parsed = if text.contains(['.', 'e', 'E']) {
+                    crate::model::Numeric::parse(&text).map(Value::Numeric).ok()
                 } else {
                     text.parse::<i64>().map(Value::Int).ok()
                 };
@@ -1489,10 +1490,19 @@ fn coerce_to_column_type(
 fn coerce_read(value: Value, declared: &ValueType) -> Value {
     match (value, declared) {
         (Value::Int(int), ValueType::Float) => Value::Float(int as f64),
+        (Value::Numeric(number), ValueType::Float) => Value::Float(number.to_f64()),
+        (Value::Int(int), ValueType::Numeric) => Value::Numeric(crate::model::Numeric::from_i64(int)),
         (Value::List(items), ValueType::List(inner)) => Value::List(
             items
                 .into_iter()
                 .map(|item| coerce_read(item, inner))
+                .collect(),
+        ),
+        // An IN list's items each meet the column's own type.
+        (Value::List(items), scalar) => Value::List(
+            items
+                .into_iter()
+                .map(|item| coerce_read(item, scalar))
                 .collect(),
         ),
         (value, _) => value,
@@ -1518,6 +1528,12 @@ fn coerce_to_type(
         (value @ Value::Int(_), ValueType::Timestamp) => value,
         (value @ Value::String(_), ValueType::Json) => value,
         (Value::Int(int), ValueType::Float) => Value::Float(int as f64),
+        (value @ Value::Numeric(_), ValueType::Numeric) => value,
+        (Value::Numeric(number), ValueType::Float) => Value::Float(number.to_f64()),
+        (Value::Int(int), ValueType::Numeric) => Value::Numeric(crate::model::Numeric::from_i64(int)),
+        (Value::Numeric(number), ValueType::Int) if number.to_i64().is_some() => {
+            Value::Int(number.to_i64().expect("checked just above"))
+        }
         (Value::Float(float), ValueType::Int)
             if float.fract() == 0.0 && ((i64::MIN as f64)..(i64::MAX as f64)).contains(&float) =>
         {

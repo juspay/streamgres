@@ -243,11 +243,13 @@ A query is answered from memory only if every column it returns or compares hold
 | enum | Yes | Yes | No (Postgres orders by declaration) |
 | `float4`, `float8` | Yes | Yes | No (NaN ordering differs) |
 | `json`, `jsonb` | Yes | No | No |
-| `numeric`, `timestamp`, `timestamptz` | Admitted; encoding falls back until main's exact values land | Engine's current rules | Engine's current rules |
+| `numeric` | Yes, byte for byte, display scale included | Yes, by value (`1.5 = 1.50`) | Yes; `NaN` above every number, the infinities at the ends |
+| `timestamp`, `timestamptz` | Admitted; encoding falls back until main's exact values land | No | No |
 | `char(n)` | No (padding comparison) | No | No |
 | `date`, `time`, `bytea`, `interval`, arrays, other types | No | No | No |
 
-- Numeric and timestamp columns pass the projection admission check. Integrating main's exact values still requires updating and validating the library codec, bind handling and parser. Until then, a value the encoder cannot write exactly sends the read to the fallback, a run-time refusal. Nothing is encoded lossily.
+- Timestamp columns pass the projection admission check, but until their exact values land a value the encoder cannot write exactly sends the read to the fallback, a run-time refusal. Nothing is encoded lossily.
+- A literal with a point or an exponent is `numeric`, as in Postgres. Against a `float` column it becomes a `float8`, as Postgres casts it; a `float` value against a `numeric` column is refused, because Postgres would compare the two as floats.
 - Bind values arrive in Postgres's binary format with their type OIDs. A bind whose type does not compare with its column the way Postgres compares them is refused.
 - Custom type OIDs (enums, domains) are read at start. A watcher checks catalog identity every 250 ms, including its first observation, and retries failed refreshes without marking them complete; 250 ms is the polling interval, not a completion deadline. Unqualified names use PostgreSQL type visibility for the configured search path. An awaited or blocking Diesel read that names an unknown type refreshes once and renders again; refresh errors preserve the underlying query error.
 
@@ -285,13 +287,14 @@ Brought in, because the library cannot run without them:
 | The publication check refuses partition names, row filters and column lists; unlogged tables are left out (from main's #48) | A partitioned table's result never changed, a filtered table was held incomplete, and an unlogged table made `start()` fail for good. |
 | A storage read rounds a timestamp down to the millisecond | The feed's text parse truncates; the `::int8` cast rounded, so a value with half a millisecond or more read 1 ms apart from the feed's copy. |
 | `sync::pg::binary` for the exact types only | Decodes binds and encodes rows. |
+| Exact `numeric` (from main's #43) | A decimal literal is `numeric`, as in Postgres, so `= 0.3` no longer matched `0.30000000000000001` from memory; numeric results are served from memory instead of falling back. |
 | `log_debug!` in the engine-only build | Fallback reads log at debug level. |
 
 Left out, for separate PRs:
 
 | Change | Effect of leaving it out |
 |---|---|
-| Exact numeric, timestamps, dates, times, bytea, JSON; reading Postgres in binary | Those values go to the fallback. Coming on main. |
+| Exact timestamps, dates, times, bytea, JSON; reading Postgres in binary | Those values go to the fallback. Coming from main. |
 | Postgres comparison rules in the engine (floats, NaN, collations) | Float ordering and non-C text ordering go to the fallback. |
 | Slot ownership by advisory lock | A process that dies without cleanup leaves its slot behind until the next engine start drops inactive ones older than 10 minutes, on PostgreSQL 17+. |
 | Source lag reported by the feed (`behind`) | Freshness comes from the 200 ms samples alone. |
@@ -314,10 +317,10 @@ Left out, for separate PRs:
 - A query's reads until it has loaded go to the fallback.
 - A schema change is noticed only at the next write to the changed table (section 5).
 - On an idle database the engine is ready only once the feed reports a position past the latest sample, which can take until the server's next keepalive; `start()` may wait for most of `start_timeout`.
-- Not yet covered: numeric predicate exactness and JSON value exactness.
+- Not yet covered: JSON value exactness.
 
 ## 13. Open for review
 
 1. **Fixed values.** Section 3 lists them. Should any be in `Config`?
-2. **Exact types from main.** Integrate main's exact numeric and timestamp values when they land, including codec, bind and parser updates and exactness regressions.
+2. **Exact types from main.** `numeric` is in. Timestamps, dates and times are next, including codec, bind and parser updates and exactness regressions.
 3. **Idle start.** Should `start()` ask the server for a keepalive so an idle database is ready at once?

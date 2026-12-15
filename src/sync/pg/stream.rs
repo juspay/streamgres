@@ -70,7 +70,7 @@ use tokio_postgres::types::PgLsn;
 
 use crate::log::{log_info, log_warn};
 use crate::model::{
-    Catalog, ColumnName, DataFrameKey, DataFrameRow, DbTable, DeleteQuery, InsertQuery, Position,
+    Catalog, ColumnName, DataFrameKey, DataFrameRow, DbTable, DeleteQuery, InsertQuery, Numeric, Position,
     RowData, TableName, UpdateQuery, Value, ValueType, WriteQuery,
 };
 use crate::sync::service::{Command, Transaction as Committed};
@@ -1134,6 +1134,7 @@ fn convert(raw: &str, declared: &ValueType) -> Result<Value, StorageError> {
     Ok(match declared {
         ValueType::Int => Value::Int(raw.parse().map_err(|_| unreadable())?),
         ValueType::Float => Value::Float(raw.parse().map_err(|_| unreadable())?),
+        ValueType::Numeric => Value::Numeric(Numeric::parse(raw).map_err(|_| unreadable())?),
         ValueType::Json => Value::String(super::text::standard_json(raw).into_owned()),
         ValueType::String | ValueType::Map(_, _) => Value::String(raw.to_owned()),
         ValueType::List(inner) => super::text::array_literal(raw, inner),

@@ -377,8 +377,8 @@ async fn reads_are_traced_and_counted_in_the_status() {
     prepare(
         &dsn,
         "lib_inspect",
-        "CREATE TABLE lib_inspect.rates (id int8 PRIMARY KEY, code text NOT NULL, rate numeric);
-         INSERT INTO lib_inspect.rates VALUES (1, 'inr', 1.0), (2, 'usd', 83.1);",
+        "CREATE TABLE lib_inspect.rates (id int8 PRIMARY KEY, code text NOT NULL, rate timestamptz);
+         INSERT INTO lib_inspect.rates VALUES (1, 'inr', '2026-01-01 00:00:00+00'), (2, 'usd', '2026-01-02 00:00:00+00');",
     )
     .await;
     let lib = start(&dsn, "lib_inspect").await;
@@ -740,7 +740,7 @@ async fn cancelled_queued_fallback_never_executes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn encoding_refusal_is_plan_scoped_and_never_counted_as_memory() {
     let Some(dsn) = dsn() else { return };
-    prepare(&dsn, "lib_encode","CREATE TABLE lib_encode.t (id bigint PRIMARY KEY, amount numeric); INSERT INTO lib_encode.t VALUES (1,1.234567890123456789);").await;
+    prepare(&dsn, "lib_encode","CREATE TABLE lib_encode.t (id bigint PRIMARY KEY, amount timestamptz); INSERT INTO lib_encode.t VALUES (1,'2026-01-01 10:00:00.123456+00');").await;
     let lib = start(&dsn, "lib_encode").await;
     let id = Sql::new("SELECT id FROM lib_encode.t");
     until_memory(&lib, &id).await;
@@ -764,7 +764,7 @@ async fn encoding_refusal_is_plan_scoped_and_never_counted_as_memory() {
     assert_eq!(
         trace.served,
         Served::Memory,
-        "failed numeric projection poisoned id"
+        "a failed projection poisoned id"
     );
     admin(&dsn)
         .await

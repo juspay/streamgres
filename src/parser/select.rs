@@ -1079,7 +1079,7 @@ enum Comparable {
 /// Postgres compares it.
 fn comparable(column: &DbColumn) -> Comparable {
     match &column.r#type {
-        ValueType::Int | ValueType::Bool => Comparable::Fully,
+        ValueType::Int | ValueType::Bool | ValueType::Numeric => Comparable::Fully,
         // Postgres orders NaN above every number; the engine leaves it
         // unordered, so a float compares only for equality.
         ValueType::Float => Comparable::Equality,
@@ -1197,6 +1197,7 @@ fn fits(value: &Value, declared: &ValueType) -> bool {
         (Value::Null, _)
             | (Value::Int(_), ValueType::Int)
             | (Value::Float(_), ValueType::Float)
+            | (Value::Numeric(_), ValueType::Numeric)
             | (Value::Bool(_), ValueType::Bool)
             | (Value::String(_), ValueType::String)
     )

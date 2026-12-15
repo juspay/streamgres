@@ -22,6 +22,7 @@
 //! them in an issue first — see "Design notes" in docs/server.md.
 
 pub mod frame;
+pub mod numeric;
 pub mod ids;
 pub mod position;
 pub mod query;
@@ -39,4 +40,5 @@ pub use query::{
 };
 pub use row::{RowData, RowSchema};
 pub use schema::{Catalog, Collation, ColumnName, DbColumn, DbTable, PutPlan, TableName};
+pub use numeric::Numeric;
 pub use value::{SharedSet, Value, ValueType};

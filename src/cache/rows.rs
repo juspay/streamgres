@@ -259,7 +259,7 @@ pub(super) fn projected_columns(
         // Until its codecs are available, encoding still chooses fallback.
         let pending_exact = matches!(
             column.type_oid,
-            oid::NUMERIC | oid::TIMESTAMP | oid::TIMESTAMPTZ
+            oid::TIMESTAMP | oid::TIMESTAMPTZ
         );
         if !pending_exact && !binary::exact(column) {
             return Err(Refusal::Unsupported(format!(

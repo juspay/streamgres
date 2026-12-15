@@ -20,7 +20,7 @@ fn types_map_like_the_protocol() {
         Some(ValueType::String)
     );
     assert_eq!(value_type("bigint", "int8"), Some(ValueType::Int));
-    assert_eq!(value_type("numeric", "numeric"), Some(ValueType::Float));
+    assert_eq!(value_type("numeric", "numeric"), Some(ValueType::Numeric));
     assert_eq!(value_type("bytea", "bytea"), None);
     assert_eq!(table_name("public", "tickets"), "tickets");
     assert_eq!(

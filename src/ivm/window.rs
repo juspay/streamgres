@@ -1192,7 +1192,7 @@ pub fn order_cmp(a: &Value, b: &Value) -> Ordering {
 fn rank(value: &Value) -> u8 {
     match value {
         Value::Bool(_) => 0,
-        Value::Int(_) | Value::Float(_) => 1,
+        Value::Int(_) | Value::Float(_) | Value::Numeric(_) => 1,
         Value::String(_) => 2,
         Value::Date(_) => 3,
         Value::Datetime(_) => 4,

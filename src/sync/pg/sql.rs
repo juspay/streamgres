@@ -259,6 +259,7 @@ pub fn cast_of(declared: &ValueType) -> &'static str {
     match declared {
         ValueType::Int | ValueType::Timestamp => "int8",
         ValueType::Float => "float8",
+        ValueType::Numeric => "numeric",
         ValueType::String | ValueType::Json => "text",
         ValueType::Bool => "bool",
         ValueType::Date => "date",
@@ -496,6 +497,7 @@ fn literal(value: &Value) -> String {
         Value::Datetime(datetime) => {
             format!("TIMESTAMP '{}'", datetime.format("%Y-%m-%d %H:%M:%S%.6f"))
         }
+        Value::Numeric(number) => format!("'{number}'::numeric"),
         Value::List(_) | Value::Map(_) | Value::Set(_) => "NULL".to_owned(),
     }
 }
