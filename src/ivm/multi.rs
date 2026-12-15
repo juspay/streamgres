@@ -1219,6 +1219,7 @@ impl MultiTableIVM {
     /// rows are all at hand (a twin's) it is live at once, otherwise it
     /// goes live when its read lands. The children it drives follow from
     /// [`Self::landed`].
+    #[allow(clippy::too_many_lines)]
     fn register_part(&mut self, tree_id: TreeId, part: QueryPart, out: &mut Vec<MultiTableUpdate>) {
         let (waiting, own, fanned, page, columns, loose) = {
             let tree = &self.trees[&tree_id];
@@ -1751,6 +1752,7 @@ impl MultiTableIVM {
     /// between two per-value parts of one node (its `Delete` from one, its
     /// `Add` into the other) is one replacement, like a row rewritten in
     /// place.
+    #[allow(clippy::too_many_lines)]
     fn forward(&mut self, applied: Vec<SingleTableUpdate>) -> Vec<MultiTableUpdate> {
         let mut tagged: Vec<(TreeId, usize, QueryPart, SingleTableUpdate)> = Vec::new();
         for update in applied {
@@ -1937,6 +1939,7 @@ impl MultiTableIVM {
     /// apart closed) with its view the first `L` admitted rows. A test
     /// seam; nothing in the engine reads it.
     #[cfg(feature = "internals")]
+    #[allow(clippy::too_many_lines)]
     pub fn audit(&self) -> Vec<String> {
         let mut problems = Vec::new();
         for (&tree_id, tree) in self.trees.iter() {
@@ -2189,6 +2192,7 @@ impl MultiTableIVM {
     /// page row shown in its view is rewritten from here (its part's
     /// operations are not forwarded); one whose new join value no held
     /// page row carries departs and is not held.
+    #[allow(clippy::too_many_lines)]
     fn replaced(
         &mut self,
         tree_id: TreeId,
@@ -2520,6 +2524,7 @@ impl MultiTableIVM {
     /// before any arrival, so a row moving between two windows of one
     /// part leaves with its old image before it arrives with its new one;
     /// the view keeps the image each row was sent with.
+    #[allow(clippy::too_many_lines)]
     fn sync_views(&mut self, tree_id: TreeId, out: &mut Vec<MultiTableUpdate>) {
         let pages: Vec<(QueryPart, TableName, Vec<SubId>)> = match self.trees.get(&tree_id) {
             Some(tree) => tree
@@ -2660,6 +2665,7 @@ impl MultiTableIVM {
     /// are handed out for reporting once a page is capped. Reports
     /// whether anything moved, in which case another round follows once
     /// those reads have landed.
+    #[allow(clippy::too_many_lines)]
     fn settle_tree(&mut self, tree_id: TreeId, out: &mut Vec<MultiTableUpdate>) -> bool {
         let Some(tree) = self.trees.get(&tree_id) else {
             return false;
@@ -3225,6 +3231,7 @@ impl MultiTableIVM {
     /// for both, the value's driven rows are pruned against the part's
     /// filter with the edge read as false. A gated parent's held rows are
     /// re-evaluated as in [`Self::reference`].
+    #[allow(clippy::too_many_lines)]
     fn release(
         &mut self,
         tree_id: TreeId,

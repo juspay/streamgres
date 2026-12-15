@@ -121,6 +121,7 @@ impl ColumnIndex {
     /// that can never be true (`= NULL`, `NOT IN` with a `NULL`, a
     /// threshold nothing compares with, `IS` with a non-`NULL` operand, an
     /// unbound `EXISTS`) is filed nowhere.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn file(&mut self, condition: &CondRef) {
         use ComparisonOperator::*;
         let value = &condition.0.value;

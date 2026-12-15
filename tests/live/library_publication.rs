@@ -1,5 +1,8 @@
 //! Which tables the publication can keep current, against a live Postgres.
 
+// A test or a benchmark reads top to bottom, so a long one is left whole.
+#![allow(clippy::too_many_lines)]
+
 #[path = "../support/mod.rs"]
 mod support;
 

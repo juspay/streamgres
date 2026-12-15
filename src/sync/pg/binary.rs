@@ -274,6 +274,7 @@ fn decode_array(inner: &ValueType, type_oid: u32, bytes: &[u8]) -> Result<Value,
 /// `enum_type`) to `out`; whether it could be, `out` as it was when not
 /// (or for `NULL`, which has no bytes). Only a column [`exact`] says yes
 /// for encodes.
+#[allow(clippy::too_many_lines)]
 pub fn encode_into(value: &Value, type_oid: u32, enum_type: bool, out: &mut Vec<u8>) -> bool {
     let at = out.len();
     let written = match (value, type_oid) {

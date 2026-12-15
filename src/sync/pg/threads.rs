@@ -121,6 +121,7 @@ pub type ServiceTask = tokio::task::JoinHandle<Runtime<MultiTableIVM>>;
 /// process when the receiver is gone or decoding fails. The first time
 /// the slot opens it is moved up to `start`, the first read snapshot's
 /// point, when it is behind it.
+#[allow(clippy::too_many_lines)]
 fn spawn_feed(
     settings: Settings,
     catalog: Arc<Catalog>,

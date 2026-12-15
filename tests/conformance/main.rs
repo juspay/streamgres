@@ -28,6 +28,9 @@
 //! show the rewrite is exact. `{flip: true}` hints are planner advice with
 //! no meaning here.
 
+// A test or a benchmark reads top to bottom, so a long one is left whole.
+#![allow(clippy::too_many_lines)]
+
 #[macro_use]
 #[path = "../support/mod.rs"]
 mod support;

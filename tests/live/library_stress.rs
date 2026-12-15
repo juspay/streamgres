@@ -6,6 +6,9 @@
 //! (for example `podman restart sg-test-pg`) to also run the Postgres restart test.
 //! The tests kill backends in the shared database, so they run one at a time.
 
+// A test or a benchmark reads top to bottom, so a long one is left whole.
+#![allow(clippy::too_many_lines)]
+
 #[path = "../support/mod.rs"]
 mod support;
 

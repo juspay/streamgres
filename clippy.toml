@@ -11,3 +11,6 @@ ignore-interior-mutability = [
     "streamgres::model::value::SharedSet",
     "streamgres::model::row::RowData",
 ]
+
+# A function past this many lines is reported; most should stay well under it.
+too-many-lines-threshold = 70

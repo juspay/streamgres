@@ -2,6 +2,9 @@
 //! its own: `diesel::PgConnection` for writes, the same `load_live`
 //! ended with `.wait()` for reads, on a plain test thread.
 
+// A test or a benchmark reads top to bottom, so a long one is left whole.
+#![allow(clippy::too_many_lines)]
+
 #[path = "../support/mod.rs"]
 mod support;
 

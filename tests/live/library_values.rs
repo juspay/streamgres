@@ -1,5 +1,8 @@
 //! Values served from memory are the bytes Postgres sends, and compare as Postgres compares them.
 
+// A test or a benchmark reads top to bottom, so a long one is left whole.
+#![allow(clippy::too_many_lines)]
+
 #[path = "../support/mod.rs"]
 mod support;
 

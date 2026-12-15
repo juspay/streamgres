@@ -6,6 +6,9 @@
 //! user that may create publications and slots); without
 //! it every test here is skipped.
 
+// A test or a benchmark reads top to bottom, so a long one is left whole.
+#![allow(clippy::too_many_lines)]
+
 #[path = "../support/mod.rs"]
 mod support;
 

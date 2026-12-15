@@ -58,6 +58,7 @@ pub async fn load_shapes<C: Session + ?Sized>(
 }
 
 /// Read the catalog of `schemas` through `client`.
+#[allow(clippy::too_many_lines)]
 pub async fn load_catalog<C: Session + ?Sized>(
     client: &mut C,
     schemas: &[String],

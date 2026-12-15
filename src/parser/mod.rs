@@ -137,6 +137,7 @@ struct Spanned {
 /// A `.` only continues a number when a digit follows, so `1.5` lexes as
 /// one number without capturing a stray dot. Inside a string literal a
 /// doubled quote is an escaped one; a lone quote ends the string.
+#[allow(clippy::too_many_lines)]
 fn lex(source: &str) -> Result<Vec<Spanned>, ParseError> {
     let mut tokens = Vec::new();
     let mut chars = source.char_indices().peekable();
@@ -521,6 +522,7 @@ impl Parser {
     ///
     /// `TRUE` / `FALSE` parse to the identities: an empty `AND` is true, an
     /// empty `OR` is false.
+    #[allow(clippy::too_many_lines)]
     fn primary(&mut self, scope: &dyn Scope) -> Result<Tagged, ParseError> {
         if self.eat_sym("(") {
             self.descend()?;

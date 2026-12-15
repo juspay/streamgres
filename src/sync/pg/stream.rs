@@ -243,6 +243,7 @@ impl Decoder {
 
     /// The catalog writes one row message stands for: none for a table
     /// the catalog does not declare, two for a primary-key change.
+    #[allow(clippy::too_many_lines)]
     fn writes_of(
         &self,
         event: &BaseEvent<BinaryValueTraitOff, StreamingValueTraitOff>,

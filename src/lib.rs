@@ -53,6 +53,9 @@
 //! The other public modules are the engine's internals, used by the bench and the tests. They are
 //! hidden from these docs and are not part of the supported API.
 
+// Unit tests read top to bottom, so a long one is left whole.
+#![cfg_attr(test, allow(clippy::too_many_lines))]
+
 mod cache;
 pub use cache::{
     Column, Config, Error, LoadLive, Op, Param, Row, Rows, Served, SessionError, Sql, Status,

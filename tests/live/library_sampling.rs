@@ -5,6 +5,9 @@
 //! Set `STREAMGRES_PG_DSN` (a database with `wal_level = logical`);
 //! without it the test is skipped.
 
+// A test or a benchmark reads top to bottom, so a long one is left whole.
+#![allow(clippy::too_many_lines)]
+
 #[path = "../support/mod.rs"]
 mod support;
 

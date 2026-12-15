@@ -347,6 +347,7 @@ impl SingleTableIVM {
     /// primary key for the subscriptions it enters
     /// ([`SingleTableIVM::read_row`]) and reaches them when that read
     /// lands.
+    #[allow(clippy::too_many_lines)]
     pub fn incremental_update(&mut self, write_query: &WriteQuery) -> Vec<SingleTableUpdate> {
         self.stats.writes_processed += 1;
         let table = write_query.table().clone();

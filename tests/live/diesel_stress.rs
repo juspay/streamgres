@@ -3,6 +3,9 @@
 //!
 //! Set `STREAMGRES_PG_DSN`; without it every test here is skipped. The tests kill backends, so they run one at a time.
 
+// A test or a benchmark reads top to bottom, so a long one is left whole.
+#![allow(clippy::too_many_lines)]
+
 #[path = "../support/mod.rs"]
 mod support;
 

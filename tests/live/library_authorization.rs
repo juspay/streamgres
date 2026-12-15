@@ -1,5 +1,8 @@
 //! Live check of cache authorization after a PostgreSQL ACL change.
 
+// A test or a benchmark reads top to bottom, so a long one is left whole.
+#![allow(clippy::too_many_lines)]
+
 #[path = "../support/mod.rs"]
 mod support;
 

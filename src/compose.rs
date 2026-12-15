@@ -36,6 +36,7 @@ pub(crate) type Snapshot = Vec<Vec<Arc<DataFrameRow>>>;
 /// The statement's joined rows from `kept`, in its order, ties settled by
 /// each table's primary key ascending so a repeated read returns them the
 /// same way. `tables` are the `FROM`'s, in its order.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn compose(
     kept: Snapshot,
     select: &Select,

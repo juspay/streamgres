@@ -1,11 +1,12 @@
 //! Live Postgres scenarios: the runtime over `PgStorage` and the
 //! `test_decoding` change feed, with writes committed deliberately behind
-//! an open snapshot; the asynchronous service end to end with one table
-//! mirrored in memory; and schema changes followed through the
-//! schema-change trigger stack. They run only when `STREAMGRES_PG_DSN` names a
+//! an open snapshot, and the asynchronous service end to end. They run only when `STREAMGRES_PG_DSN` names a
 //! database with `wal_level = logical` (and free replication slots), and
 //! report themselves skipped otherwise; each scenario uses its own tables
 //! and slot, so they can run in parallel.
+
+// A test or a benchmark reads top to bottom, so a long one is left whole.
+#![allow(clippy::too_many_lines)]
 
 #[path = "../support/mod.rs"]
 mod support;

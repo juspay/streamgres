@@ -33,6 +33,13 @@ diesel = ["dep:diesel"]
 # Exposes the engine's modules to this crate's own tests and bench; unstable, not for applications.
 internals = []
 
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Past 70 lines a function is hard to hold in one's head; the longer ones left carry an allow until they are next changed.
+too_many_lines = "warn"
+
 [dependencies]
 # Integer-keyed engine maps hash with one multiply instead of SipHash (see `model::ids`).
 rustc-hash = "2"

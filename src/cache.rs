@@ -221,6 +221,7 @@ impl Cache {
     }
 
     /// Admit a memory answer only after its client encoding succeeds.
+    #[allow(clippy::too_many_lines)]
     fn encoded(
         &self,
         sql: &str,
@@ -468,6 +469,7 @@ impl Cache {
         Ok((catalog, version))
     }
 
+    #[allow(clippy::too_many_lines)]
     fn answer(
         &self,
         sql: &str,

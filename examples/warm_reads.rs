@@ -12,6 +12,9 @@
 //! Each caller stops at its own deadline. The database needs
 //! `wal_level = logical`; the schema is added to the `streamgres` publication and dropped after.
 
+// An example reads top to bottom, so it is left whole.
+#![allow(clippy::too_many_lines)]
+
 use std::time::{Duration, Instant};
 
 use streamgres::{Config, Served, Sql, Streamgres};

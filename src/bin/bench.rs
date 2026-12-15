@@ -63,6 +63,9 @@
 //! mirrored into storage *before* it is routed, and only the engine call
 //! is timed.
 
+// A test or a benchmark reads top to bottom, so a long one is left whole.
+#![allow(clippy::too_many_lines)]
+
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};

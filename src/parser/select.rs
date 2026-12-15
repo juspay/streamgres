@@ -225,6 +225,7 @@ impl Scope for FromScope<'_> {
 }
 
 impl Parser {
+    #[allow(clippy::too_many_lines)]
     fn select(&mut self, catalog: &Catalog) -> Result<PreparedSelect, ParseError> {
         self.expect_word("SELECT")?;
         if self.is_word("DISTINCT") {
@@ -356,6 +357,7 @@ impl Parser {
     }
 
     /// Normalize SQL's join direction into the engine's rooted LEFT/INNER tree.
+    #[allow(clippy::too_many_lines)]
     fn from<'c>(
         &mut self,
         catalog: &'c Catalog,
