@@ -7,6 +7,11 @@
 - Reads come only from memory by default. A read of a query still loading, or of an engine not ready, waits up to 5 seconds and then fails with `Error::NotReady`; a read over a budget fails with the new `Error::Unavailable`. `Config::fallback_to_postgres(true)` sends them to Postgres as before.
 - A query settling after a change answers with its rows as they last were exact, instead of going to Postgres.
 
+### Added
+
+- `Config::read_wait` (default 5 s): how long a read waits for memory before `Error::NotReady`.
+- `Config::max_lag` (default 2 s): how far behind Postgres memory may be and still answer.
+
 ### Removed
 
 - The `server` feature and everything behind it: the sync server, its binaries and its Docker image live on the `main` branch. The library itself is unchanged.

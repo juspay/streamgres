@@ -48,9 +48,7 @@ impl From<Duration> for Ttl {
     }
 }
 
-/// The cache's limits and timings. Only the budgets, the default ttl, the
-/// lag bound and the start timeout are set from the builder; the rest are
-/// fixed.
+/// The cache's limits and timings. The memory budget, the default ttl, the read wait, the lag bound and the start timeout are set from the builder; the rest are fixed.
 #[derive(Debug, Clone)]
 pub(crate) struct CacheConfig {
     /// At most this many queries are kept: a bound on the cache's own
@@ -64,8 +62,10 @@ pub(crate) struct CacheConfig {
     pub max_rows_per_query: usize,
     /// The ttl of a read that names none.
     pub default_ttl: Ttl,
-    /// How long a read waits for its query's rows to be exact; a query still loading after twice this is dropped as stuck.
-    pub fill_timeout: Duration,
+    /// How long a read waits for memory: a loading query or an engine not ready.
+    pub read_wait: Duration,
+    /// A query loading or settling for longer than this is dropped as stuck, and registered again by its next read.
+    pub stuck_after: Duration,
     /// How far behind the database the engine may be and still answer.
     pub max_lag: Duration,
     /// How long a query the engine refused is remembered as refused.
@@ -82,7 +82,8 @@ impl Default for CacheConfig {
             max_entry_bytes: 32 << 20,
             max_rows_per_query: 100_000,
             default_ttl: Ttl::After(Duration::from_secs(300)),
-            fill_timeout: Duration::from_secs(5),
+            read_wait: Duration::from_secs(5),
+            stuck_after: Duration::from_secs(10),
             max_lag: Duration::from_secs(2),
             refusal_ttl: Duration::from_secs(60),
             start_timeout: Duration::from_secs(30),

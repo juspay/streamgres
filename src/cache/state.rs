@@ -611,11 +611,11 @@ impl State {
     }
 
     /// The housekeeping of one tick: entries nobody has read within their
-    /// ttl, or filling or settling for over twice `fill_timeout`, are
+    /// ttl, or filling or settling for over `stuck_after`, are
     /// dropped, and refusals older than `refusal_ttl` are forgotten. The
     /// subscriptions to end.
     pub fn sweep(&mut self, now: u64, config: &CacheConfig) -> Vec<SubId> {
-        let stuck = config.fill_timeout * 2;
+        let stuck = config.stuck_after;
         let gone: Vec<u64> = self
             .entries
             .iter()

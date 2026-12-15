@@ -622,6 +622,28 @@ async fn unsupported_policy_does_not_depend_on_engine_readiness() {
     clean(&dsn, "lib_unready").await;
 }
 
+/// A read waits for an engine that is not ready only as long as `read_wait` allows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_waits_no_longer_than_its_read_wait() {
+    let Some(dsn) = dsn() else { return };
+    prepare(&dsn, "lib_wait", "CREATE TABLE lib_wait.t (id bigint PRIMARY KEY);").await;
+    // A start timeout of zero keeps the engine from starting, so every read waits.
+    let lib = Streamgres::start(
+        Config::new(&dsn)
+            .schemas(["lib_wait"])
+            .start_timeout(Duration::ZERO)
+            .read_wait(Duration::from_millis(300)),
+    )
+    .await
+    .expect("a start that does not wait for the engine");
+    let (read, trace) = lib.load_live(Sql::new("SELECT id FROM lib_wait.t")).with_trace().await;
+    assert!(matches!(read, Err(Error::NotReady(_))), "{read:?}");
+    assert!(trace.took >= Duration::from_millis(300), "it waited: {trace}");
+    assert!(trace.took < Duration::from_secs(3), "no longer than the read wait: {trace}");
+    lib.shutdown().await;
+    clean(&dsn, "lib_wait").await;
+}
+
 /// A publication that leaves out a schema's table fails `start()` with the SQL to fix it; an engine not ready in time still starts, and a read waits for it, then fails rather than going to Postgres.
 #[tokio::test(flavor = "multi_thread")]
 async fn startup_refuses_a_partial_publication_and_does_not_wait_for_readiness() {

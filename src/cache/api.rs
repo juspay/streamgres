@@ -202,6 +202,8 @@ const TYPES_TIMEOUT: Duration = Duration::from_secs(10);
 ///     .max_connections(8)
 ///     .max_memory(256 << 20)
 ///     .default_ttl(Duration::from_secs(300))
+///     .read_wait(Duration::from_secs(5))
+///     .max_lag(Duration::from_secs(2))
 ///     .start_timeout(Duration::from_secs(30));
 /// ```
 #[derive(Clone)]
@@ -260,6 +262,18 @@ impl Config {
     /// How long a query stays kept after its last read, for a read that names no ttl (default 5 minutes).
     pub fn default_ttl(mut self, ttl: impl Into<Ttl>) -> Self {
         self.cache.default_ttl = ttl.into();
+        self
+    }
+
+    /// How long a read waits for memory, for a query still loading or an engine not ready, before [`Error::NotReady`] (default 5 seconds).
+    pub fn read_wait(mut self, wait: Duration) -> Self {
+        self.cache.read_wait = wait;
+        self
+    }
+
+    /// How far behind Postgres memory may be and still answer (default 2 seconds); also how old a settling query's last exact rows may be.
+    pub fn max_lag(mut self, lag: Duration) -> Self {
+        self.cache.max_lag = lag;
         self
     }
 
@@ -392,7 +406,7 @@ impl Streamgres {
     /// The rows of `sql`, always from memory unless [`Config::fallback_to_postgres`] allows Postgres.
     ///
     /// A query not kept yet is registered and the read waits for its rows to load; from then on the engine keeps them current until the query has gone unread for its ttl ([`LoadLive::ttl`]).
-    /// A read waits up to 5 seconds for a loading query or an engine that is not ready, then is [`Error::NotReady`]; one over a budget is [`Error::Unavailable`].
+    /// A read waits up to [`Config::read_wait`] for a loading query or an engine that is not ready, then is [`Error::NotReady`]; one over a budget is [`Error::Unavailable`].
     /// A statement Streamgres can never answer, such as one with `GROUP BY` or a function, is [`Error::Unsupported`] and never reaches Postgres.
     #[track_caller]
     pub fn load_live(&self, sql: Sql) -> LoadLive<'_> {
@@ -666,8 +680,8 @@ impl Streamgres {
                 Refusal::Unavailable(why) => Error::Unavailable(why),
                 Refusal::NotReady(why) => Error::NotReady(why),
                 Refusal::Filling => Error::NotReady(format!(
-                    "the query's rows were not ready within {:?}",
-                    self.inner.cache.fill_timeout()
+                    "the query's rows were not ready within the read wait, {:?}",
+                    self.inner.cache.read_wait()
                 )),
                 Refusal::Unsupported(why) => Error::Unsupported(why),
             };
@@ -748,9 +762,9 @@ impl Streamgres {
         }
     }
 
-    /// Reads from memory, waiting up to `fill_timeout` while it cannot answer yet; the last refusal when it never could.
+    /// Reads from memory, waiting up to the read wait while it cannot answer yet; the last refusal when it never could.
     async fn await_rows(&self, sql: &Sql, ttl: Option<Ttl>) -> Result<Rows, Refusal> {
-        let deadline = Instant::now() + self.inner.cache.fill_timeout();
+        let deadline = Instant::now() + self.inner.cache.read_wait();
         let mut changes = self.inner.cache.changes();
         loop {
             changes.borrow_and_update();

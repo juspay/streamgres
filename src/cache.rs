@@ -191,9 +191,9 @@ impl Cache {
         matches!(self.shared.read().phase, Phase::Stopped)
     }
 
-    /// How long a read waits for its query's rows to be exact.
-    pub fn fill_timeout(&self) -> Duration {
-        self.shared.config.fill_timeout
+    /// How long a read waits for memory.
+    pub fn read_wait(&self) -> Duration {
+        self.shared.config.read_wait
     }
 
     /// The engine the cache runs.
