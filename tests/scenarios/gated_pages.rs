@@ -16,7 +16,7 @@ use streamgres::ivm::{
     Engine, Fetch, FetchKind, MultiTableIVM, QueryPart, SubId, evaluate_with, order_rows,
 };
 use streamgres::model::*;
-use streamgres::sync::{Local, MemoryStorage, Position, Runtime, Snapshot};
+use streamgres::sync::{Fetched, Local, MemoryStorage, Position, Runtime};
 
 /// The join layer under the synchronous driver: every read is landed
 /// inline.
@@ -555,7 +555,7 @@ fn a_recall_lands_after_the_window_that_issued_it_is_gone() {
     let mut out: Vec<Fetch> = step.selects;
     let land_all = |runtime: &mut Runtime<MultiTableIVM>, out: &mut Vec<Fetch>, lsn: u64| {
         while let Some(fetch) = out.pop() {
-            let snapshot = Snapshot {
+            let snapshot = Fetched {
                 rows: storage.rows(&fetch.query),
                 at: Position(u128::from(lsn)),
             };
@@ -788,13 +788,13 @@ fn run_late(seed: u64, steps: usize) {
         lsn += 1;
     }
     runtime.progress(Position(u128::from(lsn)));
-    let mut out: Vec<(Fetch, Snapshot)> = Vec::new();
+    let mut out: Vec<(Fetch, Fetched)> = Vec::new();
     let asked = |selects: Vec<Fetch>,
                  storage: &MemoryStorage,
                  lsn: u64,
-                 out: &mut Vec<(Fetch, Snapshot)>| {
+                 out: &mut Vec<(Fetch, Fetched)>| {
         for fetch in selects {
-            let snapshot = Snapshot {
+            let snapshot = Fetched {
                 rows: storage.rows(&fetch.query),
                 at: Position(u128::from(lsn)),
             };

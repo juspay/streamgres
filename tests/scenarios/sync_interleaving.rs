@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use streamgres::ivm::{Engine, Fetch, MultiTableIVM, QueryPart, SingleTableIVM, SubId};
 use streamgres::model::*;
-use streamgres::sync::{MemoryStorage, Position, Runtime, Snapshot, Step};
+use streamgres::sync::{Fetched, MemoryStorage, Position, Runtime, Step};
 
 /// `tickets(id, status, assigned_to, points)`.
 fn tickets_table() -> DbTable {
@@ -161,8 +161,8 @@ impl Db {
 
     /// Run a read against the store as it is now, positioned at the last
     /// commit.
-    fn snapshot(&self, fetch: &Fetch) -> Snapshot {
-        Snapshot {
+    fn snapshot(&self, fetch: &Fetch) -> Fetched {
+        Fetched {
             rows: self.storage.rows(&fetch.query),
             at: Position(u128::from(self.lsn)),
         }
@@ -362,7 +362,7 @@ fn a_read_behind_earlier_writes_is_brought_up_from_the_floor() {
     let read = only(&step);
     let landed = runtime.fetched(
         read.id,
-        Snapshot {
+        Fetched {
             rows: stale_rows,
             at: stale_at,
         },
@@ -627,7 +627,7 @@ fn writes_between_the_snapshot_and_the_registration_land_too() {
     let read = only(&step);
     let landed = runtime.fetched(
         read.id,
-        Snapshot {
+        Fetched {
             rows: stale_rows,
             at: stale_at,
         },
@@ -676,7 +676,7 @@ fn late_writes_respect_a_full_window() {
     let read = only(&step);
     runtime.fetched(
         read.id,
-        Snapshot {
+        Fetched {
             rows: stale_rows,
             at: stale_at,
         },
@@ -1090,7 +1090,7 @@ fn a_read_behind_an_update_completes_the_row_from_its_snapshot() {
     let read = only(&step);
     let landed = runtime.fetched(
         read.id,
-        Snapshot {
+        Fetched {
             rows: stale_rows,
             at: stale_at,
         },
@@ -1255,7 +1255,7 @@ fn a_read_behind_an_update_that_brought_its_row_in_reads_it_again() {
     let read = only(&step);
     let landed = runtime.fetched(
         read.id,
-        Snapshot {
+        Fetched {
             rows: stale_rows,
             at: stale_at,
         },
@@ -1291,7 +1291,7 @@ fn a_row_brought_in_after_an_edit_is_read_again_with_the_edit() {
     let read = only(&step);
     let landed = runtime.fetched(
         read.id,
-        Snapshot {
+        Fetched {
             rows: stale_rows,
             at: stale_at,
         },

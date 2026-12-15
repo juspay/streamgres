@@ -120,7 +120,7 @@ fn raw(data: Vec<u8>) -> ReplicationEvent {
 /// lasts, and hearing the feed starts the wait over.
 #[test]
 fn a_silent_feed_is_asked_about_at_intervals() {
-    let mut watch = Watch::new();
+    let mut watch = Silence::new();
     let start = watch.heard;
     assert!(!watch.due(start + SILENCE / 2), "heard recently enough");
     assert!(watch.due(start + SILENCE), "silent for the whole of it");

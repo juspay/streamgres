@@ -19,7 +19,7 @@ use crate::model::{
 };
 use crate::parser::{Bind, Projection, ResultPlan};
 use crate::shutdown::Shutdown;
-use crate::sync::{Command, Event};
+use crate::sync::{Command, Notice};
 
 /// Where the engine is in its life.
 pub(super) enum Phase {
@@ -657,13 +657,13 @@ impl State {
     /// Takes in one engine event, returning the subscriptions it leaves without an entry.
     pub fn absorb(
         &mut self,
-        event: Event,
+        event: Notice,
         config: &CacheConfig,
         counters: &Counters,
     ) -> Vec<SubId> {
         let mut orphans = Vec::new();
         match event {
-            Event::Registered {
+            Notice::Registered {
                 token,
                 sub,
                 updates,
@@ -676,8 +676,8 @@ impl State {
                 }
                 None => orphans.push(sub),
             },
-            Event::Landed { updates } => orphans.extend(self.apply(&updates, config, counters)),
-            Event::Committed {
+            Notice::Landed { updates } => orphans.extend(self.apply(&updates, config, counters)),
+            Notice::Committed {
                 updates,
                 position,
                 received,
@@ -689,8 +689,8 @@ impl State {
                 self.heard = Some(Instant::now());
                 self.queued = received.elapsed();
             }
-            Event::Hydrated(subs) => self.hydrated(&subs, config),
-            Event::Unsettled(subs) => {
+            Notice::Hydrated(subs) => self.hydrated(&subs, config),
+            Notice::Unsettled(subs) => {
                 for sub in subs {
                     if let Some(entry) = self.entry_mut(sub)
                         && matches!(entry.fill, Fill::Ready)
@@ -699,16 +699,16 @@ impl State {
                     }
                 }
             }
-            Event::Refused { sub, reason } => {
+            Notice::Refused { sub, reason } => {
                 self.refuse(sub, reason.into(), config.max_entries, config.max_bytes / 8);
                 orphans.push(sub);
             }
-            Event::Unplanned {
+            Notice::Unplanned {
                 token,
                 reason,
                 lasting,
             } => self.unplanned(token, reason, lasting, config),
-            Event::Capped { sub } => {
+            Notice::Capped { sub } => {
                 self.refuse(
                     sub,
                     "the query matches more rows than the engine follows".into(),

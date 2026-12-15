@@ -94,7 +94,7 @@ enum Found {
         id: u64,
         generation: u64,
         ordered: Option<Arc<[crate::compose::Joined]>>,
-        snapshot: Option<crate::compose::Snapshot>,
+        snapshot: Option<crate::compose::Tables>,
     },
     /// The rows are not exact yet.
     Filling,
@@ -217,7 +217,7 @@ impl Cache {
             .shared
             .revision
             .load(std::sync::atomic::Ordering::Acquire);
-        let local_key = local::Key {
+        let local_key = local::AnswerKey {
             identity: &self.shared.identity,
             revision,
             sql,

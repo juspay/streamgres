@@ -301,7 +301,7 @@ Brought in, because the library cannot run without them:
 | Opaque `Position` (`u128`); `sync::pg::Lsn` holds WAL locations | The cache and runtime order by position, not by Postgres's `X/Y`. Postgres logs still print `X/Y`. |
 | Columns carry `type_oid`, `element_oid`, `collation`, `enum_type`; tables their declared order | Encoding rows for Diesel, the exactness check, `SELECT *` order. |
 | `parse_select` and prepared statements | Parses ORM `SELECT`s with binds. |
-| Settle reports (`Event::Unsettled`) | The cache never answers from rows a storage read is still filling. |
+| Settle reports (`Notice::Unsettled`) | The cache never answers from rows a storage read is still filling. |
 | Tables quoted part by part (`"schema"."table"`) | Tables outside `public` could not be read at all. |
 | Schema changes restart the library's engine instead of a DDL trigger (section 5) | The library needs no event trigger, which only a superuser can install. |
 | Kept queries register again after every engine restart | A restart, from a schema change or a crash, does not leave every query cold. |

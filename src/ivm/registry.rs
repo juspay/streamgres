@@ -94,7 +94,7 @@ impl SingleTableIVM {
             None => {
                 self.rebuild_window(sub);
                 let storage_query = self.storage_query(sub);
-                self.issue(sub, storage_query, FetchKind::Snapshot);
+                self.issue(sub, storage_query, FetchKind::Initial);
             }
         }
         ops.extend(self.evict_overflow(sub));

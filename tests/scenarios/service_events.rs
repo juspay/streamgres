@@ -13,7 +13,7 @@ use std::time::Duration;
 use streamgres::ivm::MultiTableIVM;
 use streamgres::model::*;
 use streamgres::sync::{
-    Command, Event, MemoryStorage, Position, Service, Storage, StorageError, SubId, Transaction,
+    Command, MemoryStorage, Notice, Position, Service, Storage, StorageError, SubId, Transaction,
 };
 use tokio::sync::mpsc;
 use tokio::task::{LocalSet, spawn_local};
@@ -66,7 +66,7 @@ fn start(
     storage: Rc<MemoryStorage>,
 ) -> (
     mpsc::Sender<Command<MultiTableReadQuery>>,
-    mpsc::UnboundedReceiver<Event>,
+    mpsc::UnboundedReceiver<Notice>,
 ) {
     let (events_tx, events) = mpsc::unbounded_channel();
     let (service, commands) = Service::new(MultiTableIVM::new(), storage, events_tx);
@@ -75,7 +75,7 @@ fn start(
 }
 
 /// Every event the driver sends within a short window, in order.
-async fn drain(events: &mut mpsc::UnboundedReceiver<Event>) -> Vec<Event> {
+async fn drain(events: &mut mpsc::UnboundedReceiver<Notice>) -> Vec<Notice> {
     let mut seen = Vec::new();
     while let Ok(Some(event)) =
         tokio::time::timeout(Duration::from_millis(200), events.recv()).await
@@ -86,38 +86,38 @@ async fn drain(events: &mut mpsc::UnboundedReceiver<Event>) -> Vec<Event> {
 }
 
 /// The names of the events, for readable assertions.
-fn shapes(events: &[Event]) -> Vec<&'static str> {
+fn shapes(events: &[Notice]) -> Vec<&'static str> {
     events
         .iter()
         .map(|event| match event {
-            Event::Registered { .. } => "registered",
-            Event::Hydrated(_) => "hydrated",
-            Event::Unsettled(_) => "unsettled",
-            Event::Landed { .. } => "landed",
-            Event::Refused { .. } => "refused",
-            Event::Unplanned { .. } => "unplanned",
-            Event::Committed { .. } => "committed",
-            Event::Capped { .. } => "capped",
+            Notice::Registered { .. } => "registered",
+            Notice::Hydrated(_) => "hydrated",
+            Notice::Unsettled(_) => "unsettled",
+            Notice::Landed { .. } => "landed",
+            Notice::Refused { .. } => "refused",
+            Notice::Unplanned { .. } => "unplanned",
+            Notice::Committed { .. } => "committed",
+            Notice::Capped { .. } => "capped",
         })
         .collect()
 }
 
 /// The deltas an event carries.
-fn updates_of(event: &Event) -> &[streamgres::ivm::Delta] {
+fn updates_of(event: &Notice) -> &[streamgres::ivm::Delta] {
     match event {
-        Event::Registered { updates, .. }
-        | Event::Landed { updates }
-        | Event::Committed { updates, .. } => updates,
-        Event::Hydrated(_)
-        | Event::Unsettled(_)
-        | Event::Refused { .. }
-        | Event::Unplanned { .. }
-        | Event::Capped { .. } => &[],
+        Notice::Registered { updates, .. }
+        | Notice::Landed { updates }
+        | Notice::Committed { updates, .. } => updates,
+        Notice::Hydrated(_)
+        | Notice::Unsettled(_)
+        | Notice::Refused { .. }
+        | Notice::Unplanned { .. }
+        | Notice::Capped { .. } => &[],
     }
 }
 
 /// The rows added by every event, as ids.
-fn ids(events: &[Event]) -> Vec<i64> {
+fn ids(events: &[Notice]) -> Vec<i64> {
     let mut out = Vec::new();
     for event in events {
         for update in updates_of(event) {
@@ -133,9 +133,9 @@ fn ids(events: &[Event]) -> Vec<i64> {
 }
 
 /// The subscription a registration became, and the token it answers.
-fn registered(events: &[Event]) -> Option<(u64, SubId)> {
+fn registered(events: &[Notice]) -> Option<(u64, SubId)> {
     events.iter().find_map(|event| match event {
-        Event::Registered { token, sub, .. } => Some((*token, *sub)),
+        Notice::Registered { token, sub, .. } => Some((*token, *sub)),
         _ => None,
     })
 }
@@ -174,7 +174,7 @@ fn a_registration_is_named_before_its_rows() {
         assert!(
             seen.iter().any(|event| matches!(
                 event,
-                Event::Hydrated(subs) if subs.contains(&sub)
+                Notice::Hydrated(subs) if subs.contains(&sub)
             )),
             "the subscription reports itself complete, got {:?}",
             shapes(&seen)
@@ -204,7 +204,7 @@ fn a_twin_registration_completes_without_a_read() {
         assert!(
             first
                 .iter()
-                .any(|event| matches!(event, Event::Landed { .. })),
+                .any(|event| matches!(event, Notice::Landed { .. })),
             "the first registration reads storage, got {:?}",
             shapes(&first)
         );
@@ -224,7 +224,7 @@ fn a_twin_registration_completes_without_a_read() {
         assert!(
             twin.iter().any(|event| matches!(
                 event,
-                Event::Hydrated(subs) if subs.contains(&sub)
+                Notice::Hydrated(subs) if subs.contains(&sub)
             )),
             "the twin reports itself complete, got {:?}",
             shapes(&twin)
@@ -232,7 +232,7 @@ fn a_twin_registration_completes_without_a_read() {
         assert!(
             !twin
                 .iter()
-                .any(|event| matches!(event, Event::Landed { .. })),
+                .any(|event| matches!(event, Notice::Landed { .. })),
             "the twin needs no storage read, got {:?}",
             shapes(&twin)
         );
@@ -277,7 +277,7 @@ fn a_commit_arrives_as_one_batch() {
             shapes(&seen)
         );
         assert!(
-            matches!(seen.last(), Some(Event::Committed { updates, .. }) if updates.len() == 2),
+            matches!(seen.last(), Some(Notice::Committed { updates, .. }) if updates.len() == 2),
             "and that event is the commit itself, got {:?}",
             shapes(&seen)
         );
@@ -309,7 +309,7 @@ fn a_commit_reports_the_position() {
         let seen = drain(&mut events).await;
 
         let committed = seen.iter().find_map(|event| match event {
-            Event::Committed { position, .. } => Some(*position),
+            Notice::Committed { position, .. } => Some(*position),
             _ => None,
         });
         assert_eq!(
@@ -319,7 +319,7 @@ fn a_commit_reports_the_position() {
             shapes(&seen)
         );
         assert!(
-            matches!(seen.as_slice(), [Event::Committed { updates, .. }] if updates.is_empty()),
+            matches!(seen.as_slice(), [Notice::Committed { updates, .. }] if updates.is_empty()),
             "the commit is the one event; nobody subscribed, so it carries no delta, got {:?}",
             shapes(&seen)
         );
@@ -331,7 +331,7 @@ struct Refusing(MemoryStorage);
 
 impl Storage for Refusing {
     /// Refused, whatever is asked.
-    async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError> {
+    async fn select(&self, query: &SingleTableReadQuery) -> Result<Fetched, StorageError> {
         Err(StorageError::refused(format!(
             "a read on `{}` returned more than 1 rows",
             query.table
@@ -381,7 +381,7 @@ fn a_refused_read_unregisters_the_subscription_and_says_why() {
         assert!(
             seen.iter().any(|event| matches!(
                 event,
-                Event::Refused { sub: refused, reason } if *refused == sub && reason.contains("tickets")
+                Notice::Refused { sub: refused, reason } if *refused == sub && reason.contains("tickets")
             )),
             "the refusal names the subscription and the table, got {seen:?}"
         );
@@ -397,7 +397,7 @@ struct Gated {
 
 impl Storage for Gated {
     /// The inner read, once the gate is open.
-    async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError> {
+    async fn select(&self, query: &SingleTableReadQuery) -> Result<Fetched, StorageError> {
         while !self.open.get() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -455,7 +455,7 @@ fn a_twin_joining_a_read_in_flight_completes_when_it_lands() {
         let subs: Vec<SubId> = before
             .iter()
             .filter_map(|event| match event {
-                Event::Registered { sub, .. } => Some(*sub),
+                Notice::Registered { sub, .. } => Some(*sub),
                 _ => None,
             })
             .collect();
@@ -464,7 +464,7 @@ fn a_twin_joining_a_read_in_flight_completes_when_it_lands() {
         let hydrated: Vec<SubId> = after
             .iter()
             .flat_map(|event| match event {
-                Event::Hydrated(subs) => subs.clone(),
+                Notice::Hydrated(subs) => subs.clone(),
                 _ => Vec::new(),
             })
             .collect();
@@ -533,7 +533,7 @@ fn a_transaction_the_feed_repeats_is_applied_once() {
         let positions: Vec<Position> = seen
             .iter()
             .filter_map(|event| match event {
-                Event::Committed { position, .. } => Some(*position),
+                Notice::Committed { position, .. } => Some(*position),
                 _ => None,
             })
             .collect();

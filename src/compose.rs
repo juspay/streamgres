@@ -26,12 +26,12 @@ impl std::error::Error for Error {}
 pub(crate) type Joined = Box<[Option<Arc<DataFrameRow>>]>;
 
 /// The held rows of each table of the `FROM`, in its order.
-pub(crate) type Snapshot = Vec<Vec<Arc<DataFrameRow>>>;
+pub(crate) type Tables = Vec<Vec<Arc<DataFrameRow>>>;
 
 /// The statement's joined rows in its order, ties broken by primary key so a repeated read returns them the same way.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn compose(
-    kept: Snapshot,
+    kept: Tables,
     select: &Select,
     tables: &[&DbTable],
     max_bytes: usize,

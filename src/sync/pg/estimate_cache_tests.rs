@@ -5,7 +5,7 @@ fn cache() -> EstimateCache {
 }
 
 /// The one lookup of `key` on `table`.
-fn one(cache: &EstimateCache, table: &str, key: Key) -> Lookup {
+fn one(cache: &EstimateCache, table: &str, key: EstimateKey) -> Lookup {
     cache.lookup(&[(table, key)]).pop().expect("one lookup")
 }
 
@@ -21,14 +21,14 @@ fn asking(lookup: Lookup) -> Asking {
 #[test]
 fn an_answer_is_kept_by_its_statement() {
     let cache = cache();
-    let key = Key::statement("EXPLAIN SELECT 1 FROM t WHERE a = 'me'");
+    let key = EstimateKey::statement("EXPLAIN SELECT 1 FROM t WHERE a = 'me'");
     cache.answer(asking(one(&cache, "t", key)), Ok(Answer::Rows(7.0)));
     assert!(matches!(one(&cache, "t", key), Lookup::Known(Answer::Rows(rows)) if rows == 7.0));
-    let other = Key::statement("EXPLAIN SELECT 1 FROM t WHERE a = 'you'");
+    let other = EstimateKey::statement("EXPLAIN SELECT 1 FROM t WHERE a = 'you'");
     assert!(matches!(one(&cache, "t", other), Lookup::Ask(_)));
     assert_ne!(
-        Key::statement("t.a"),
-        Key::column("t", "a"),
+        EstimateKey::statement("t.a"),
+        EstimateKey::column("t", "a"),
         "a statement is not a column"
     );
     assert_eq!(cache.len(), 1);
@@ -43,7 +43,7 @@ fn an_ask_under_way_is_shared() {
         .expect("runtime");
     runtime.block_on(async {
         let cache = cache();
-        let key = Key::statement("x");
+        let key = EstimateKey::statement("x");
         let first = asking(one(&cache, "t", key));
         let Lookup::Wait(mut waiting) = one(&cache, "t", key) else {
             panic!("expected to wait");
@@ -56,7 +56,7 @@ fn an_ask_under_way_is_shared() {
             .clone();
         assert_eq!(seen, Some(Ok(Answer::Rows(3.0))));
 
-        let failing = Key::statement("y");
+        let failing = EstimateKey::statement("y");
         let first = asking(one(&cache, "t", failing));
         let Lookup::Wait(mut waiting) = one(&cache, "t", failing) else {
             panic!("expected to wait");
@@ -79,7 +79,7 @@ fn an_ask_under_way_is_shared() {
 #[test]
 fn an_abandoned_ask_is_asked_again() {
     let cache = cache();
-    let key = Key::statement("x");
+    let key = EstimateKey::statement("x");
     drop(asking(one(&cache, "t", key)));
     assert!(matches!(one(&cache, "t", key), Lookup::Ask(_)));
 }
@@ -91,7 +91,7 @@ fn an_answer_lasts_its_ttl() {
         born: Instant::now() - Duration::from_secs(120),
         ..EstimateCache::new(Duration::from_secs(60), 100)
     };
-    let key = Key::statement("x");
+    let key = EstimateKey::statement("x");
     let asked = asking(one(&cache, "t", key));
     {
         let mut state = cache.lock();
@@ -120,21 +120,21 @@ fn a_table_whose_size_moved_is_forgotten() {
     let size = |name: &str, tuples: &str| (name.to_owned(), tuples.to_owned(), "10".to_owned());
     cache.sizes([size("a", "100"), size("b", "100"), size("c", "5")]);
     for table in ["a", "b", "c"] {
-        let key = Key::statement(table);
+        let key = EstimateKey::statement(table);
         cache.answer(asking(one(&cache, table, key)), Ok(Answer::Rows(1.0)));
     }
     assert_eq!(cache.len(), 3);
     cache.sizes([size("a", "100"), size("b", "250")]);
     assert!(matches!(
-        one(&cache, "a", Key::statement("a")),
+        one(&cache, "a", EstimateKey::statement("a")),
         Lookup::Known(_)
     ));
     assert!(
-        matches!(one(&cache, "b", Key::statement("b")), Lookup::Ask(_)),
+        matches!(one(&cache, "b", EstimateKey::statement("b")), Lookup::Ask(_)),
         "grew"
     );
     assert!(
-        matches!(one(&cache, "c", Key::statement("c")), Lookup::Ask(_)),
+        matches!(one(&cache, "c", EstimateKey::statement("c")), Lookup::Ask(_)),
         "gone"
     );
     assert_eq!(cache.len(), 1);
@@ -145,16 +145,16 @@ fn a_table_whose_size_moved_is_forgotten() {
 fn the_oldest_answers_leave_first() {
     let cache = EstimateCache::new(Duration::from_secs(60), 2);
     for name in ["one", "two", "three"] {
-        let key = Key::statement(name);
+        let key = EstimateKey::statement(name);
         cache.answer(asking(one(&cache, "t", key)), Ok(Answer::Rows(1.0)));
     }
     assert_eq!(cache.len(), 2);
     assert!(matches!(
-        one(&cache, "t", Key::statement("one")),
+        one(&cache, "t", EstimateKey::statement("one")),
         Lookup::Ask(_)
     ));
     assert!(matches!(
-        one(&cache, "t", Key::statement("three")),
+        one(&cache, "t", EstimateKey::statement("three")),
         Lookup::Known(_)
     ));
 }

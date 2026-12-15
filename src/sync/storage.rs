@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::ivm::evaluate_with;
 use crate::model::{
     ComparisonOperator, Condition, DataFrameKey, DataFrameRow, MultiTableReadQuery, Position,
-    SingleTableReadQuery, Snapshot, Value, WriteQuery,
+    SingleTableReadQuery, Fetched, Value, WriteQuery,
 };
 
 /// A failed storage read, retried when the stream moves unless it begins with `REFUSED` and will never succeed.
@@ -44,13 +44,13 @@ impl std::error::Error for StorageError {}
 #[allow(async_fn_in_trait)]
 pub trait Storage {
     /// The rows of `query` from one consistent snapshot no later than the last [`Storage::advance`], best first when the limit is finite.
-    async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError>;
+    async fn select(&self, query: &SingleTableReadQuery) -> Result<Fetched, StorageError>;
 
     /// [`Storage::select`] taking a shared handle, for a source that runs the read as a task of its own.
     async fn select_shared(
         &self,
         query: Arc<SingleTableReadQuery>,
-    ) -> Result<Snapshot, StorageError> {
+    ) -> Result<Fetched, StorageError> {
         self.select(&query).await
     }
 

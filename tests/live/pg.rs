@@ -23,7 +23,7 @@ use streamgres::sync::pg::connections::Session;
 use streamgres::sync::pg::estimate_cache::EstimateCache;
 use streamgres::sync::pg::{PgStorage, PgStream};
 use streamgres::sync::plan;
-use streamgres::sync::{Command, Event, Position, Runtime, Service, Storage, SubId, Transaction};
+use streamgres::sync::{Command, Notice, Position, Runtime, Service, Storage, SubId, Transaction};
 use tokio::sync::mpsc;
 use tokio::task::{LocalSet, spawn_local};
 use tokio_postgres::{Client, NoTls};
@@ -439,7 +439,7 @@ fn service_streams_end_to_end() {
             .expect("send");
         let sub: SubId = loop {
             match events.recv().await.expect("service ended") {
-                Event::Registered { token, sub, .. } => {
+                Notice::Registered { token, sub, .. } => {
                     assert_eq!(token, 1, "the token comes back unchanged");
                     break sub;
                 }
@@ -479,9 +479,9 @@ fn service_streams_end_to_end() {
         loop {
             match tokio::time::timeout(Duration::from_millis(200), events.recv()).await {
                 Ok(Some(
-                    Event::Landed { updates: batch }
-                    | Event::Committed { updates: batch, .. }
-                    | Event::Registered { updates: batch, .. },
+                    Notice::Landed { updates: batch }
+                    | Notice::Committed { updates: batch, .. }
+                    | Notice::Registered { updates: batch, .. },
                 )) => {
                     for update in batch {
                         for target in update.targets() {
@@ -608,9 +608,9 @@ fn a_join_is_planned_so_its_small_side_drives() {
             let event = tokio::time::timeout(Duration::from_millis(200), events.recv()).await;
             match event {
                 Ok(Some(
-                    Event::Registered { updates, .. }
-                    | Event::Landed { updates }
-                    | Event::Committed { updates, .. },
+                    Notice::Registered { updates, .. }
+                    | Notice::Landed { updates }
+                    | Notice::Committed { updates, .. },
                 )) => {
                     for update in updates {
                         if !update
@@ -629,7 +629,7 @@ fn a_join_is_planned_so_its_small_side_drives() {
                         }
                     }
                 }
-                Ok(Some(Event::Refused { reason, .. } | Event::Unplanned { reason, .. })) => {
+                Ok(Some(Notice::Refused { reason, .. } | Notice::Unplanned { reason, .. })) => {
                     panic!("the join was refused: {reason}")
                 }
                 Ok(Some(_)) | Err(_) => {}
@@ -658,7 +658,7 @@ fn a_join_is_planned_so_its_small_side_drives() {
             .expect("send");
         let reason = loop {
             match tokio::time::timeout(Duration::from_secs(20), events.recv()).await {
-                Ok(Some(Event::Unplanned {
+                Ok(Some(Notice::Unplanned {
                     token: 2,
                     reason,
                     lasting,
@@ -666,7 +666,7 @@ fn a_join_is_planned_so_its_small_side_drives() {
                     assert!(lasting, "a refusal over the limit lasts");
                     break reason;
                 }
-                Ok(Some(Event::Registered { token: 2, .. })) => panic!("the self-join registered"),
+                Ok(Some(Notice::Registered { token: 2, .. })) => panic!("the self-join registered"),
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => panic!("the self-join was never answered"),
             }
@@ -1195,7 +1195,7 @@ fn a_compound_key_is_served_by_postgres() {
         let select = |filter: Where| {
             SingleTableReadQuery::new(parents, filter, OrderBy::new("id", Order::Asc), u32::MAX)
         };
-        let ids = |snapshot: &streamgres::model::Snapshot| -> Vec<i64> {
+        let ids = |snapshot: &streamgres::model::Fetched| -> Vec<i64> {
             snapshot
                 .rows
                 .iter()
@@ -1367,7 +1367,7 @@ fn an_idle_feed_brings_the_first_snapshot_into_use() {
         let covered = tokio::time::timeout(Duration::from_secs(10), async {
             while let Some(event) = events.recv().await {
                 let floor = pg.floor();
-                if let Event::Committed { position, .. } = event
+                if let Notice::Committed { position, .. } = event
                     && floor > Position(0)
                     && position >= floor
                 {

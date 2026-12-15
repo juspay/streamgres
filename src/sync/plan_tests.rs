@@ -3,7 +3,7 @@ use std::cell::Cell;
 use tokio::task::LocalSet;
 
 use super::*;
-use crate::model::{Order, OrderBy, PageRead, Position, Snapshot, Where};
+use crate::model::{Order, OrderBy, PageRead, Position, Fetched, Where};
 
 /// A node on `table` with `filter` and `limit`, ordered by its id.
 fn node(table: &str, filter: Where, limit: u32) -> SingleTableReadQuery {
@@ -938,8 +938,8 @@ impl Counting {
 }
 
 impl Storage for Counting {
-    async fn select(&self, _query: &SingleTableReadQuery) -> Result<Snapshot, StorageError> {
-        Ok(Snapshot {
+    async fn select(&self, _query: &SingleTableReadQuery) -> Result<Fetched, StorageError> {
+        Ok(Fetched {
             rows: Vec::new(),
             at: Position::default(),
         })
@@ -1109,7 +1109,7 @@ fn the_stage_plans_joins_and_reports_refusals() {
             })
             .await
             .expect("sent");
-        let Some(Event::Unplanned {
+        let Some(Notice::Unplanned {
             token: 3,
             reason,
             lasting: true,

@@ -34,21 +34,21 @@ pub enum Answer {
 
 /// What is asked, an `EXPLAIN` or a column's statistics, as a 64-bit hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Key(u64);
+pub struct EstimateKey(u64);
 
-impl Key {
+impl EstimateKey {
     /// The `EXPLAIN` `sql`.
-    pub fn statement(sql: &str) -> Key {
+    pub fn statement(sql: &str) -> EstimateKey {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (0u8, sql).hash(&mut hasher);
-        Key(hasher.finish())
+        EstimateKey(hasher.finish())
     }
 
     /// The statistics of `table`.`column`.
-    pub fn column(table: &str, column: &str) -> Key {
+    pub fn column(table: &str, column: &str) -> EstimateKey {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (1u8, table, column).hash(&mut hasher);
-        Key(hasher.finish())
+        EstimateKey(hasher.finish())
     }
 }
 
@@ -80,7 +80,7 @@ pub enum Lookup {
 /// A key the holder asks for everyone; dropped unanswered, those waiting ask again.
 pub struct Asking {
     table: u32,
-    key: Key,
+    key: EstimateKey,
     id: u64,
     answer: watch::Sender<Shared>,
 }
@@ -89,8 +89,8 @@ pub struct Asking {
 #[derive(Default)]
 struct State {
     names: HashMap<String, u32>,
-    tables: Vec<HashMap<Key, Slot>>,
-    order: VecDeque<(u32, Key, u32)>,
+    tables: Vec<HashMap<EstimateKey, Slot>>,
+    order: VecDeque<(u32, EstimateKey, u32)>,
     known: usize,
     sizes: HashMap<String, (String, String)>,
     next: u64,
@@ -156,7 +156,7 @@ impl EstimateCache {
     }
 
     /// For each wanted `(table, key)`: its answer, the ask to wait on, or the ask the caller makes.
-    pub fn lookup(&self, wanted: &[(&str, Key)]) -> Vec<Lookup> {
+    pub fn lookup(&self, wanted: &[(&str, EstimateKey)]) -> Vec<Lookup> {
         let now = self.now();
         let ttl = self.ttl_secs();
         let mut state = self.lock();

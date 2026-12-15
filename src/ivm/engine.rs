@@ -13,7 +13,7 @@ pub struct FetchId(pub u64);
 /// Why a read was asked for: a snapshot, a narrowed join value, a refill, a page's lookup, or one row whose only image is partial.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchKind {
-    Snapshot,
+    Initial,
     Narrowed,
     Refill,
     Lookup,

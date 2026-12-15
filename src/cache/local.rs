@@ -24,7 +24,7 @@ struct Answer {
 thread_local! { static ANSWER: RefCell<Option<Answer>> = const { RefCell::new(None) }; }
 
 /// What an answer answers: the cache, the state's revision, the statement, its binds and the reader.
-pub(super) struct Key<'a> {
+pub(super) struct AnswerKey<'a> {
     pub identity: &'a Arc<()>,
     pub revision: u64,
     pub sql: &'a str,
@@ -32,7 +32,7 @@ pub(super) struct Key<'a> {
     pub reader: &'a Reader,
 }
 /// This thread's answer to `key`, if it kept one and it still stands.
-pub(super) fn get(key: &Key<'_>, now: u64, ttl: Option<Ttl>) -> Option<CachedRows> {
+pub(super) fn get(key: &AnswerKey<'_>, now: u64, ttl: Option<Ttl>) -> Option<CachedRows> {
     ANSWER.with(|answer| {
         let answer = answer.borrow();
         let answer = answer.as_ref()?;
@@ -50,14 +50,14 @@ pub(super) fn get(key: &Key<'_>, now: u64, ttl: Option<Ttl>) -> Option<CachedRow
 }
 /// Keeps `rows` as this thread's answer to `key` until `expires`, when they weigh at most `budget`.
 pub(super) fn keep(
-    key: Key<'_>,
+    key: AnswerKey<'_>,
     expires: Instant,
     rows: &CachedRows,
     budget: usize,
     usage: Arc<Usage>,
     default_ttl: Ttl,
 ) {
-    let Key {
+    let AnswerKey {
         identity,
         revision,
         sql,

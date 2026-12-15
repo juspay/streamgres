@@ -8,7 +8,7 @@ use crate::ivm::{
 };
 use crate::model::frame::SharedRow;
 use crate::model::{
-    DataFrameKey, DataFrameRow, IdMap, Position, Snapshot, SubId, TableName, WriteQuery,
+    DataFrameKey, DataFrameRow, IdMap, Position, Fetched, SubId, TableName, WriteQuery,
 };
 
 /// What one step produced: changes to deliver, and reads for the driver to run and report back.
@@ -184,18 +184,18 @@ impl<E: Engine> Runtime<E> {
     }
 
     /// Brings read `id` up to the engine and lands it, ignoring an id the runtime is not waiting for.
-    pub fn fetched(&mut self, id: FetchId, snapshot: Snapshot) -> Step {
+    pub fn fetched(&mut self, id: FetchId, fetched: Fetched) -> Step {
         let mut step = Step::default();
         let Some(flight) = self.in_flight.remove(&id) else {
             return step;
         };
         debug_assert!(
-            snapshot.at <= self.position,
+            fetched.at <= self.position,
             "a read is never positioned ahead of the engine ({} > {})",
-            snapshot.at,
+            fetched.at,
             self.position
         );
-        let (rows, worst_read) = self.bring_up(&flight.fetch, snapshot.rows, snapshot.at);
+        let (rows, worst_read) = self.bring_up(&flight.fetch, fetched.rows, fetched.at);
         self.stats.reads_landed += 1;
         step.updates = self.engine.land(&flight.fetch, &rows, worst_read.as_ref());
         self.landed.push(rows);

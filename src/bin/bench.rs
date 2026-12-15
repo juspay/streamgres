@@ -79,7 +79,7 @@ use streamgres::ivm::{
 use streamgres::model::ComparisonOperator::{Eq, Gte};
 use streamgres::model::*;
 use streamgres::sync::pg::{PgStorage, PgStream};
-use streamgres::sync::{Local, Position, Runtime, Snapshot, Storage, StorageError};
+use streamgres::sync::{Fetched, Local, Position, Runtime, Storage, StorageError};
 
 /// The production-app catalog shared with the query scenario tests.
 #[path = "../../tests/conformance/catalog.rs"]
@@ -602,8 +602,8 @@ impl BenchStorage {
 impl Storage for BenchStorage {
     /// [`BenchStorage::rows`], positioned where the driver advanced the
     /// store to; ready at once.
-    async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError> {
-        Ok(Snapshot {
+    async fn select(&self, query: &SingleTableReadQuery) -> Result<Fetched, StorageError> {
+        Ok(Fetched {
             rows: self.rows(query),
             at: self.position.get(),
         })

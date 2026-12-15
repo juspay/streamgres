@@ -14,7 +14,7 @@ use super::storage::{Storage, StorageError};
 use crate::ivm::{Delta, Engine, Fetch, FetchId};
 use crate::model::frame::SharedRow;
 use crate::model::{
-    DataFrameKey, DataFrameRow, IdMap, Position, Snapshot, SubId, WriteQuery,
+    DataFrameKey, DataFrameRow, IdMap, Position, Fetched, SubId, WriteQuery,
 };
 
 /// What a client of the service can ask: register, unregister, or hand in a transaction when there is no feed.
@@ -66,7 +66,7 @@ impl Transaction {
 
 /// What the service tells its consumer, each step's changes travelling inside the event that ends it; a subscription is always named before anything about it.
 #[derive(Debug)]
-pub enum Event {
+pub enum Notice {
     Registered {
         token: u64,
         sub: SubId,
@@ -116,7 +116,7 @@ pub struct Service<E: Engine, S: Storage> {
     storage: Rc<S>,
     commands: mpsc::Receiver<Command<E::Query>>,
     feed: Option<mpsc::Receiver<Transaction>>,
-    events: mpsc::UnboundedSender<Event>,
+    events: mpsc::UnboundedSender<Notice>,
     /// The live subscriptions: nothing is said about one once it is gone.
     live: IdMap<SubId, ()>,
     /// Subscriptions registered but not yet reported hydrated.
@@ -128,8 +128,8 @@ pub struct Service<E: Engine, S: Storage> {
     lag_warned: Option<Instant>,
     /// Whether consumers are told when a subscription's rows become incomplete and complete again.
     settle_reports: bool,
-    results: mpsc::UnboundedReceiver<(FetchId, Result<Snapshot, StorageError>)>,
-    report: mpsc::UnboundedSender<(FetchId, Result<Snapshot, StorageError>)>,
+    results: mpsc::UnboundedReceiver<(FetchId, Result<Fetched, StorageError>)>,
+    report: mpsc::UnboundedSender<(FetchId, Result<Fetched, StorageError>)>,
 }
 
 impl<E, S> Service<E, S>
@@ -142,7 +142,7 @@ where
     pub fn new(
         engine: E,
         storage: Rc<S>,
-        events: mpsc::UnboundedSender<Event>,
+        events: mpsc::UnboundedSender<Notice>,
     ) -> (Self, mpsc::Sender<Command<E::Query>>) {
         let (commands_tx, commands) = mpsc::channel(1024);
         let (report, results) = mpsc::unbounded_channel();
@@ -202,9 +202,9 @@ where
                     }
                 }
                 result = self.results.recv() => match result {
-                    Some((id, Ok(snapshot))) => {
+                    Some((id, Ok(fetched))) => {
                         let waiting = self.runtime.waiting_on(id);
-                        let step = self.runtime.fetched(id, snapshot);
+                        let step = self.runtime.fetched(id, fetched);
                         self.dispatch(step, Outcome::Landed);
                         self.settle(&waiting);
                         self.reap();
@@ -215,7 +215,7 @@ where
                             for sub in self.runtime.refused(id) {
                                 self.awaiting.remove(&sub);
                                 if self.live.remove(&sub).is_some() {
-                                    self.send(Event::Refused {
+                                    self.send(Notice::Refused {
                                         sub,
                                         reason: reason.to_owned(),
                                     });
@@ -332,7 +332,7 @@ where
         }
     }
 
-    fn send(&self, event: Event) {
+    fn send(&self, event: Notice) {
         let _ = self.events.send(event);
     }
 
@@ -349,17 +349,17 @@ where
             self.unsettle(&selects);
         }
         match outcome {
-            Outcome::Registered { token, sub } => self.send(Event::Registered {
+            Outcome::Registered { token, sub } => self.send(Notice::Registered {
                 token,
                 sub,
                 updates,
             }),
             Outcome::Landed => {
                 if !updates.is_empty() {
-                    self.send(Event::Landed { updates });
+                    self.send(Notice::Landed { updates });
                 }
             }
-            Outcome::Committed { position, received } => self.send(Event::Committed {
+            Outcome::Committed { position, received } => self.send(Notice::Committed {
                 updates,
                 position,
                 received,
@@ -373,7 +373,7 @@ where
         }
         for sub in self.runtime.take_capped() {
             if self.live.contains_key(&sub) {
-                self.send(Event::Capped { sub });
+                self.send(Notice::Capped { sub });
             }
         }
         if self.swept.elapsed() >= Duration::from_secs(1) {
@@ -396,7 +396,7 @@ where
             }
         }
         if !unsettled.is_empty() {
-            self.send(Event::Unsettled(unsettled));
+            self.send(Notice::Unsettled(unsettled));
         }
     }
 
@@ -417,7 +417,7 @@ where
         for sub in &hydrated {
             self.awaiting.remove(sub);
         }
-        self.send(Event::Hydrated(hydrated));
+        self.send(Notice::Hydrated(hydrated));
     }
 
     /// Run one read as its own task, reporting the result into the loop.

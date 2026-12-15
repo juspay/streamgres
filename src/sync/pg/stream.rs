@@ -285,16 +285,16 @@ pub struct Transport {
 }
 
 /// A feed's silence: when it was last heard and when the server was last asked.
-struct Watch {
+struct Silence {
     heard: Instant,
     asked: Instant,
 }
 
-impl Watch {
+impl Silence {
     /// A feed heard just now.
     fn new() -> Self {
         let now = Instant::now();
-        Watch {
+        Silence {
             heard: now,
             asked: now,
         }
@@ -512,7 +512,7 @@ impl Transport {
     ) -> Result<(), StorageError> {
         let mut ticker = tokio::time::interval(every);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut watch = Watch::new();
+        let mut watch = Silence::new();
         loop {
             let event = tokio::select! {
                 changed = shutdown.changed() => {

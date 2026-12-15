@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use super::storage::{Storage, StorageError};
 use crate::ivm::{complete_image, evaluate, order_rows};
 use crate::model::{
-    DataFrameKey, DataFrameRow, Position, SingleTableReadQuery, Snapshot, TableName, WriteQuery,
+    DataFrameKey, DataFrameRow, Position, SingleTableReadQuery, Fetched, TableName, WriteQuery,
 };
 
 /// In-process storage of plain tables in insertion order, whose reads answer at once at the position it was last advanced to.
@@ -85,8 +85,8 @@ impl MemoryStorage {
 
 impl Storage for MemoryStorage {
     /// [`MemoryStorage::rows`] at the store's position, ready at once.
-    async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError> {
-        Ok(Snapshot {
+    async fn select(&self, query: &SingleTableReadQuery) -> Result<Fetched, StorageError> {
+        Ok(Fetched {
             rows: self.rows(query),
             at: self.position.get(),
         })

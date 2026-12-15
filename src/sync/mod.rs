@@ -14,13 +14,13 @@ mod storage;
 #[cfg(feature = "internals")]
 pub use crate::model::SubId;
 #[cfg(feature = "internals")]
-pub use crate::model::{Position, Snapshot};
+pub use crate::model::{Position, Fetched};
 #[cfg(feature = "internals")]
 pub use local::Local;
 pub use runtime::Runtime;
 #[cfg(feature = "internals")]
 pub use runtime::{Step, SyncStats};
-pub use service::{Command, Event, Service, Transaction};
+pub use service::{Command, Notice, Service, Transaction};
 pub use storage::StorageError;
 #[cfg(feature = "internals")]
 pub use memory::MemoryStorage;

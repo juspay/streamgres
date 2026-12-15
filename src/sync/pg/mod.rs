@@ -27,7 +27,7 @@ use self::connections::TextRow;
 use super::storage::{Storage, StorageError};
 use crate::model::{
     Catalog, DataFrameKey, DataFrameRow, Day, DbTable, MultiTableReadQuery, Numeric, Position, RowData,
-    SingleTableReadQuery, Snapshot, Time, Timestamp, Value, ValueType,
+    SingleTableReadQuery, Fetched, Time, Timestamp, Value, ValueType,
 };
 use replication::ReplicationConnection;
 
@@ -429,7 +429,7 @@ impl PgStorage {
 
 impl Storage for PgStorage {
     /// One read-only `REPEATABLE READ` transaction on the current alias's snapshot, positioned at its consistent point.
-    async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError> {
+    async fn select(&self, query: &SingleTableReadQuery) -> Result<Fetched, StorageError> {
         self.select_shared(Arc::new(query.clone())).await
     }
 
@@ -437,7 +437,7 @@ impl Storage for PgStorage {
     async fn select_shared(
         &self,
         query: Arc<SingleTableReadQuery>,
-    ) -> Result<Snapshot, StorageError> {
+    ) -> Result<Fetched, StorageError> {
         let pool = self.pool.clone();
         let delay = self.delay;
         run_on(&self.pool.runtime, async move {
@@ -468,7 +468,7 @@ impl Storage for PgStorage {
                 .iter()
                 .map(|row| decode_row(row, table))
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(Snapshot {
+            Ok(Fetched {
                 rows,
                 at: alias.lsn,
             })
@@ -549,16 +549,16 @@ async fn estimated(
     estimation: &estimate::Estimation,
     what: &str,
 ) -> Result<f64, StorageError> {
-    use estimate_cache::{Answer, Key, Lookup};
+    use estimate_cache::{Answer, EstimateKey, Lookup};
     let statements = estimation.statements();
     let columns = estimation.columns();
-    let keys: Vec<(&str, Key)> = statements
+    let keys: Vec<(&str, EstimateKey)> = statements
         .iter()
-        .map(|(table, sql)| (table.as_str(), Key::statement(sql)))
+        .map(|(table, sql)| (table.as_str(), EstimateKey::statement(sql)))
         .chain(
             columns
                 .iter()
-                .map(|(table, column)| (table.as_str(), Key::column(table, column))),
+                .map(|(table, column)| (table.as_str(), EstimateKey::column(table, column))),
         )
         .collect();
     let mut answers: Vec<Option<Answer>> = vec![None; keys.len()];
@@ -570,7 +570,7 @@ async fn estimated(
         if missing.is_empty() {
             break;
         }
-        let wanted: Vec<(&str, Key)> = missing.iter().map(|&at| keys[at]).collect();
+        let wanted: Vec<(&str, EstimateKey)> = missing.iter().map(|&at| keys[at]).collect();
         let mut asking = Vec::new();
         let mut waiting = Vec::new();
         for (&at, found) in missing.iter().zip(cache.lookup(&wanted)) {

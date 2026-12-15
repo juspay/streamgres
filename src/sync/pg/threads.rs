@@ -12,7 +12,7 @@ use super::{Feed, Keepalive, PgStorage, Transport};
 use crate::ivm::MultiTableIVM;
 use crate::model::{Catalog, MultiTableReadQuery, Position};
 use crate::shutdown::Shutdown;
-use crate::sync::{Command, Event, Runtime, Service, Transaction, plan};
+use crate::sync::{Command, Notice, Runtime, Service, Transaction, plan};
 
 /// How the engine reaches its database: the slot, publication, schemas, snapshot rotation, read pool and keepalive.
 #[derive(Debug, Clone)]
@@ -52,7 +52,7 @@ const FEED_STOP_GRACE: Duration = Duration::from_secs(4);
 /// The running engine side: commands in, events out, and the storage handle.
 pub struct Started {
     pub commands: mpsc::Sender<Command<MultiTableReadQuery>>,
-    pub events: mpsc::UnboundedReceiver<Event>,
+    pub events: mpsc::UnboundedReceiver<Notice>,
     pub feed: FeedHandle,
 }
 

@@ -15,7 +15,7 @@ fn local_answers_require_identity_revision_reader_and_a_live_lease() {
     let select = crate::parser::parse_select("SELECT COUNT(*) FROM t", &[], &catalog).unwrap();
     let rows = crate::cache::rows::count(1, &select).unwrap();
     let usage = Arc::new(Usage::new(0, Ttl::Immediate));
-    let make_key = || Key {
+    let make_key = || AnswerKey {
         identity: &identity,
         revision: 7,
         sql: "SELECT COUNT(*) FROM t",
@@ -38,7 +38,7 @@ fn local_answers_require_identity_revision_reader_and_a_live_lease() {
     assert_eq!(usage.ttl(), Ttl::Forever);
     assert!(
         get(
-            &Key {
+            &AnswerKey {
                 identity: &other,
                 ..make_key()
             },
@@ -49,7 +49,7 @@ fn local_answers_require_identity_revision_reader_and_a_live_lease() {
     );
     assert!(
         get(
-            &Key {
+            &AnswerKey {
                 revision: 8,
                 ..make_key()
             },
@@ -60,7 +60,7 @@ fn local_answers_require_identity_revision_reader_and_a_live_lease() {
     );
     assert!(
         get(
-            &Key {
+            &AnswerKey {
                 reader: &excluded,
                 ..make_key()
             },
@@ -71,7 +71,7 @@ fn local_answers_require_identity_revision_reader_and_a_live_lease() {
     );
     assert!(
         get(
-            &Key {
+            &AnswerKey {
                 sql: "SELECT id FROM t",
                 ..make_key()
             },

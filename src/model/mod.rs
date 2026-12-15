@@ -12,7 +12,7 @@ pub mod value;
 
 pub use frame::{DataFrameKey, DataFrameOperation, DataFrameRow};
 pub use ids::{IdMap, IdSet};
-pub use position::{Position, Snapshot};
+pub use position::{Position, Fetched};
 pub use query::{
     ComparisonOperator, Condition, DeleteQuery, Disjunct, Driver, InsertQuery, Join,
     MultiTableReadQuery, Order, OrderBy, PageRead, SingleTableReadQuery, SubId, UpdateQuery, Where,

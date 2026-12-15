@@ -16,7 +16,7 @@ use super::state::{Carried, Phase, Running, Shared};
 use crate::model::{Catalog, MultiTableReadQuery, Position, SubId};
 use crate::shutdown::Shutdown;
 use crate::sync::pg::connections::SessionError;
-use crate::sync::{Command, Event};
+use crate::sync::{Command, Notice};
 
 /// A future the supervisor's thread polls; it need not be `Send`.
 pub(crate) type LocalFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
@@ -29,7 +29,7 @@ pub(crate) struct Instance {
     /// Where the cache sends subscriptions and their ends.
     pub commands: mpsc::Sender<Command<MultiTableReadQuery>>,
     /// What the engine reports: rows, positions, refusals.
-    pub events: mpsc::UnboundedReceiver<Event>,
+    pub events: mpsc::UnboundedReceiver<Notice>,
     /// The catalog the instance reads by, as it follows schema changes.
     pub catalog: Arc<Catalog>,
     /// Where the source is, sampled apart from the change feed, with the instant just before each sample was asked.

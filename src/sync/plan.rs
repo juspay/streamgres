@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio::task::spawn_local;
 
-use super::service::{Command, Event};
+use super::service::{Command, Notice};
 use super::storage::{Storage, StorageError};
 use crate::model::{
     ColumnName, ComparisonOperator, Condition, Driver, Join, MultiTableReadQuery,
@@ -658,7 +658,7 @@ async fn sizes<S: Storage + 'static>(
 pub async fn serve<S: Storage + 'static>(
     mut commands: mpsc::Receiver<Command<MultiTableReadQuery>>,
     service: mpsc::Sender<Command<MultiTableReadQuery>>,
-    events: mpsc::UnboundedSender<Event>,
+    events: mpsc::UnboundedSender<Notice>,
     storage: Rc<S>,
     limit: u64,
 ) {
@@ -685,7 +685,7 @@ pub async fn serve<S: Storage + 'static>(
                     let _ = service.send(Command::Register { query, token }).await;
                 }
                 Err(Unplanned::Refused(reason)) => {
-                    let _ = events.send(Event::Unplanned {
+                    let _ = events.send(Notice::Unplanned {
                         token,
                         reason,
                         lasting: true,
@@ -693,7 +693,7 @@ pub async fn serve<S: Storage + 'static>(
                 }
                 Err(Unplanned::Failed(reason)) => {
                     log::warn!("a join was not planned: {reason}");
-                    let _ = events.send(Event::Unplanned {
+                    let _ = events.send(Notice::Unplanned {
                         token,
                         reason,
                         lasting: false,

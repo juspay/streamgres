@@ -223,10 +223,10 @@ fn a_settling_entry_holds_its_changes_back_until_it_settles() {
         &config,
         &shared.counters,
     );
-    state.absorb(Event::Hydrated(vec![sub]), &config, &shared.counters);
+    state.absorb(Notice::Hydrated(vec![sub]), &config, &shared.counters);
     assert_eq!(held(&state, id), vec![1, 2]);
 
-    state.absorb(Event::Unsettled(vec![sub]), &config, &shared.counters);
+    state.absorb(Notice::Unsettled(vec![sub]), &config, &shared.counters);
     let generation = state.entries[&id].generation;
     state.apply(
         &[change(sub, 1, false), change(sub, 3, true)],
@@ -240,7 +240,7 @@ fn a_settling_entry_holds_its_changes_back_until_it_settles() {
     );
     assert_eq!(state.entries[&id].generation, generation);
 
-    state.absorb(Event::Hydrated(vec![sub]), &config, &shared.counters);
+    state.absorb(Notice::Hydrated(vec![sub]), &config, &shared.counters);
     assert_eq!(
         held(&state, id),
         vec![2, 3],
@@ -262,8 +262,8 @@ fn a_settling_entry_applies_its_changes_once_they_pass_the_row_limit() {
     let sub = SubId(id);
     state.entries.get_mut(&id).unwrap().sub = Some(sub);
     state.by_sub.insert(sub, id);
-    state.absorb(Event::Hydrated(vec![sub]), &config, &shared.counters);
-    state.absorb(Event::Unsettled(vec![sub]), &config, &shared.counters);
+    state.absorb(Notice::Hydrated(vec![sub]), &config, &shared.counters);
+    state.absorb(Notice::Unsettled(vec![sub]), &config, &shared.counters);
     let changes: Vec<Delta> = (1..=4).map(|n| change(sub, n, true)).collect();
     state.apply(&changes, &config, &shared.counters);
     assert_eq!(held(&state, id), vec![1, 2, 3, 4]);

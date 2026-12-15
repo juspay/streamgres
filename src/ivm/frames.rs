@@ -249,7 +249,7 @@ impl SingleTableIVM {
             updates.push(update);
         }
         if let Some(window) = self.windows.get_mut(&sub) {
-            let candidates = kind != FetchKind::Snapshot || !window.is_whole();
+            let candidates = kind != FetchKind::Initial || !window.is_whole();
             let keys: Vec<DataFrameKey> = landed.iter().map(|(_, key)| key.clone()).collect();
             window.insert_many(landed);
             if candidates {

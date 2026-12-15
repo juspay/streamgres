@@ -16,7 +16,7 @@ impl fmt::Display for Position {
 
 /// The result of one storage read: its rows, and the position its snapshot reflects every commit up to.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Snapshot {
+pub struct Fetched {
     pub rows: Vec<(DataFrameKey, DataFrameRow)>,
     pub at: Position,
 }
