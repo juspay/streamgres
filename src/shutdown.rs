@@ -1,6 +1,4 @@
-//! One process-wide shutdown request shared by the bootstrapper and every
-//! worker. Workers can report a failure, but only the bootstrapper decides
-//! when the process returns to `main`.
+//! One process-wide shutdown request, which any worker may raise with its failure but only the bootstrapper acts on.
 
 use std::sync::{Arc, Mutex};
 
@@ -28,8 +26,7 @@ impl Shutdown {
         self.requested.send_replace(true);
     }
 
-    /// Report an unexpected worker failure, preserving the first cause, then
-    /// ask the bootstrapper's listeners to drain.
+    /// Records the first unexpected worker failure and asks every listener to drain.
     pub fn fail(&self, cause: impl Into<String>) {
         let mut failure = self
             .failure
@@ -47,8 +44,7 @@ impl Shutdown {
         *self.requested.subscribe().borrow()
     }
 
-    /// Wait until shutdown is requested. A request made before subscribing is
-    /// observed immediately.
+    /// Waits until shutdown is requested, returning at once when it already was.
     pub async fn wait(&self) {
         let mut receiver = self.requested.subscribe();
         while !*receiver.borrow() {

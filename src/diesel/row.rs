@@ -1,6 +1,4 @@
-//! A cached row as Diesel reads one: each field's bytes in Postgres's
-//! binary format with its type's OID, so a cached row deserializes
-//! through the same `FromSql` as a row from Postgres.
+//! A cached row as Diesel reads one: binary cells with their type OIDs, so it decodes through the same `FromSql` as a row from Postgres.
 
 use std::num::NonZeroU32;
 use std::ops::Range;
@@ -8,8 +6,7 @@ use std::ops::Range;
 use ::diesel::pg::{Pg, PgValue};
 use ::diesel::row::{Field, PartialRow, Row, RowIndex, RowSealed};
 
-/// One row: its columns' names and types, and each cell's bytes as their
-/// range in a buffer the answer's rows share.
+/// One row: its columns' names and types, and each cell as a range of a buffer the answer's rows share.
 pub(crate) struct CachedRow<'a> {
     names: &'a [&'a str],
     oids: &'a [NonZeroU32],

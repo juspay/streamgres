@@ -1,7 +1,4 @@
-//! Shared result composition over engine row snapshots.
-//!
-//! Cache admission, retention, source encoding and client delivery belong to
-//! callers. Comparisons retain the engine's existing value semantics.
+//! Joins, orders and windows a query's held rows into the statement's answer, with the engine's value comparisons.
 use crate::ivm::order_cmp;
 use crate::model::{ColumnName, DataFrameRow, DbTable, Order, RowData, Value};
 use crate::parser::Select;
@@ -25,17 +22,13 @@ impl std::fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-/// One row of the join: a row of each table of the `FROM`, in its order,
-/// `None` where a `LEFT` join found none.
+/// One row of the join, one table row per table of the `FROM`, with `None` where a `LEFT` join found none.
 pub(crate) type Joined = Box<[Option<Arc<DataFrameRow>>]>;
 
-/// The rows of each table of the `FROM`, in its order, as the query kept
-/// them.
+/// The held rows of each table of the `FROM`, in its order.
 pub(crate) type Snapshot = Vec<Vec<Arc<DataFrameRow>>>;
 
-/// The statement's joined rows from `kept`, in its order, ties settled by
-/// each table's primary key ascending so a repeated read returns them the
-/// same way. `tables` are the `FROM`'s, in its order.
+/// The statement's joined rows in its order, ties broken by primary key so a repeated read returns them the same way.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn compose(
     kept: Snapshot,
@@ -141,10 +134,7 @@ pub(crate) fn compose(
     Ok(joined.into())
 }
 
-/// The joined rows `partial` extends to under `node`, whose row it holds:
-/// every combination of the rows each child joins. A child that joins no
-/// row leaves nulls under a `LEFT` join and removes the row under an
-/// `INNER` one, as SQL joins them.
+/// Extends `partial` with every combination of rows `node`'s children join, as SQL's `INNER` and `LEFT` joins would.
 fn expand(
     node: usize,
     partial: Vec<Option<Arc<DataFrameRow>>>,
@@ -157,8 +147,7 @@ fn expand(
     visit(partial)
 }
 
-/// Enumerates one combination at a time. A fan-out join never builds an
-/// intermediate Cartesian product before the output budget is checked.
+/// Builds one combination at a time, so a fan-out join is checked against the budget before it grows.
 fn expand_children(
     node: usize,
     at: usize,
@@ -194,8 +183,7 @@ fn expand_children(
     Ok(())
 }
 
-/// The shallow heap retained for a composed join; row images are counted
-/// in the entry's parts already.
+/// The heap a composed join keeps beyond its row images, which the entry's parts already count.
 pub(crate) fn ordered_bytes(rows: &[Joined]) -> usize {
     rows.iter().fold(std::mem::size_of_val(rows), |total, row| {
         total.saturating_add(std::mem::size_of_val(row.as_ref()))

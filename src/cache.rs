@@ -1,22 +1,4 @@
-//! The engine inside an application: reads answered from rows the engine
-//! keeps current, by SQL and bind parameters.
-//!
-//! [`Streamgres`] is the library's one handle, started from a [`Config`]. [`Streamgres::load_live`]
-//! answers a statement from memory when the engine keeps its query, and
-//! otherwise registers the query and serves this read from the fallback;
-//! from then on the engine keeps the rows current from the change feed, and
-//! later reads of the same query are answered from memory, until the query
-//! has gone unread for its ttl ([`Ttl`]). A statement the engine cannot
-//! answer exactly, or a read while the engine is down or behind, is
-//! answered by the fallback: Postgres itself.
-//!
-//! The cache talks to the engine through a private trait
-//! ([`engine::Engine`]); the Postgres engine behind it is
-//! `crate::sync::embed`.
-//!
-//! A cached answer reflects every transaction the engine has applied,
-//! which trails a commit by the feed's lag; the engine answers only while
-//! that lag is within the configured bound.
+//! The embedded cache: a statement is answered from rows the engine keeps current, and only while the engine is within its lag bound.
 
 mod api;
 mod config;
@@ -53,21 +35,14 @@ use crate::sync::Command;
 use metrics::Counters;
 use state::{Fill, Kept, Phase, Shared};
 
-/// Why a read was not answered from the cache. Whichever it is, the
-/// fallback answers it.
+/// Why a read was not answered from memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Refusal {
-    /// The engine can never answer this statement exactly: its SQL, a
-    /// table or column, or a type it does not hold exactly. Asking again
-    /// will not change that while the schema stays as it is, so it is an
-    /// error unless the application asked for these to fall back.
+    /// The engine can never answer this statement exactly, so asking again is pointless until the schema changes.
     Unsupported(String),
-    /// The engine could answer the statement but not this time: a budget
-    /// was exceeded, the engine refused the query while running it, or a
-    /// value cannot be encoded yet. The fallback answers.
+    /// The engine could answer the statement but not now, because a budget was exceeded or the engine refused the query.
     Unavailable(String),
-    /// The engine cannot answer now: it is starting, restarting, behind
-    /// the database, or the query's rows are not complete.
+    /// The engine cannot answer yet, because it is starting, restarting, behind the database, or still loading the query.
     NotReady(String),
     /// The query's rows are not exact yet (loading, or settling for longer than `max_lag`): the read waits for them, never the fallback.
     Filling,
@@ -86,16 +61,14 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// An engine embedded in this process and the rows it keeps. Dropping it
-/// stops the engine.
+/// The engine embedded in this process and the rows it keeps, stopped when dropped.
 pub(crate) struct Cache {
     shared: Arc<Shared>,
     supervisor: Mutex<Option<JoinHandle<()>>>,
     failures: Mutex<Vec<FailedRead>>,
 }
 
-/// A failed result belongs to one statement, catalog and row generation.
-/// The bounded memo never prevents a sibling projection from being read.
+/// A failed result belongs to one statement, catalog and row generation, so it never blocks a sibling projection.
 struct FailedRead {
     sql: String,
     binds: Vec<Bind>,
@@ -116,8 +89,7 @@ struct ResolvedRead {
 /// What a look at a query's entry found.
 enum Found {
     Answer(CachedRows),
-    /// The rows changed since they were last ordered: compose them from
-    /// this snapshot.
+    /// The rows changed since they were last ordered, so the answer is composed from this snapshot.
     Compose {
         id: u64,
         generation: u64,
@@ -131,8 +103,7 @@ enum Found {
 }
 
 impl Cache {
-    /// Starts the engine in the background and returns at once; reads
-    /// are refused as not ready until it is up ([`Cache::wait_ready`]).
+    /// Starts the engine in the background and returns at once; reads are not ready until it is up.
     pub fn start(config: CacheConfig, engine: Arc<dyn Engine>) -> Self {
         let shared = Arc::new(Shared::new(config, engine));
         let supervisor = engine::spawn(shared.clone());
@@ -143,8 +114,7 @@ impl Cache {
         }
     }
 
-    /// Waits until the engine is up and caught up with the database, for
-    /// the deadline, or until the engine identifies invalid setup.
+    /// Waits until the engine is up and caught up, the deadline passes, or the setup proves invalid.
     pub fn wait_ready(&self, deadline: Instant) -> Result<(), Error> {
         loop {
             let seen = self.shared.epoch();
@@ -165,14 +135,12 @@ impl Cache {
         }
     }
 
-    /// The query that checks the origin connection against the catalog
-    /// the engine serves by now.
+    /// The query that checks the reader's connection against the catalog the engine serves now.
     pub fn reader_check(&self) -> Result<ReaderCheck, Refusal> {
         Ok(ReaderCheck::of(&self.shared.read().catalog()?))
     }
 
-    /// The catalog the engine serves by now: a [`Reader`] checked against
-    /// another must be checked again.
+    /// The catalog the engine serves now, since a reader checked against another must be checked again.
     pub fn catalog_version(&self) -> Option<CatalogVersion> {
         self.shared
             .read()
@@ -388,8 +356,7 @@ impl Cache {
         Refusal::Unavailable("the bind values exceed the cache's evaluation budget".to_owned())
     }
 
-    /// Classifies an oversized read using its shape, bind metadata, and
-    /// reader permissions without decoding or hashing the payload.
+    /// Classifies an oversized read from its shape, binds and permissions, without decoding or hashing the payload.
     fn admit_oversized(
         &self,
         sql: &str,
@@ -427,9 +394,7 @@ impl Cache {
         self.admit(&select, catalog, Some(reader)).map(drop)
     }
 
-    /// The tables `select` reads, when the engine can answer it for
-    /// `reader`: every table known and readable as the engine reads it,
-    /// every returned column held exactly.
+    /// The tables `select` reads, when every one is readable by `reader` and every returned column is held exactly.
     fn admit<'c>(
         &self,
         select: &Select,
@@ -491,8 +456,7 @@ impl Cache {
                 None,
             ),
         };
-        // A statement returning a column the engine does not hold exactly
-        // is refused before its query is kept for nothing.
+        // A statement returning a column held inexactly is refused before its query is kept for nothing.
         let tables = self.admit(&select, &catalog, Some(reader))?;
         let ttl = config.ttl_for(ttl);
 
@@ -638,8 +602,7 @@ impl Cache {
         })
     }
 
-    /// Has the engine keep `select`'s query current, for `ttl` after its
-    /// last read.
+    /// Has the engine keep `select`'s query current until it goes unread for `ttl`.
     fn subscribe(
         &self,
         select: &Select,
@@ -703,8 +666,7 @@ impl Cache {
     /// Stops the engine, lets it clean up and waits for its threads.
     pub fn stop(&self) {
         self.shared.stop();
-        // Keep the completion lock until the join returns. Every caller
-        // observes completed cleanup, including callers racing the first.
+        // The completion lock is held until the join returns, so every caller sees cleanup finished, racing ones included.
         let mut supervisor = self
             .supervisor
             .lock()
@@ -717,8 +679,7 @@ impl Cache {
 
 impl Drop for Cache {
     fn drop(&mut self) {
-        // The supervisor owns Shared until cleanup finishes. Dropping its
-        // JoinHandle detaches the wait, not the work or its resources.
+        // The supervisor owns the shared state until cleanup finishes, so dropping its handle detaches only the wait.
         self.shared.stop();
     }
 }

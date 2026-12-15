@@ -61,13 +61,7 @@ use row::CachedRow;
 
 /// Reading a Diesel query through Streamgres.
 pub trait LoadLive: AsQuery + Sized {
-    /// The rows `.load(conn)` would return. When Streamgres keeps the
-    /// query they come from memory; when it does not yet, it loads the
-    /// query, answers from its rows and keeps them current from then on,
-    /// until the query has gone unread for its ttl ([`Load::ttl`]). A query
-    /// Streamgres can never answer is an error, `QueryBuilderError` with
-    /// [`Error::Unsupported`](crate::Error::Unsupported) inside, and never
-    /// reaches Postgres.
+    /// The rows `.load(conn)` would return, from memory once Streamgres keeps the query, and an `Error::Unsupported` for a query it never can.
     #[track_caller]
     fn load_live<'a, U>(self, lib: &'a Streamgres) -> Load<'a, Self::SqlType, U>
     where
@@ -88,8 +82,7 @@ pub trait LoadLive: AsQuery + Sized {
 
 impl<T: AsQuery> LoadLive for T {}
 
-/// A read of [`LoadLive::load_live`]: await it for the rows, or
-/// [`Load::wait`] for them in synchronous code.
+/// A read of [`LoadLive::load_live`], awaited for its rows or finished with [`Load::wait`] in synchronous code.
 #[must_use = "a read does nothing until it is awaited"]
 pub struct Load<'a, ST, U> {
     lib: &'a Streamgres,
@@ -100,8 +93,7 @@ pub struct Load<'a, ST, U> {
 }
 
 impl<'a, ST, U> Load<'a, ST, U> {
-    /// Keeps the query this long after its last read, overriding the
-    /// default ttl.
+    /// Keeps the query this long after its last read instead of the default ttl.
     pub fn ttl(mut self, ttl: impl Into<Ttl>) -> Self {
         self.ttl = Some(ttl.into());
         self
@@ -112,14 +104,7 @@ impl<'a, ST, U> Load<'a, ST, U> {
         LoadWithTrace(self)
     }
 
-    /// The read for synchronous code: the rows, this thread blocked until
-    /// they are here. A memory hit returns at once; any other read is
-    /// made on Streamgres's runtime. The rows are decoded on this thread,
-    /// so `U` need not be `Send`.
-    ///
-    /// For synchronous code only: in async code, a `LocalSet` included, use
-    /// `.await`. Tokio panics when a read that must wait blocks inside a
-    /// `LocalSet` on a multi-thread runtime.
+    /// Blocks this thread for the rows, decoding them here so `U` need not be `Send`; async code, a `LocalSet` included, must `.await` instead.
     pub fn wait(self) -> QueryResult<Vec<U>>
     where
         ST: CompatibleType<U, Pg>,
@@ -179,8 +164,7 @@ where
     ST: CompatibleType<U, Pg>,
     U: FromSqlRow<<ST as CompatibleType<U, Pg>>::SqlType, Pg>,
 {
-    /// The read and its trace for synchronous code ([`Load::wait`]),
-    /// decoded on this thread; likewise for synchronous code only.
+    /// The read and its trace for synchronous code, decoded on this thread like [`Load::wait`].
     pub fn wait(self) -> (QueryResult<Vec<U>>, Option<Trace>) {
         let Load {
             lib, sql, ttl, at, ..
@@ -223,8 +207,7 @@ where
     }
 }
 
-/// `rows` read as Diesel reads a result: each row through `U`'s
-/// `FromSqlRow`.
+/// Decodes `rows` the way Diesel reads a result, each row through `U`'s `FromSqlRow`.
 fn decode<ST, U>(rows: &Rows) -> QueryResult<Vec<U>>
 where
     U: FromSqlRow<ST, Pg>,
@@ -234,8 +217,7 @@ where
         .columns()
         .iter()
         .map(|column| {
-            // A column with no known type is `NULL` in every row: no value
-            // of it is decoded, so any type stands in.
+            // A column of no known type is `NULL` in every row, so any type can stand in for it.
             Ok(NonZeroU32::new(column.type_oid()).unwrap_or(NonZeroU32::MIN))
         })
         .collect::<QueryResult<Vec<_>>>()?;
@@ -248,10 +230,7 @@ where
         .collect()
 }
 
-/// The SQL `query` renders to and its binds, as Diesel would send them;
-/// a custom type's OID named by what `lib` read of the database's types.
-/// Render on await so an unresolved custom type can be refreshed without
-/// blocking Diesel's synchronous metadata lookup or a Tokio worker.
+/// Renders `query` to SQL and binds at await time, so an unknown custom type can be refreshed without blocking Diesel's synchronous lookup.
 fn prepare<'a, Q>(
     query: Q,
     lib: &'a Streamgres,
