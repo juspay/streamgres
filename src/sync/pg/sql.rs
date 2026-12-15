@@ -215,7 +215,7 @@ pub fn cast_of(declared: &ValueType) -> &'static str {
         ValueType::Numeric => "numeric",
         ValueType::String | ValueType::Json => "text",
         ValueType::Bool => "bool",
-        ValueType::List(_) | ValueType::Map(_, _) => "text",
+        ValueType::List(_) => "text",
     }
 }
 
@@ -224,7 +224,7 @@ pub fn select_expr(column: &str, declared: &ValueType) -> String {
     let quoted = quote_ident(column);
     match declared {
         ValueType::Timestamp | ValueType::Day | ValueType::Time => postgres_time(&quoted, declared),
-        ValueType::List(_) | ValueType::Map(_, _) => format!("to_json({quoted})::text"),
+        ValueType::List(_) => format!("to_json({quoted})::text"),
         other => format!("{quoted}::{}", cast_of(other)),
     }
 }
@@ -416,7 +416,7 @@ fn literal(value: &Value) -> String {
         Value::Day(day) => quote_literal(&super::text::day_literal(*day)),
         Value::Time(time) => quote_literal(&time.text()),
         Value::Numeric(number) => format!("'{number}'::numeric"),
-        Value::List(_) | Value::Map(_) | Value::Set(_) => "NULL".to_owned(),
+        Value::List(_) | Value::Set(_) => "NULL".to_owned(),
     }
 }
 

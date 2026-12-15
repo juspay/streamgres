@@ -14,7 +14,7 @@
 //!   hash combines per-entry hashes with an order-independent fold.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
 
@@ -30,7 +30,6 @@ pub enum Value {
     Float(f64),
     Bool(bool),
     List(Vec<Value>),
-    Map(std::collections::HashMap<Value, Value>),
     Set(SharedSet),
     // Exact, as Postgres holds it: equal and ordered by value, the scale kept for writing it back.
     Numeric(super::Numeric),
@@ -41,9 +40,9 @@ pub enum Value {
     Time(super::Time),
 }
 
-// Every held cell is a Value, so a variant that grows it grows all memory; the HashMap of `Map` sets the size today.
+// Every held cell is a Value, so a variant that grows it grows all memory; a String, a List and a Numeric set the size today.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<Value>() == 56);
+const _: () = assert!(std::mem::size_of::<Value>() == 32);
 
 /// The static type of a [`Value`], used to describe columns in a schema.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -53,7 +52,6 @@ pub enum ValueType {
     Float,
     Bool,
     List(Box<ValueType>),
-    Map(Box<ValueType>, Box<ValueType>),
     Numeric,
     Timestamp,
     Day,
@@ -129,7 +127,6 @@ impl Value {
                 Timestamp(_) => 5,
                 Day(_) => 6,
                 List(_) => 7,
-                Map(_) => 8,
                 Set(_) => 9,
                 Numeric(_) => 10,
                 Time(_) => 11,
@@ -161,19 +158,6 @@ impl Value {
                 .find(|ordering| *ordering != Ordering::Equal)
                 .unwrap_or_else(|| a.len().cmp(&b.len())),
             (Set(a), Set(b)) => a.address().cmp(&b.address()),
-            (Map(a), Map(b)) => {
-                let mut left: Vec<_> = a.iter().collect();
-                let mut right: Vec<_> = b.iter().collect();
-                left.sort_by(|x, y| x.0.canonical_cmp(y.0));
-                right.sort_by(|x, y| x.0.canonical_cmp(y.0));
-                left.iter()
-                    .zip(&right)
-                    .map(|((ka, va), (kb, vb))| {
-                        ka.canonical_cmp(kb).then_with(|| va.canonical_cmp(vb))
-                    })
-                    .find(|ordering| *ordering != Ordering::Equal)
-                    .unwrap_or_else(|| left.len().cmp(&right.len()))
-            }
             _ => rank(self).cmp(&rank(other)),
         }
     }
@@ -316,7 +300,6 @@ impl PartialEq for Value {
             (Day(a), Day(b)) => a == b,
             (Time(a), Time(b)) => a == b,
             (List(a), List(b)) => a == b,
-            (Map(a), Map(b)) => a == b,
             (Set(a), Set(b)) => a == b,
             (Numeric(a), Numeric(b)) => a == b,
             _ => false,
@@ -328,8 +311,7 @@ impl Eq for Value {}
 
 impl Hash for Value {
     /// Hashes the variant discriminant plus a payload consistent with
-    /// [`Value::eq`]: floats go through `canonical_f64_bits`, maps through
-    /// `unordered_map_hash`, so equal values always hash identically.
+    /// [`Value::eq`]: floats go through `canonical_f64_bits`, so equal values always hash identically.
     fn hash<H: Hasher>(&self, state: &mut H) {
         use Value::*;
         std::mem::discriminant(self).hash(state);
@@ -343,7 +325,6 @@ impl Hash for Value {
             Day(day) => day.hash(state),
             Time(time) => time.hash(state),
             List(items) => items.hash(state),
-            Map(entries) => unordered_map_hash(entries).hash(state),
             Set(set) => set.hash(state),
             Numeric(n) => n.hash(state),
         }
@@ -361,13 +342,6 @@ fn canonical_f64_bits(f: f64) -> u64 {
     } else {
         f.to_bits()
     }
-}
-
-/// Order-independent hash of a map, matching `HashMap`'s order-independent
-/// equality: each entry is hashed on its own and the results are combined
-/// with a commutative fold.
-pub(crate) fn unordered_map_hash<K: Hash, V: Hash>(map: &HashMap<K, V>) -> u64 {
-    unordered_pairs_hash(map.iter())
 }
 
 /// The order-independent hash of `(key, value)` pairs: each pair hashed

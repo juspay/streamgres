@@ -917,7 +917,7 @@ fn decode_text(text: &str, declared: &ValueType) -> Result<Value, StorageError> 
         ValueType::Time => Value::Time(Time(text.parse().map_err(|_| unreadable())?)),
         ValueType::Float => Value::Float(text.parse().map_err(|_| unreadable())?),
         ValueType::Numeric => Value::Numeric(Numeric::parse(text).map_err(|_| unreadable())?),
-        ValueType::String | ValueType::Json | ValueType::Map(_, _) => Value::String(text.to_owned()),
+        ValueType::String | ValueType::Json => Value::String(text.to_owned()),
         ValueType::List(inner) => text::json_list(text, inner),
         ValueType::Bool => Value::Bool(match text {
             "t" | "true" => true,

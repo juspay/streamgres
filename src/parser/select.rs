@@ -1093,8 +1093,7 @@ fn comparable(column: &DbColumn) -> Comparable {
         ValueType::Float => Comparable::Equality,
         // JSON is held as text, which does not compare as Postgres compares it.
         ValueType::Json
-        | ValueType::List(_)
-        | ValueType::Map(_, _) => Comparable::Not,
+        | ValueType::List(_) => Comparable::Not,
         ValueType::String => match column.type_oid {
             oid::UUID => Comparable::Fully,
             oid::BPCHAR => Comparable::Not,

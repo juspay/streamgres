@@ -43,10 +43,9 @@ use super::value::{Value, unordered_pairs_hash};
 ///
 /// The values are immutable once built and shared: a clone is a reference
 /// count, so a key travels to every subscription and client of a row
-/// without being copied. The order-independent hash of the map (a
-/// `HashMap` field has order-independent equality, so the hash must be
-/// too — see `unordered_map_hash` in `model::value`) is computed once at
-/// construction and carried, so hashing a key is hashing one integer.
+/// without being copied. The order-independent hash of the key's columns
+/// is computed once at construction and carried, so hashing a key is
+/// hashing one integer.
 #[derive(Clone)]
 pub struct DataFrameKey {
     pub pkey_value: Arc<RowData>,

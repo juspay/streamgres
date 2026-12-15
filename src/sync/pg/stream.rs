@@ -1103,7 +1103,7 @@ fn convert(raw: &str, declared: &ValueType) -> Result<Value, StorageError> {
         ValueType::Int => Value::Int(raw.parse().map_err(|_| unreadable())?),
         ValueType::Float => Value::Float(raw.parse().map_err(|_| unreadable())?),
         ValueType::Numeric => Value::Numeric(Numeric::parse(raw).map_err(|_| unreadable())?),
-        ValueType::String | ValueType::Json | ValueType::Map(_, _) => Value::String(raw.to_owned()),
+        ValueType::String | ValueType::Json => Value::String(raw.to_owned()),
         ValueType::List(inner) => super::text::array_literal(raw, inner),
         ValueType::Timestamp => Value::Timestamp(super::text::timestamp(raw).ok_or_else(unreadable)?),
         ValueType::Day => Value::Day(super::text::day(raw).ok_or_else(unreadable)?),

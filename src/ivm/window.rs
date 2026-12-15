@@ -1203,7 +1203,7 @@ fn rank(value: &Value) -> u8 {
         Value::Day(_) => 4,
         Value::Time(_) => 4,
         Value::List(_) => 5,
-        Value::Map(_) | Value::Set(_) => 6,
+        Value::Set(_) => 6,
         Value::Null => 7,
     }
 }
