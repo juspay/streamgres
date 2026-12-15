@@ -30,6 +30,8 @@ nix develop -c cargo run --release
 - Open a queue twice: the first read is answered by Postgres while the query loads, the next ones by memory. Every read shows its badge and time.
 - Change a ticket's status: the page says how long memory took to show the write.
 - Turn the writer on and watch the queues and the status panel follow Postgres.
+- Watch the urgent tickets: `curl localhost:8080/api/urgent` lists the open tickets at priority 3, kept by a listener started with the desk. Create one at priority 3 or close one, and the list follows.
+- Follow a queue live: `curl -N localhost:8080/api/orgs/1/queue/changes` sends the open queue once, then one event per change. Closing the connection ends the subscription.
 - Run raw SQL with parameters, such as `SELECT id, title FROM tickets WHERE org_id = $1` with `[1]`. Press "Run until memory" to read it again until memory answers, which takes about half a second for a new query. A statement Streamgres cannot answer, such as one with `GROUP BY`, comes back as an `unsupported` error.
 
 ## What it uses
@@ -42,6 +44,9 @@ nix develop -c cargo run --release
 | `sg.load_live(Sql::new(..).bind(..))`, `Rows`, `Row`, `Column`, `Trace` | `reads.rs`, `raw` |
 | `Ttl::Forever`, `Ttl::Immediate`, a `Duration` ttl | `reads.rs` |
 | `Error` variants, from Diesel errors too | `reads.rs`, `kind` |
+| `query.on_change(&sg)` with `.name`, `.spawn` and `Flow`; keys set state | `live.rs`, `watch_urgent` |
+| A `Changes` stream owned by a request, as server-sent events | `live.rs`, `queue_changes` and `sse` |
+| `Status::watches` | `lib.rs`, `status` |
 
 ## Test
 

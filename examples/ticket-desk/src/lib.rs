@@ -1,6 +1,7 @@
 //! A support desk whose reads go through an embedded Streamgres, and whose writes reach it through Postgres's change feed.
 
 pub mod db;
+pub mod live;
 pub mod reads;
 
 use std::sync::Arc;
@@ -17,13 +18,15 @@ use streamgres::diesel::LoadLive;
 use streamgres::{Config, Streamgres, Ttl};
 
 use crate::db::{Pool, Status};
+use crate::live::Urgent;
 use crate::reads::{Failure, Read};
 
-/// Everything a request needs: Streamgres for reads, the app's pool for writes, and the background writer's switch.
+/// Everything a request needs: Streamgres for reads, the app's pool for writes, the urgent tickets a listener keeps, and the background writer's switch.
 #[derive(Clone)]
 pub struct App {
     pub sg: Streamgres,
     pool: Pool,
+    urgent: Urgent,
     writer: Arc<(AtomicBool, AtomicU64)>,
 }
 
@@ -53,9 +56,13 @@ impl App {
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("warming the organizations: {e}"))?;
         println!("Streamgres started; {} organizations warmed", orgs.len());
+        // The listener outlives this call and runs until shutdown, so its handle is not kept.
+        let urgent = Urgent::default();
+        live::watch_urgent(&sg, urgent.clone()).await?;
         let app = App {
             sg,
             pool,
+            urgent,
             writer: Arc::default(),
         };
         tokio::spawn(app.clone().write_in_background());
@@ -69,6 +76,13 @@ impl App {
             .route("/api/orgs/{org}/queue", get(|State(a): State<App>, Path(org): Path<i64>, Query(q): Query<QueueParams>| async move {
                 respond(reads::queue(&a.sg, org, q.status.unwrap_or(Status::Open)).await)
             }))
+            .route("/api/orgs/{org}/queue/changes", get(|State(a): State<App>, Path(org): Path<i64>| async move {
+                match live::queue_changes(&a.sg, org).await {
+                    Ok(changes) => live::sse(changes).into_response(),
+                    Err(message) => failed(Failure { kind: "watch", message, trace: None }),
+                }
+            }))
+            .route("/api/urgent", get(|State(a): State<App>| async move { Json(a.urgent.tickets()) }))
             .route("/api/orgs/{org}/counts", get(|State(a): State<App>, Path(org): Path<i64>| async move { respond(reads::counts(&a.sg, org).await) }))
             .route("/api/orgs/{org}/agents", get(|State(a): State<App>, Path(org): Path<i64>| async move { respond(reads::agents(&a.sg, org).await) }))
             .route("/api/tickets", post(|State(a): State<App>, Json(n): Json<NewTicket>| async move {
@@ -204,6 +218,12 @@ async fn status(State(a): State<App>) -> Json<Value> {
         "running": s.running, "slot": s.slot, "lag_ms": s.lag.map(|l| l.as_secs_f64() * 1000.0), "queries": s.queries,
         "memory_bytes": s.memory_bytes, "memory_hits": s.memory_hits, "fallbacks": s.fallbacks, "fallback_errors": s.fallback_errors,
         "unsupported": s.unsupported, "evicted": s.evicted, "restarts": s.restarts,
+        "watches": s.watches.iter().map(|w| json!({
+            "sql": w.sql, "rows": w.rows, "position": w.position.to_string(), "memory_bytes": w.memory_bytes,
+            "subscriptions": w.subscriptions.iter().map(|s| json!({
+                "name": s.name, "pending": s.pending_changes, "merged_events": s.merged_events, "errors": s.errors,
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
         "writer": {"on": a.writer.0.load(Relaxed), "writes": a.writer.1.load(Relaxed)},
     }))
 }

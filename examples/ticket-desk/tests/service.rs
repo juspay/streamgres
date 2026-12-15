@@ -147,6 +147,57 @@ async fn the_desk_over_http() {
             >= 100000
     );
 
+    // The urgent-ticket listener follows a new urgent ticket in and out.
+    let before = desk.ok("/api/urgent", None).await.as_array().unwrap().len();
+    let urgent = desk
+        .ok(
+            "/api/tickets",
+            Some(json!({"org": 1, "title": "Everything is down", "priority": 3})),
+        )
+        .await["id"]
+        .as_i64()
+        .unwrap();
+    let listed = desk
+        .until("/api/urgent", |a| {
+            a.to_string().contains("Everything is down")
+        })
+        .await;
+    assert_eq!(listed.as_array().unwrap().len(), before + 1);
+    desk.ok(
+        &format!("/api/tickets/{urgent}/status"),
+        Some(json!({"status": "closed"})),
+    )
+    .await;
+    desk.until("/api/urgent", |a| a.as_array().unwrap().len() == before)
+        .await;
+
+    // A page's stream gets the open queue once, then only the ticket that entered it.
+    let mut stream = desk
+        .http
+        .get(format!("{}/api/orgs/3/queue/changes", desk.base))
+        .send()
+        .await
+        .expect("the stream opens");
+    assert_eq!(stream.status().as_u16(), 200);
+    let first = next_event(&mut stream).await;
+    assert!(first.contains(r#""snapshot":true"#), "{first}");
+    desk.ok(
+        "/api/tickets",
+        Some(json!({"org": 3, "title": "Pushed to the page"})),
+    )
+    .await;
+    let pushed = next_event(&mut stream).await;
+    assert!(
+        pushed.contains(r#""snapshot":false"#) && pushed.contains("Pushed to the page"),
+        "{pushed}"
+    );
+    drop(stream);
+    let status = desk.ok("/api/status", None).await;
+    assert!(
+        status["watches"].to_string().contains("urgent tickets"),
+        "{status}"
+    );
+
     // Raw SQL with binds, and an unsupported statement as an error.
     let raw = desk.ok("/api/sql", Some(json!({"sql": "SELECT id, title FROM tickets WHERE org_id = $1 ORDER BY id LIMIT 3", "params": [3]}))).await;
     assert_eq!(
@@ -182,4 +233,20 @@ async fn the_desk_over_http() {
 
     app.shutdown().await;
     assert_eq!(desk.ok("/api/status", None).await["running"], false);
+}
+
+/// The next server-sent event's data, skipping keep-alive comments.
+async fn next_event(stream: &mut reqwest::Response) -> String {
+    let mut text = String::new();
+    loop {
+        let chunk = tokio::time::timeout(Duration::from_secs(10), stream.chunk())
+            .await
+            .expect("an event within ten seconds")
+            .expect("the stream reads")
+            .expect("the stream is open");
+        text.push_str(&String::from_utf8_lossy(&chunk));
+        if let Some(data) = text.split("\n\n").find(|event| event.contains("data:")) {
+            return data.to_owned();
+        }
+    }
 }
