@@ -1,12 +1,4 @@
-//! Postgres's binary format, for the types the engine holds exactly.
-//!
-//! An application's driver sends bind parameters in binary and reads rows
-//! back in binary, so a cache in front of it speaks the same format. This
-//! covers the types whose engine value is exactly Postgres's: booleans,
-//! integers, floats, numeric, text and the text-like types, UUIDs, JSON, and enum
-//! labels, dates, times and timestamps. Everything else (bytea, intervals,
-//! arrays) is not encoded here; [`exact`] says which types a cache may
-//! answer for.
+//! Postgres's binary format for the types the engine holds exactly, the format drivers send binds and read rows in.
 
 use std::fmt;
 
@@ -58,10 +50,7 @@ impl fmt::Display for CodecError {
 
 impl std::error::Error for CodecError {}
 
-/// Whether the engine holds a column's values exactly as Postgres does,
-/// so that a value read from the engine and encoded here is the bytes
-/// Postgres itself would send. A column of OID 0 (declared by hand, or
-/// added by a schema change the engine absorbed) is not.
+/// Whether the engine holds a column's values exactly as Postgres does, which a column of OID zero never is.
 pub fn exact(column: &DbColumn) -> bool {
     match column.r#type {
         ValueType::Bool => column.type_oid == oid::BOOL,
@@ -85,9 +74,7 @@ pub fn exact(column: &DbColumn) -> bool {
     }
 }
 
-/// The element type an array parameter of `type_oid` holds: the built-in
-/// array's, or the one its binary form names in its header (an enum's
-/// array, a domain's). `None` when neither says.
+/// The element type an array parameter holds, from the built-in array or the header of its binary form.
 pub fn bound_element(type_oid: u32, bytes: Option<&[u8]>) -> Option<u32> {
     array_element(type_oid).or_else(|| {
         let header = bytes?.get(8..12)?;
@@ -137,11 +124,7 @@ fn known(type_oid: u32) -> bool {
     )
 }
 
-/// Decodes one non-null parameter compared with a column declared as
-/// `declared`, sent as type `type_oid`. A text column's parameter of a
-/// type the codec does not know (an enum label) reads as UTF-8, which is
-/// what those types send. A list reads Postgres's one-dimensional array
-/// format.
+/// Decodes one non-null parameter for a column declared `declared`, an unknown type on a text column reading as UTF-8.
 pub fn decode(declared: &ValueType, type_oid: u32, bytes: &[u8]) -> Result<Value, CodecError> {
     let fail = |reason| CodecError { type_oid, reason };
     match declared {
@@ -228,8 +211,7 @@ fn read_i32(bytes: &[u8], at: &mut usize, type_oid: u32) -> Result<i32, CodecErr
     Ok(i32::from_be_bytes(fixed::<4>(word, type_oid)?))
 }
 
-/// Decodes Postgres's array format: a one-dimensional array, lower bound
-/// 1, becomes a list of its elements decoded as `inner`.
+/// Decodes a one-dimensional array with lower bound one as a list of `inner` values.
 fn decode_array(inner: &ValueType, type_oid: u32, bytes: &[u8]) -> Result<Value, CodecError> {
     let fail = |reason| CodecError { type_oid, reason };
     let mut at = 0;
@@ -270,10 +252,7 @@ fn decode_array(inner: &ValueType, type_oid: u32, bytes: &[u8]) -> Result<Value,
     Ok(Value::List(items))
 }
 
-/// Appends `value` in the binary format of `type_oid` (an enum's when
-/// `enum_type`) to `out`; whether it could be, `out` as it was when not
-/// (or for `NULL`, which has no bytes). Only a column [`exact`] says yes
-/// for encodes.
+/// Appends `value` in the binary format of `type_oid` to `out`, leaving `out` as it was and returning false when it cannot.
 #[allow(clippy::too_many_lines)]
 pub fn encode_into(value: &Value, type_oid: u32, enum_type: bool, out: &mut Vec<u8>) -> bool {
     let at = out.len();

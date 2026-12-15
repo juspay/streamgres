@@ -1,5 +1,4 @@
-//! Postgres's position in its history, the WAL location, and how it maps
-//! onto the engine's [`Position`].
+//! Postgres's WAL location and how it maps onto the engine's [`Position`].
 
 use std::fmt;
 
@@ -18,8 +17,7 @@ impl Lsn {
         Some(Lsn((high << 32) | low))
     }
 
-    /// The location a position stands for; `None` for one no WAL
-    /// location is.
+    /// The location a position stands for, or `None`.
     #[cfg(feature = "internals")]
     pub fn of(position: Position) -> Option<Lsn> {
         u64::try_from(position.0).ok().map(Lsn)
@@ -44,8 +42,7 @@ pub fn parse(text: &str) -> Option<Position> {
     Lsn::parse(text).map(Position::from)
 }
 
-/// The WAL location of a position this backend made, as a number;
-/// positions from elsewhere saturate, which no comparison here meets.
+/// A position's WAL location as a number, positions from elsewhere saturating.
 pub fn wal(position: Position) -> u64 {
     u64::try_from(position.0).unwrap_or(u64::MAX)
 }

@@ -1,16 +1,4 @@
-//! Streamgres's own Postgres connections for ordinary SQL: fallback reads,
-//! catalog, type and reader checks.
-//!
-//! Streamgres needs two things of a connection ([`Session`]): run one
-//! statement with binds, each sent in binary with its type's OID, and get
-//! its rows back with each cell in binary and its type's OID
-//! ([`Session::query`]); and run statements that return nothing
-//! ([`Session::execute`]). Its own pool ([`OwnPool`]) supplies them, on
-//! its own runtime; an application's pool is never used.
-//!
-//! A checkout is exclusive and outside a transaction. Replication and
-//! exported-snapshot minting use the dedicated direct endpoint, never
-//! these connections.
+//! Streamgres's own pool of ordinary connections, for fallback reads and catalog, type and reader checks; never an application's pool.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -31,46 +19,35 @@ pub struct RawColumn {
     pub type_oid: u32,
 }
 
-/// A statement's rows, each cell in Postgres's binary format (`None` for
-/// `NULL`). `columns` describes them; it may be empty when there are no
-/// rows, for a connection that only learns the columns from a row.
+/// A statement's rows with each cell in binary, `columns` possibly empty when there are no rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RawRows {
     pub columns: Vec<RawColumn>,
     pub rows: Vec<Vec<Option<Vec<u8>>>>,
 }
 
-/// Why a statement on a [`Session`] failed, kept structured so callers
-/// can tell a timeout or a Postgres error apart without reading messages.
+/// Why a statement failed, structured so a timeout or a Postgres error is told apart without reading messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SessionError {
-    /// Postgres refused or failed the statement; `code` is its SQLSTATE
-    /// when the driver reports one.
+    /// Postgres refused or failed the statement, with its SQLSTATE when known.
     Database {
         code: Option<String>,
         message: String,
     },
-    /// The statement ran out of time: Postgres cancelled it for its
-    /// `statement_timeout`, or one of Streamgres's own deadlines passed.
+    /// The statement ran out of time, by Postgres's `statement_timeout` or one of Streamgres's deadlines.
     Timeout(String),
-    /// Postgres cancelled the statement for another reason: a cancel
-    /// request from a client or an administrator (`pg_cancel_backend`).
+    /// Postgres cancelled the statement at someone's request.
     Cancelled(String),
     /// Anything else: the connection, the protocol, the pool.
     Other(String),
 }
 
 impl SessionError {
-    /// The SQLSTATE of a statement Postgres cancelled, for its timeout or
-    /// on request alike.
+    /// The SQLSTATE of a cancelled statement, timed out or requested alike.
     pub const QUERY_CANCELED: &'static str = "57014";
 
-    /// A Postgres error with `code`. A cancelled statement (57014) is a
-    /// [`SessionError::Timeout`] when its message names the statement
-    /// timeout, else [`SessionError::Cancelled`]: the code alone does not
-    /// tell them apart, and the message is Postgres's English one unless
-    /// the server translates its messages.
+    /// A Postgres error with `code`, a cancellation sorted into timeout or cancel by its message since the code alone cannot tell.
     pub fn database(code: Option<&str>, message: impl Into<String>) -> Self {
         let message = message.into();
         if code == Some(Self::QUERY_CANCELED) {
@@ -136,26 +113,22 @@ impl From<tokio_postgres::Error> for SessionError {
 
 /// What Streamgres runs on a connection.
 pub trait Session: Send {
-    /// Runs one statement with `binds`, each sent in binary and declared by
-    /// its own type OID; every cell comes back in binary.
+    /// Runs one statement with `binds`, each sent in binary under its own type OID, every cell coming back in binary.
     fn query<'a>(
         &'a mut self,
         sql: &'a str,
         binds: &'a [Bind],
     ) -> ConnectionFuture<'a, Result<RawRows, SessionError>>;
 
-    /// Runs statements that return no rows, `;`-separated, in one round
-    /// trip.
+    /// Runs `;`-separated statements that return no rows in one round trip.
     #[cfg(feature = "internals")]
     fn execute<'a>(&'a mut self, sql: &'a str) -> ConnectionFuture<'a, Result<(), SessionError>>;
 }
 
-/// An application's checked-out connection. Dropping it returns it to its
-/// pool.
+/// An application's checked-out connection, returned to its pool when dropped.
 #[cfg(feature = "internals")]
 pub trait Connection: Session + 'static {
-    /// Removes this connection from the pool and closes it. It may have an
-    /// unfinished query or transaction and must not be handed to anyone.
+    /// Removes this connection from its pool and closes it, since it may hold an unfinished query.
     fn discard(self: Box<Self>);
 }
 
@@ -210,8 +183,7 @@ async fn prepare_binary(
     sql: &str,
     binds: &[Bind],
 ) -> Result<tokio_postgres::Statement, SessionError> {
-    // Declare custom types by their own OID so Postgres never infers them
-    // as unknown, which can fail when the bind alone gives the type.
+    // Custom types are declared by their own OID so Postgres never infers them as unknown.
     let types: Vec<Type> = binds
         .iter()
         .map(|bind| {
@@ -308,8 +280,7 @@ impl Connection for tokio_postgres::Client {
     }
 }
 
-/// An exclusive checkout, discarded unless Streamgres explicitly
-/// returns it to its pool.
+/// An exclusive checkout, discarded unless Streamgres explicitly returns it.
 pub struct Lease {
     connection: Option<LeasedConnection>,
 }
@@ -347,8 +318,7 @@ impl Lease {
         }
     }
 
-    /// An outer error discards the checkout. A built-in checkout may
-    /// return an inner query error after PostgreSQL confirms rollback.
+    /// An outer error discards the checkout; an inner query error comes back only after Postgres confirms the rollback.
     pub(crate) async fn fallback_read(
         &mut self,
         sql: &str,
@@ -398,8 +368,7 @@ impl Drop for Lease {
     }
 }
 
-/// Where Streamgres's checkouts come from: its own pool ([`OwnPool`]),
-/// or a test's connection factory.
+/// Where checkouts come from: Streamgres's own pool, or a test's factory.
 pub trait Connections: Send + Sync + 'static {
     fn get(&self) -> ConnectionFuture<'_, Result<Lease, String>>;
 }
@@ -414,9 +383,7 @@ where
     }
 }
 
-/// Streamgres's own pool: up to `size` connections to the database,
-/// opened as needed and kept while idle. Unverified sessions are closed
-/// when a checkout is dropped.
+/// Streamgres's own pool of up to `size` connections, opened as needed, closing unverified sessions when dropped.
 pub(crate) struct OwnPool(std::sync::Arc<OwnShared>);
 
 struct OwnShared {
@@ -501,8 +468,7 @@ impl Connections for OwnPool {
     }
 }
 
-/// Owns the socket's driver. A discarded session closes its socket
-/// instead of leaving the detached driver draining a timed-out request.
+/// Owns the socket's driver, so a discarded session closes its socket instead of draining a timed-out request.
 struct DrivenClient {
     client: tokio_postgres::Client,
     driver: tokio::task::JoinHandle<()>,
@@ -538,8 +504,7 @@ impl Pooled {
         reuse: bool,
     ) -> Result<Result<RawRows, SessionError>, SessionError> {
         let client = self.client();
-        // Only the computed integer enters this batch. The application
-        // statement is prepared separately after the transaction is ready.
+        // Only the computed integer enters this batch; the application's statement is prepared once the transaction is ready.
         let timeouts = FALLBACK_TIMEOUTS.replace("$1", &format!("'{millis}'"));
         client
             .batch_execute(&format!("BEGIN READ ONLY; {timeouts}"))
@@ -550,8 +515,7 @@ impl Pooled {
             let rows = query_binary(client, &statement, binds).await?;
             return Ok(Ok(rows));
         }
-        // Poll execution first so both messages reach Postgres in order.
-        // Wait for rollback even when execution reports an error.
+        // Polls the query first so both messages reach Postgres in order, and waits for the rollback even when the query fails.
         let (query, rollback) = tokio::join!(
             biased;
             query_binary(client, &statement, binds),
@@ -593,9 +557,7 @@ impl Drop for Pooled {
     }
 }
 
-/// Streamgres's own Tokio runtime: every connection, fallback read,
-/// timeout and background task of the library runs here, so the
-/// application may call it from any runtime or from none.
+/// Streamgres's own Tokio runtime, where all its I/O and background work runs so the application may call from any runtime or none.
 pub(crate) struct Io {
     runtime: Option<tokio::runtime::Runtime>,
     handle: tokio::runtime::Handle,
@@ -630,13 +592,11 @@ impl Drop for Io {
     }
 }
 
-/// Makes pool maintenance and connection driver tasks run on Streamgres's
-/// own runtime, whichever runtime asks. It keeps that runtime alive.
+/// Runs pool maintenance and connection drivers on Streamgres's runtime, whichever runtime asks, keeping it alive.
 pub(crate) struct OnRuntime {
     pub connections: std::sync::Arc<dyn Connections>,
     pub runtime: tokio::runtime::Handle,
-    /// Held, not read: the engine owns this, so Streamgres's runtime lives
-    /// as long as anything that may run on it.
+    /// Held only to keep Streamgres's runtime alive as long as anything may run on it.
     #[allow(dead_code, reason = "keeps the runtime alive")]
     pub io: std::sync::Arc<Io>,
 }
@@ -702,8 +662,7 @@ impl RawRows {
             .ok_or_else(|| format!("no cell at row {row}, column {column}"))
     }
 
-    /// A text-like cell (`text`, `varchar`, `name`, `char`, `bpchar`) as
-    /// text.
+    /// A text-like cell as text.
     pub fn text(&self, row: usize, column: usize) -> Result<Option<String>, String> {
         match self.cell(row, column)? {
             None => Ok(None),
@@ -736,14 +695,12 @@ impl RawRows {
     }
 }
 
-/// One row of a read, each cell as Postgres's text form (`None` for
-/// `NULL`).
+/// One row of a read, each cell as Postgres's text form.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextRow(pub Vec<Option<String>>);
 
 impl TextRow {
-    /// The cell at `index` as text; `None` for `NULL` or a column the row
-    /// does not have.
+    /// The cell at `index` as text, `None` for `NULL` or a missing column.
     pub fn get(&self, index: usize) -> Option<&str> {
         self.0.get(index).and_then(Option::as_deref)
     }
@@ -771,8 +728,7 @@ impl From<&tokio_postgres::SimpleQueryRow> for TextRow {
     }
 }
 
-/// Caller-owned queued work. Dropping its waiter cancels it; database work
-/// that has already taken ownership of a permit has its own lifetime.
+/// Queued work owned by its caller, cancelled when its waiter drops unless it already holds a permit.
 pub(crate) struct Task<T>(tokio::task::JoinHandle<T>);
 impl<T> Task<T> {
     pub(crate) fn new(task: tokio::task::JoinHandle<T>) -> Self {

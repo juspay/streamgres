@@ -1,27 +1,4 @@
-//! PostgreSQL's estimates remembered ([`EstimateCache`]): what each
-//! `EXPLAIN` said and what `pg_stats` says of each join column, so a tree
-//! is sized from what earlier trees already asked and only what no tree
-//! has asked goes to the database.
-//!
-//! - **What is remembered** is one answer per statement — its text, the
-//!   table with its where clause and every literal of it, so another
-//!   reader or channel is another statement — and one per join column.
-//!   A statement shared by many trees (a reader's own memberships, the
-//!   whole table) is asked once for all of them.
-//! - **How long:** an estimate changes only when its table's statistics
-//!   do (an `ANALYZE`, a `VACUUM`) or the table grows, so an answer is
-//!   kept for a day ([`TTL`]), and a table's answers
-//!   are dropped as soon as `pg_class` shows its size moved: `reltuples`
-//!   and `relpages`, which both of those set and the standby receives,
-//!   are read every [`SIZES_EVERY`] ([`EstimateCache::sizes_due`]).
-//! - **Asked once at a time:** a statement asked while another tree's
-//!   batch is asking it waits for that answer instead of asking again, so
-//!   a burst of trees sharing statements (every client of a rollout
-//!   asking at once) costs one round trip per statement. An answer that
-//!   failed is handed to those waiting and not remembered; an asker that
-//!   went away leaves the statement to the next to ask.
-//! - **How many:** at most [`CAPACITY`] answers (a few tens of MB), the
-//!   oldest leaving first.
+//! Postgres's estimates remembered per statement and join column, asked once at a time and dropped when a table's size moves; see docs/design.md under Sizing a join.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -38,12 +15,10 @@ pub const TTL: Duration = Duration::from_secs(86_400);
 /// How many answers are kept at most.
 pub const CAPACITY: usize = 300_000;
 
-/// How often the tables' sizes are read to find the tables whose
-/// statistics moved.
+/// How often the tables' sizes are read to find those whose statistics moved.
 pub const SIZES_EVERY: Duration = Duration::from_secs(300);
 
-/// The tables' sizes as [`EstimateCache::sizes`] takes them: name,
-/// `reltuples`, `relpages`.
+/// The tables' sizes as [`EstimateCache::sizes`] takes them: name, `reltuples` and `relpages`.
 pub const SIZES_SQL: &str = "SELECT c.relname, c.reltuples::text, c.relpages::text \
      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
      WHERE n.nspname = ANY (current_schemas(false)) AND c.relkind IN ('r', 'p')";
@@ -53,15 +28,11 @@ pub const SIZES_SQL: &str = "SELECT c.relname, c.reltuples::text, c.relpages::te
 pub enum Answer {
     /// The rows an `EXPLAIN` put its statement at.
     Rows(f64),
-    /// A join column's statistics; `None` when `pg_stats` has none (its
-    /// table never analyzed, which an `ANALYZE` changes, and with it the
-    /// table's size).
+    /// A join column's statistics, `None` while its table was never analyzed.
     Stats(Option<ColumnStats>),
 }
 
-/// What is asked: an `EXPLAIN` by its text, or a column's statistics,
-/// as a 64-bit hash (two of a few hundred thousand colliding is a chance
-/// in tens of millions).
+/// What is asked, an `EXPLAIN` or a column's statistics, as a 64-bit hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Key(u64);
 
@@ -81,12 +52,10 @@ impl Key {
     }
 }
 
-/// What those waiting on an asker see: nothing yet, then its answer or
-/// why there is none.
+/// What those waiting on an asker see: nothing yet, then its answer or why there is none.
 type Shared = Option<Result<Answer, String>>;
 
-/// A key's state: answered (when, in seconds since the cache began), or
-/// being asked by the batch `id`.
+/// A key's state: answered at some second, or being asked by batch `id`.
 enum Slot {
     Known {
         answer: Answer,
@@ -104,13 +73,11 @@ pub enum Lookup {
     Known(Answer),
     /// Another batch is asking it: its answer, when there is one.
     Wait(watch::Receiver<Shared>),
-    /// No one has it: the caller asks, and hands the answer to
-    /// [`EstimateCache::answer`].
+    /// No one has the key, so the caller asks and hands the answer to [`EstimateCache::answer`].
     Ask(Asking),
 }
 
-/// A key the holder asks for everyone: answered with
-/// [`EstimateCache::answer`]; dropped unanswered, those waiting ask again.
+/// A key the holder asks for everyone; dropped unanswered, those waiting ask again.
 pub struct Asking {
     table: u32,
     key: Key,
@@ -141,8 +108,7 @@ impl State {
         index
     }
 
-    /// Drop every answer about `table` (asks under way finish for those
-    /// waiting on them, and are not remembered).
+    /// Drops every answer about `table`, letting asks under way finish without being kept.
     fn forget(&mut self, table: &str) {
         if let Some(&index) = self.names.get(table) {
             let slots = std::mem::take(&mut self.tables[index as usize]);
@@ -154,8 +120,7 @@ impl State {
     }
 }
 
-/// Answers of PostgreSQL's estimates, by statement and column; see the
-/// module.
+/// Postgres's estimates by statement and column.
 pub struct EstimateCache {
     state: Mutex<State>,
     ttl: Duration,
@@ -166,8 +131,7 @@ pub struct EstimateCache {
 }
 
 impl EstimateCache {
-    /// Answers kept for `ttl` (zero: none kept, asks still shared), at
-    /// most `capacity` of them.
+    /// Answers kept for `ttl`, at most `capacity` of them; a zero ttl keeps none but still shares asks.
     pub fn new(ttl: Duration, capacity: usize) -> Self {
         EstimateCache {
             state: Mutex::new(State::default()),
@@ -179,8 +143,7 @@ impl EstimateCache {
         }
     }
 
-    /// Read the tables' sizes every `every` instead of [`SIZES_EVERY`]
-    /// (tests; zero: before every estimate).
+    /// Reads the tables' sizes every `every` instead of [`SIZES_EVERY`], zero meaning before every estimate.
     #[cfg(feature = "internals")]
     pub fn with_sizes_every(mut self, every: Duration) -> Self {
         self.sizes_every = every;
@@ -192,8 +155,7 @@ impl EstimateCache {
         EstimateCache::new(TTL, CAPACITY)
     }
 
-    /// Each of `wanted` (`(table, key)`): its answer, the ask under way
-    /// to wait on, or the ask the caller makes.
+    /// For each wanted `(table, key)`: its answer, the ask to wait on, or the ask the caller makes.
     pub fn lookup(&self, wanted: &[(&str, Key)]) -> Vec<Lookup> {
         let now = self.now();
         let ttl = self.ttl_secs();
@@ -237,8 +199,7 @@ impl EstimateCache {
         found
     }
 
-    /// `asking`'s answer, `result`: handed to those waiting, and kept when
-    /// it is one (and the table was not forgotten meanwhile).
+    /// Hands `asking`'s result to those waiting, keeping it when it is an answer and the table was not forgotten meanwhile.
     pub fn answer(&self, asking: Asking, result: Result<Answer, String>) {
         let now = self.now();
         let mut state = self.lock();
@@ -264,10 +225,7 @@ impl EstimateCache {
         }
     }
 
-    /// Whether the tables' sizes are due a read ([`SIZES_EVERY`] since the
-    /// last, or never read; see [`EstimateCache::with_sizes_every`]): true for one caller, who reads [`SIZES_SQL`]
-    /// and hands the rows to [`EstimateCache::sizes`]; a read that fails
-    /// waits for the next turn.
+    /// Whether the tables' sizes are due a read, true for exactly one caller, who reads [`SIZES_SQL`] and hands back the rows.
     pub fn sizes_due(&self) -> bool {
         let mut sized = self
             .sized
@@ -282,9 +240,7 @@ impl EstimateCache {
         }
     }
 
-    /// The tables' sizes now, `(name, reltuples, relpages)`: every table
-    /// whose size moved since the last read, or that is gone, is
-    /// forgotten.
+    /// Forgets every table whose size moved since the last read, or that is gone.
     pub fn sizes(&self, sizes: impl IntoIterator<Item = (String, String, String)>) {
         let mut state = self.lock();
         let now: HashMap<String, (String, String)> = sizes
@@ -329,10 +285,7 @@ impl EstimateCache {
         self.len() == 0
     }
 
-    /// Drop the answers past their TTL from the front of the order, then
-    /// the oldest while there are more than `capacity`; an entry of the
-    /// order no longer describing a kept answer (forgotten, asked again)
-    /// is skipped, and the order rebuilt when they outnumber the answers.
+    /// Drops expired answers, then the oldest past `capacity`, rebuilding the order when stale entries outnumber answers.
     fn trim(&self, state: &mut State, now: u32) {
         let ttl = self.ttl_secs();
         while let Some(&(table, key, at)) = state.order.front() {

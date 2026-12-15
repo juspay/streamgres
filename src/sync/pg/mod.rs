@@ -1,52 +1,4 @@
-//! Postgres as a source. [`PgStorage`] answers the engine's reads from
-//! one `REPEATABLE READ` snapshot each, positioned by the exported
-//! snapshot of a temporary logical replication slot.
-//!
-//! A background task keeps minting *aliases*: a temporary logical slot
-//! created with `EXPORT_SNAPSHOT`, whose exported snapshot and consistent
-//! point Postgres pairs exactly (everything visible in the snapshot
-//! committed at or below the point, everything after it is not visible).
-//! A freshly minted alias only becomes the **current** one once the write
-//! stream has been delivered past its consistent point
-//! ([`Storage::advance`]); until then the older alias stays current. So
-//! every read is positioned at or below what the engine has applied,
-//! never ahead of it, and the runtime brings the read's rows up from
-//! there. Each read imports the current alias's snapshot with
-//! `SET TRANSACTION SNAPSHOT`; an alias lives as long as the replication
-//! connection that minted it, held until the last read that adopted it
-//! has finished.
-//!
-//! # One round trip, on the reads pool
-//!
-//! A read is one simple-query batch, `BEGIN … READ ONLY; SET TRANSACTION
-//! SNAPSHOT '…'; SELECT …; COMMIT`, so the rows are back after a single
-//! round trip; the columns arrive as text, cast by the `SELECT` to the
-//! forms the feed already decodes, and are decoded the same way. The
-//! rendering of the SQL, the connection I/O and the decoding all run as
-//! tasks of the runtime the storage was opened on (a small pool of
-//! threads in the server, the caller's own runtime in tests), never on
-//! the engine's thread, which only awaits the result. The storage is
-//! `Send + Sync`, so the same handle answers the engine's reads, the
-//! planner's counts from a connection task and a plain query.
-//!
-//! # A read that does not come back
-//!
-//! A read is given [`PgStorage::with_read_timeout`] to finish, counted
-//! from the moment it holds a connection permit (the wait for a permit is
-//! the server's own queue, not PostgreSQL's time). Two clocks run: the
-//! read transaction sets a local `statement_timeout`, so PostgreSQL stops
-//! working on a statement it has been running that long, and the pool
-//! stops waiting after the same time, which covers what PostgreSQL cannot
-//! cancel (a connection that will not open, a network that went silent).
-//! Either way the read is
-//! **refused**, naming the table: reading it again would load a database
-//! that is already slow, so the query that needed it is told, by name,
-//! and asked for again later by the client. The connection is dropped.
-//!
-//! [`stream::PgStream`] delivers the change feed from a permanent logical
-//! slot over a replication connection and positions every write at the
-//! end of its commit record, the same scale the aliases' consistent
-//! points are on.
+//! Postgres as a source, each read on an exported snapshot that becomes current only once the feed has passed it; see docs/design.md under Reading from Postgres.
 
 pub mod binary;
 pub mod catalog;
@@ -88,28 +40,14 @@ pub use threads::Settings;
 #[cfg(feature = "internals")]
 pub use threads::Started;
 
-/// How many minted aliases wait for the stream to pass them before the
-/// minter pauses (each holds a slot and a connection).
+/// How many minted aliases may wait for the feed before the minter pauses, since each holds a slot and a connection.
 const WAITING_ALIASES: usize = 2;
 
-/// How many reads may hold a connection at once unless
-/// [`PgStorage::with_read_connections`] says otherwise; further reads wait
-/// their turn instead of opening connections the server would refuse.
+/// How many reads may hold a connection at once by default, the rest waiting their turn.
 const DEFAULT_READ_CONNECTIONS: usize = 16;
 const DEFAULT_READ_IDLE_CONNECTIONS: usize = 16;
 
-/// How the kernel probes a connection to the database while it is silent,
-/// so that whatever is between (a NAT, a load balancer) does not drop it as
-/// idle. Applied to every connection the storage opens; it matters most to
-/// the minters', which is silent for as long as its alias lives and takes
-/// the alias's snapshot with it when it goes.
-///
-/// - `idle`: how long without a byte either way before the first probe;
-///   zero turns the probing off.
-/// - `interval`: how long after an unanswered probe the next one goes
-///   out; zero leaves the kernel's default.
-/// - `retries`: how many probes in a row may go unanswered before the
-///   kernel gives the connection up; zero leaves the kernel's default.
+/// How the kernel probes a silent connection so nothing between drops it, `idle` zero turning probing off and other zeros keeping the kernel's defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Keepalive {
     pub idle: Duration,
@@ -118,9 +56,7 @@ pub struct Keepalive {
 }
 
 impl Keepalive {
-    /// Put these settings on `config`, for every connection opened from
-    /// it: tokio-postgres applies them to the connections it opens, and
-    /// [`replication::ReplicationConnection::open`] to the one it opens.
+    /// Puts these settings on `config` for every connection opened from it.
     pub fn apply(self, config: &mut Config) {
         if self.idle.is_zero() {
             config.keepalives(false);
@@ -136,9 +72,7 @@ impl Keepalive {
     }
 }
 
-/// One minted alias: an exported snapshot and the consistent point it
-/// was built at, alive as long as the replication connection that created
-/// its temporary slot.
+/// One minted alias: an exported snapshot and its consistent point, alive as long as the replication connection that made it.
 pub struct Alias {
     pub snapshot: String,
     pub lsn: Position,
@@ -148,8 +82,7 @@ pub struct Alias {
 /// Aliases minted by this process, for unique slot names.
 static MINTED: AtomicU64 = AtomicU64::new(0);
 
-/// The compact base-36 spelling of an unsigned counter. A `u64` needs at
-/// most 13 digits in this base.
+/// A counter in compact base 36, at most 13 digits for a `u64`.
 fn base36(mut number: u64) -> String {
     const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     let mut text = [b'0'; 13];
@@ -166,11 +99,7 @@ fn base36(mut number: u64) -> String {
     }
 }
 
-/// A snapshot slot name says which attempt this process is minting, followed
-/// by a fresh UUID. The count is base 36: even a whole `u64` needs at most 13
-/// bytes, so this always fits PostgreSQL's 63-byte slot-name limit alongside
-/// the descriptive prefix and 32-byte UUID. The UUID makes names from
-/// concurrent processes distinct.
+/// A snapshot slot name of this attempt's count and a fresh UUID, always within Postgres's 63-byte limit.
 fn snapshot_slot_name() -> String {
     let count = MINTED.fetch_add(1, Ordering::Relaxed);
     format!(
@@ -180,11 +109,7 @@ fn snapshot_slot_name() -> String {
     )
 }
 
-/// Mint one alias: open a replication connection and create a temporary
-/// logical slot exporting its snapshot. Slot creation waits for every
-/// transaction open at that moment to finish, so a long-running
-/// transaction delays the mint (never the reads, which keep the current
-/// alias).
+/// Mints one alias on a temporary slot exporting its snapshot, which waits for transactions open at that moment, never delaying reads.
 pub async fn mint(config: &Config) -> Result<Alias, StorageError> {
     let mut minter = ReplicationConnection::open(config).await?;
     let slot = snapshot_slot_name();
@@ -212,16 +137,7 @@ pub async fn mint(config: &Config) -> Result<Alias, StorageError> {
 }
 
 impl From<tokio_postgres::Error> for StorageError {
-    /// The driver's message followed by its causes, so a server refusal
-    /// (`FATAL: sorry, too many clients already`) reads as such. A read
-    /// the database will never run as written (a data error, SQLSTATE
-    /// class 22, or a syntax or type error, class 42, other than the ones
-    /// a schema change can cure; a text value with a NUL byte the driver
-    /// cannot encode) is refused rather than parked and retried forever,
-    /// with a reason that quotes no data; the message itself is logged.
-    /// A snapshot that is no longer there (the connection that exported
-    /// it ended) is a data error by its code and is not one: the next
-    /// alias cures it, so that read is parked like any transient failure.
+    /// The driver's message with its causes; an error no retry can cure is refused with a reason quoting no data, while a vanished snapshot stays retryable.
     fn from(error: tokio_postgres::Error) -> Self {
         let mut text = error.to_string();
         let mut source = std::error::Error::source(&error);
@@ -246,31 +162,24 @@ impl From<tokio_postgres::Error> for StorageError {
     }
 }
 
-/// Whether a SQLSTATE names an error no retry of the same statement can
-/// cure: data errors (class 22) and syntax or type errors (class 42),
-/// except the class-42 codes a schema change or a grant can cure, which
-/// stay transient.
+/// Whether a SQLSTATE names an error no retry can cure, class 22 and class 42 except what a schema change or grant can fix.
 fn permanent(code: &str) -> bool {
     const CURABLE: [&str; 6] = ["42501", "42P01", "42703", "42883", "42704", "42P02"];
     code.len() >= 2 && matches!(&code[..2], "22" | "42") && !CURABLE.contains(&code)
 }
 
-/// Whether a server message says the exported snapshot a read asked for
-/// no longer exists.
+/// Whether a message says the exported snapshot a read asked for no longer exists.
 fn snapshot_gone(message: &str) -> bool {
     message.starts_with("invalid snapshot identifier")
 }
 
-/// The refusal of `what` (a read on a table, a count, a statement) that
-/// did not finish within `limit`.
+/// The refusal of `what`, which did not finish within `limit`.
 fn timed_out(what: &str, limit: Duration) -> StorageError {
     log::warn!("{what} took longer than {} ms; refused", limit.as_millis());
     StorageError::refused(format!("{what} took longer than {} ms", limit.as_millis()))
 }
 
-/// The aliases: the current one, and the newer ones minted since, oldest
-/// first, waiting for the stream to pass their consistent points; and the
-/// catalog reads on the current one describe their tables by.
+/// The current alias and the newer ones waiting for the feed, with the catalog reads on the current one decode by.
 struct Aliases {
     current: Option<Arc<Alias>>,
     waiting: VecDeque<Arc<Alias>>,
@@ -304,29 +213,7 @@ impl Aliases {
     }
 }
 
-/// What every read shares: the connection settings, the pooled idle
-/// connections, the permits, the aliases and the runtime the work runs on.
-///
-/// - `config`: the direct PostgreSQL endpoint used to mint snapshots.
-/// - `read_config`: where ordinary SQL reads connect; this can be PgBouncer.
-///   One client connection is opened per read in flight and kept for reuse
-///   in `idle`, since each read is its own transaction.
-/// - `permits`: how many reads may be in flight at once; the rest queue
-///   here rather than at the server's connection limit.
-/// - `idle_limit`: the most read connections kept open for reuse when no
-///   read is using them.
-/// - `aliases`: the current alias and the ones waiting to become it, and
-///   the catalog (the tables' declared columns, which the `SELECT` casts
-///   to and the rows decode by) in force on the current one; a read
-///   clones both and keeps them until it is done.
-/// - `rotation`: how often a fresh alias is minted, in milliseconds.
-/// - `wake`: rung to mint at once rather than at the next tick.
-/// - `first`: the consistent point of the first alias minted, which is
-///   where the feed starts.
-/// - `timeout`: how long a read may take, in milliseconds; zero for no
-///   limit.
-/// - `alive`: cleared when the storage drops, which ends the minting task.
-/// - `runtime`: where the reads, the connections and the minter run.
+/// What every read shares: connection settings, idle connections, permits, aliases and the runtime the work runs on.
 struct Pool {
     config: Config,
     read_config: Config,
@@ -344,13 +231,7 @@ struct Pool {
     runtime: Handle,
 }
 
-/// Read access to a Postgres database; see the module docs.
-///
-/// - `pool`: what the reads share (cloned into every read task).
-/// - `delay`: a test hook: hold every snapshot open this long before
-///   reading, so writes can be committed behind it deliberately.
-/// - `estimates`: the planner's estimates already answered
-///   ([`estimate_cache`]).
+/// Read access to a Postgres database, with the estimates the planner has already asked.
 pub struct PgStorage {
     pool: Arc<Pool>,
     delay: Option<Duration>,
@@ -371,11 +252,7 @@ impl PgStorage {
         Self::connect_on(dsn, catalog, Handle::current()).await
     }
 
-    /// Connect once (validating `dsn`) and keep that connection for the
-    /// first read; mint the first alias (it becomes current with the first
-    /// [`Storage::advance`] past its point) and keep minting one every
-    /// [`PgStorage::with_rotation`] interval (250 ms by default). Every
-    /// read and mint from then on runs as a task of `runtime`.
+    /// Connects, mints the first alias, and keeps minting one every rotation interval on `runtime`.
     #[cfg(feature = "internals")]
     pub async fn connect_on(
         dsn: &str,
@@ -385,9 +262,7 @@ impl PgStorage {
         Self::connect_configured(dsn.parse()?, catalog, runtime).await
     }
 
-    /// Connect as [`PgStorage::connect_on`] does, from a `config` already
-    /// parsed and, say, given a [`Keepalive`]. Reads and snapshot minting
-    /// both use this endpoint.
+    /// Connects as [`PgStorage::connect_on`] does, from a parsed `config`.
     #[cfg(feature = "internals")]
     pub async fn connect_configured(
         config: Config,
@@ -397,9 +272,7 @@ impl PgStorage {
         Self::connect_configured_with_read_config(config.clone(), config, catalog, runtime).await
     }
 
-    /// Connect the read pool through `read_config`, while minting exported
-    /// snapshots through the direct PostgreSQL `config`. The read endpoint
-    /// must reach the same database as the snapshot exporter.
+    /// Connects reads through `read_config`, which may be a pooler, while snapshots are minted through the direct `config`.
     pub async fn connect_configured_with_read_config(
         config: Config,
         read_config: Config,
@@ -481,24 +354,21 @@ impl PgStorage {
         }
     }
 
-    /// Keep at most `limit` read connections idle for reuse; excess idle
-    /// connections are closed. Zero closes every connection after its read.
+    /// Keeps at most `limit` read connections idle for reuse, zero closing each after its read.
     pub fn with_read_idle_connections(self, limit: usize) -> Self {
         self.pool.idle_limit.store(limit, Ordering::Relaxed);
         self.pool.lock_idle().truncate(limit);
         self
     }
 
-    /// Give a read `timeout` to finish before it is refused (zero: as
-    /// long as it takes). Each read sets the limit in its own transaction.
+    /// Gives a read `timeout` before it is refused, zero for none, set in each read's own transaction.
     pub fn with_read_timeout(self, timeout: Duration) -> Self {
         let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
         self.pool.timeout.store(millis, Ordering::Relaxed);
         self
     }
 
-    /// Keep the planner's estimates as `cache` says instead of as the
-    /// environment does.
+    /// Keeps the planner's estimates as `cache` says instead of the defaults.
     #[cfg(feature = "internals")]
     pub fn with_estimate_cache(mut self, cache: estimate_cache::EstimateCache) -> Self {
         self.estimates = Arc::new(cache);
@@ -519,15 +389,12 @@ impl PgStorage {
         self
     }
 
-    /// The consistent point of the first alias minted: everything the
-    /// storage will ever read is at or past it, so it is where the feed
-    /// starts.
+    /// The first alias's consistent point, where the feed starts.
     pub fn first_position(&self) -> Position {
         Position(u128::from(self.pool.first.load(Ordering::Relaxed)))
     }
 
-    /// The current alias's consistent point, for inspection; `None` until
-    /// the stream has passed the first alias.
+    /// The current alias's consistent point, `None` until the feed passes the first.
     pub fn alias_position(&self) -> Option<Position> {
         self.pool
             .lock_aliases()
@@ -536,10 +403,7 @@ impl PgStorage {
             .map(|alias| alias.lsn)
     }
 
-    /// Run one plain read (no snapshot) on a pooled connection and return
-    /// its rows as text; for the few reads that are not the engine's (a
-    /// client's mutation ids at connect time). With a timeout, use a
-    /// transaction so the server-side limit ends with this read.
+    /// Runs one plain read with no snapshot on a pooled connection, inside a transaction when there is a timeout.
     #[cfg(feature = "internals")]
     pub async fn simple_query(&self, sql: &str) -> Result<Vec<TextRow>, StorageError> {
         let pool = self.pool.clone();
@@ -564,9 +428,7 @@ impl PgStorage {
 }
 
 impl Storage for PgStorage {
-    /// One `REPEATABLE READ`, read-only transaction importing the current
-    /// alias's exported snapshot; the `SELECT` runs against that snapshot
-    /// and is positioned at the alias's consistent point.
+    /// One read-only `REPEATABLE READ` transaction on the current alias's snapshot, positioned at its consistent point.
     async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError> {
         self.select_shared(Arc::new(query.clone())).await
     }
@@ -614,9 +476,7 @@ impl Storage for PgStorage {
         .await
     }
 
-    /// `SELECT count(*)` over at most `cap` matching rows, the tree's
-    /// inner edges as `EXISTS` subqueries, on the same snapshot a read
-    /// would use.
+    /// Counts at most `cap` matching rows, inner edges as `EXISTS`, on the snapshot a read would use.
     async fn count(&self, query: &MultiTableReadQuery, cap: u64) -> Result<u64, StorageError> {
         let pool = self.pool.clone();
         let query = query.clone();
@@ -637,13 +497,7 @@ impl Storage for PgStorage {
         .await
     }
 
-    /// PostgreSQL's estimate of the count ([`estimate::Estimation`]): the
-    /// `EXPLAIN`s of the tree's nodes and the statistics of its join
-    /// columns, each from the estimate cache when an earlier tree asked
-    /// it, waited for when one is asking it, and otherwise asked in one
-    /// batch, on no snapshot (estimates read no rows), the catalog the
-    /// current reads describe tables by. The tables' sizes are read first
-    /// when they are due, to forget the tables whose statistics moved.
+    /// Postgres's estimate of the count, from the estimate cache where it can be and one batch for the rest, tables' sizes read first when due.
     async fn estimate(&self, query: &MultiTableReadQuery, cap: u64) -> Result<u64, StorageError> {
         let pool = self.pool.clone();
         let cache = self.estimates.clone();
@@ -688,12 +542,7 @@ impl Storage for PgStorage {
     }
 }
 
-/// The rows `estimation` puts its tree at, every statement and join
-/// column answered from `cache` where it can be: the rest asked of `pool`
-/// in one batch (`what` naming it in a refusal) and handed to the cache,
-/// those another batch is asking waited for. A key whose asker went away
-/// or failed is asked again once; a batch that fails is the error, its
-/// failure handed to those waiting on it.
+/// The rows `estimation` puts its tree at, answered from `cache`, from another batch's ask, or asked in one batch, a lost ask retried once.
 async fn estimated(
     pool: &Pool,
     cache: &estimate_cache::EstimateCache,
@@ -767,9 +616,7 @@ async fn estimated(
         .map_err(StorageError)
 }
 
-/// The estimates in `asking` asked of `pool` in one batch, each answer
-/// put into `answers` at its index and handed to `cache`; a failure is
-/// handed to every ask and returned.
+/// Asks `asking` of `pool` in one batch, handing each answer to `cache`, or the failure to every ask.
 async fn ask(
     pool: &Pool,
     cache: &estimate_cache::EstimateCache,
@@ -822,8 +669,7 @@ async fn ask(
 }
 
 impl Pool {
-    /// The aliases, read through a poisoned lock (the state is only ever
-    /// changed whole).
+    /// The aliases, read through a poisoned lock since they are only ever changed whole.
     fn lock_aliases(&self) -> std::sync::MutexGuard<'_, Aliases> {
         self.aliases
             .lock()
@@ -837,9 +683,7 @@ impl Pool {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The current alias with the catalog in force on it, or an error
-    /// while the stream has not passed the first one yet (the runtime
-    /// parks the read and asks again).
+    /// The current alias and its catalog, or an error until the feed has passed the first one.
     fn current_alias(&self) -> Result<(Arc<Alias>, Arc<Catalog>), StorageError> {
         let aliases = self.lock_aliases();
         let alias = aliases.current.clone().ok_or_else(|| {
@@ -857,10 +701,7 @@ impl Pool {
             .map_err(|_| StorageError("the read pool is closed".to_owned()))
     }
 
-    /// An idle connection that is still open, or a new one. A connection
-    /// that ended while it sat idle (the server restarted, the network
-    /// lost it and the keepalive probes found out) is let go here rather
-    /// than handed to a read that would wait on it.
+    /// An idle connection still open, or a new one, letting go of any that ended while idle.
     async fn acquire(&self) -> Result<Client, StorageError> {
         loop {
             let idle = self.lock_idle().pop();
@@ -880,10 +721,7 @@ impl Pool {
         }
     }
 
-    /// How a read's connection is opened: `config` (which carries the
-    /// [`Keepalive`] the storage was given, if any, so the kernel probes
-    /// the connection while it sits idle in the pool), with the read
-    /// timeout also limiting how long a new connection may take to open.
+    /// How a read's connection opens, with the keepalive and the read timeout as its connect limit.
     fn read_config(&self) -> Config {
         let mut config = self.read_config.clone();
         if let Some(limit) = self.timeout() {
@@ -892,12 +730,7 @@ impl Pool {
         config
     }
 
-    /// Runs `statements` on a pooled connection, within the read timeout,
-    /// with `before` and `after` (transaction control, returning nothing
-    /// the caller wants) around them; the rows of each of `statements`, in
-    /// order, all in one simple-query batch, one round trip. `what`
-    /// names the work in the refusal of a batch that did not finish in
-    /// time: Postgres cancelled it, or the wait ended first.
+    /// Runs `statements` between `before` and `after` on a pooled connection, in one round trip within the read timeout.
     async fn run(
         &self,
         what: &str,
@@ -946,9 +779,7 @@ impl Pool {
         }
     }
 
-    /// Keeps one of Streamgres's own connections for the next read after
-    /// a successful batch; a failed one's connection is dropped instead,
-    /// in case it is broken or mid-abort.
+    /// Keeps the connection for the next read after a successful batch, dropping it after a failed one.
     fn release(&self, client: Client) {
         let mut idle = self.lock_idle();
         if idle.len() < self.idle_limit.load(Ordering::Relaxed) {
@@ -956,10 +787,7 @@ impl Pool {
         }
     }
 
-    /// Runs one positioned statement: the read-only transaction opened,
-    /// the alias's exported snapshot imported as its first statement,
-    /// `sql` run against it, and the transaction committed ([`Pool::run`]);
-    /// the rows of `sql` come back as text.
+    /// Runs `sql` in a read-only transaction on the alias's snapshot, its rows as text.
     async fn read(
         &self,
         alias: &Alias,
@@ -1000,9 +828,7 @@ async fn run_on<T: Send + 'static>(
     }
 }
 
-/// The rows of each statement of a simple-query batch, in order: every
-/// statement ends with a `CommandComplete`, whether it returned rows or
-/// not.
+/// Each statement's rows of a simple-query batch, split at every `CommandComplete`.
 fn per_statement(messages: Vec<SimpleQueryMessage>) -> Vec<Vec<TextRow>> {
     let mut results = Vec::new();
     let mut rows = Vec::new();
@@ -1031,10 +857,7 @@ fn table_of<'a>(
         .ok_or_else(|| StorageError(format!("table `{}` is not in the catalog", query.table)))
 }
 
-/// Keep minting aliases every rotation interval until the storage drops,
-/// pausing while enough are already waiting for the stream, and at once
-/// when rung ([`PgStorage::mint_now`], whatever is waiting); a failed mint
-/// is reported and tried again at the next tick.
+/// Mints aliases every rotation until the storage drops, pausing while enough wait and minting at once when rung.
 fn rotate(pool: Arc<Pool>) {
     let runtime = pool.runtime.clone();
     runtime.spawn(async move {
@@ -1077,9 +900,7 @@ pub fn parse_lsn(text: &str) -> Result<Position, StorageError> {
         .ok_or_else(|| StorageError(format!("unreadable WAL location `{text}`")))
 }
 
-/// One result row, in [`sql::select_columns`] order, as the engine's
-/// (identity, image) pair; the names come from the catalog, so no name is
-/// allocated per row.
+/// One result row as the engine's key and image, names taken from the catalog.
 fn decode_row(
     row: &TextRow,
     table: &DbTable,

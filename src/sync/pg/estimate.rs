@@ -1,44 +1,4 @@
-//! Sizing a tree from PostgreSQL's estimates instead of counting it
-//! ([`Storage::estimate`](crate::sync::Storage::estimate)): one round
-//! trip of `EXPLAIN`s and a read of `pg_stats`, nothing executed.
-//!
-//! A count ([`super::sql::count_sql`]) nests every inner edge as a
-//! correlated `EXISTS`. Under an `OR`, PostgreSQL cannot make that a
-//! join: it walks the node's table and probes the sub once per row, which
-//! is the cost the planner is deciding whether to avoid. Its own estimate
-//! of that shape is no better: an `EXISTS` under an `OR` is taken to hold
-//! for half the rows. So the tree is sized here the way it is read, one
-//! table at a time, from the leaves up:
-//!
-//! - **A node by itself** is PostgreSQL's estimate of its own filter,
-//!   `EXPLAIN SELECT 1 FROM t WHERE …`: the same statistics the planner
-//!   runs on (most common values, histograms, null fractions), nothing
-//!   read.
-//! - **An inner edge** is a variable: the node's rows whose join value is
-//!   among the values the sub's rows carry. The sub is sized first; the
-//!   distinct values its rows carry are estimated from the column's
-//!   distinct count (Yao's formula: `k` rows of `T`, `T/D` rows per value,
-//!   reach `D·(1 − (1 − k/T)^(T/D))` of the `D` values), and the share of
-//!   the node's rows reached is that many of its own column's distinct
-//!   values, less its `NULL`s — the containment PostgreSQL assumes for a
-//!   semi-join, and Zero's fan-out from `sqlite_stat4`.
-//! - **The node with its subs** is its filter under every assignment of
-//!   those variables, each assignment's filter estimated by `EXPLAIN` and
-//!   weighted by the chance of the assignment, the variables taken as
-//!   independent of each other and of the rest of the filter. A filter
-//!   `userId = me OR EXISTS channel(…)` is so `rows(userId = me)` while
-//!   the edge is false and the whole table while it is true: the reader's
-//!   own rows plus the rows the channels reach.
-//!
-//! The `EXPLAIN`s of the tree, deduplicated, and the statistics query go
-//! out as one batch ([`batch`]); [`parse`] reads the answers and
-//! [`Estimation::evaluate`] sizes the tree from them. Each statement and
-//! each column's statistics stands alone, so the storage remembers them
-//! one by one and asks only for those no earlier tree asked (see
-//! [`super::estimate_cache`]). A tree that cannot be sized this way — a node with more
-//! than [`MAX_EDGES`] inner edges, a join column PostgreSQL has no
-//! statistics for (a table never analyzed) — is an error, and the caller
-//! counts it instead.
+//! Sizes a tree from Postgres's `EXPLAIN` estimates and `pg_stats` in one round trip, nothing executed; the method is in docs/design.md under Sizing a join.
 
 use std::collections::HashMap;
 
@@ -47,8 +7,7 @@ use super::connections::TextRow;
 use super::sql;
 use crate::model::{Catalog, ComparisonOperator, MultiTableReadQuery, Value, Where};
 
-/// The most inner edges one node may have: its filter is estimated under
-/// every assignment of them, `2^n`, though most come out the same.
+/// The most inner edges one node may have, since its filter is estimated under all `2^n` assignments of them.
 pub const MAX_EDGES: usize = 8;
 
 /// How one assignment of a node's edges leaves its filter.
@@ -56,18 +15,11 @@ pub const MAX_EDGES: usize = 8;
 enum Term {
     /// Never true: no row.
     False,
-    /// The rows the statement at this index estimates (the whole table's
-    /// statement when the filter is true).
+    /// The rows the statement at this index estimates.
     Rows(usize),
 }
 
-/// One node of the tree being sized.
-///
-/// - `table`: its table.
-/// - `total`: the statement estimating the whole table.
-/// - `edges`: its inner edges, in the order `EXISTS` leaves name them.
-/// - `terms`: one per assignment of the edges, bit `i` of the index the
-///   value of edge `i`.
+/// One node being sized: its table, its whole table's statement, its inner edges, and one term per assignment of them.
 #[derive(Debug)]
 struct Node {
     table: String,
@@ -76,8 +28,7 @@ struct Node {
     terms: Vec<Term>,
 }
 
-/// An inner edge: the node's `main_column` against the sub's
-/// `sub_column`.
+/// An inner edge: the node's `main_column` against the sub's `sub_column`.
 #[derive(Debug)]
 struct Edge {
     main_column: String,
@@ -85,9 +36,7 @@ struct Edge {
     sub: Node,
 }
 
-/// What `pg_stats` says of one column: the share of its rows that are
-/// `NULL`, and its distinct values (a negative number is minus their
-/// share of the rows, as PostgreSQL keeps it).
+/// What `pg_stats` says of a column: its share of `NULL`s and its distinct values, negative meaning a share of the rows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColumnStats {
     pub null_frac: f64,
@@ -97,8 +46,7 @@ pub struct ColumnStats {
 /// The statistics of join columns by `(table, column)`.
 pub type Statistics = HashMap<(String, String), ColumnStats>;
 
-/// The statements sizing one tree, each with the table it estimates, the
-/// join columns whose statistics it needs, and the tree they size.
+/// The statements sizing one tree, with the join columns whose statistics it needs.
 #[derive(Debug)]
 pub struct Estimation {
     statements: Vec<(String, String)>,
@@ -107,12 +55,7 @@ pub struct Estimation {
 }
 
 impl Estimation {
-    /// The statements sizing `query`'s main table with every inner edge
-    /// answered by its sub, as [`super::sql::count_sql`] counts it: an
-    /// `EXISTS` naming no inner edge is false, an inner edge no leaf names
-    /// is required, an outer edge plays no part. A table the catalog does
-    /// not describe, or a node with more than [`MAX_EDGES`] inner edges, is
-    /// the error.
+    /// The statements sizing `query` as [`super::sql::count_sql`] counts it, an error when a table is unknown or a node has too many edges.
     pub fn new(query: &MultiTableReadQuery, catalog: &Catalog) -> Result<Self, String> {
         let mut building = Building {
             catalog,
@@ -128,8 +71,7 @@ impl Estimation {
         })
     }
 
-    /// Every statement and join column of the tree, as the statements of
-    /// one batch.
+    /// Every statement and join column of the tree as one batch.
     #[cfg(feature = "internals")]
     pub fn batch(&self) -> Vec<String> {
         let statements: Vec<&str> = self.statements.iter().map(|(_, sql)| sql.as_str()).collect();
@@ -141,8 +83,7 @@ impl Estimation {
         batch(&statements, &columns)
     }
 
-    /// The statements, in the order [`Estimation::evaluate`] takes their
-    /// estimates: each `(table, EXPLAIN)`.
+    /// The statements as `(table, EXPLAIN)`, in the order [`Estimation::evaluate`] takes them.
     pub fn statements(&self) -> &[(String, String)] {
         &self.statements
     }
@@ -152,16 +93,14 @@ impl Estimation {
         &self.columns
     }
 
-    /// The rows [`Estimation::batch`]'s answer puts the tree at, no higher
-    /// than `cap`.
+    /// The rows the batch's answer puts the tree at, capped at `cap`.
     #[cfg(feature = "internals")]
     pub fn rows(&self, results: Vec<Vec<TextRow>>, cap: u64) -> Result<u64, String> {
         let (explained, stats) = parse(results, self.statements.len(), !self.columns.is_empty())?;
         Ok(capped(self.evaluate(&explained, &stats)?, cap))
     }
 
-    /// The tree's rows from the statements' estimates (in statement order)
-    /// and the join columns' statistics.
+    /// The tree's rows from the statements' estimates and the join columns' statistics.
     pub fn evaluate(
         &self,
         explained: &[f64],
@@ -171,8 +110,7 @@ impl Estimation {
     }
 }
 
-/// `statements` (`EXPLAIN`s), then the statistics of `columns` (`(table,
-/// column)`, none: no statistics query): the statements of one batch.
+/// The `EXPLAIN`s, then the statistics query for `columns` when there are any, as one batch.
 pub fn batch(statements: &[&str], columns: &[(&str, &str)]) -> Vec<String> {
     let mut batch: Vec<String> = statements.iter().map(|sql| (*sql).to_owned()).collect();
     if !columns.is_empty() {
@@ -192,10 +130,7 @@ pub fn batch(statements: &[&str], columns: &[(&str, &str)]) -> Vec<String> {
     batch
 }
 
-/// The answer to a [`batch`] of `statements` `EXPLAIN`s and, when
-/// `columns`, a statistics query: each statement's estimated rows, in
-/// order, and the statistics of the columns `pg_stats` has (a column it
-/// lacks is absent).
+/// Each statement's estimated rows in order, and the statistics of the columns `pg_stats` has.
 pub fn parse(
     results: Vec<Vec<TextRow>>,
     statements: usize,
@@ -236,8 +171,7 @@ pub fn capped(rows: f64, cap: u64) -> u64 {
     (rows.round().max(0.0) as u64).min(cap)
 }
 
-/// The state of [`Estimation::new`]: the statements so far, each once,
-/// and the join columns whose statistics are wanted.
+/// The statements built so far, each once, and the join columns wanted.
 struct Building<'a> {
     catalog: &'a Catalog,
     statements: Vec<(String, String)>,
@@ -246,8 +180,7 @@ struct Building<'a> {
 }
 
 impl Building<'_> {
-    /// The index of `filter`'s estimate over `table`, adding the statement
-    /// the first time.
+    /// The index of `filter`'s estimate over `table`, adding the statement the first time.
     fn statement(&mut self, table: &str, filter: &Where) -> Result<usize, String> {
         self.catalog
             .table(table)
@@ -323,8 +256,7 @@ impl Building<'_> {
     }
 }
 
-/// A filter with its `EXISTS` leaves decided: always true, never true, or
-/// what is left of it.
+/// A filter with its `EXISTS` leaves decided: always true, never true, or what is left.
 #[derive(Debug, Clone, PartialEq)]
 enum Truth {
     True,
@@ -332,8 +264,7 @@ enum Truth {
     Filter(Where),
 }
 
-/// `filter` with every `EXISTS` leaf naming inner edge `i` replaced by
-/// `holds(i)`, and one naming none by false, simplified.
+/// `filter` with each `EXISTS` leaf replaced by `holds(i)`, one naming no edge by false, simplified.
 fn substitute(filter: &Where, holds: &dyn Fn(usize) -> bool) -> Truth {
     match filter {
         Where::Condition(condition) if condition.comparison_operator == ComparisonOperator::Exists => {
@@ -384,9 +315,7 @@ fn exists_index(operand: &Value) -> Option<usize> {
     }
 }
 
-/// The rows of `node` with its edges answered by its subs: the sum over
-/// every assignment of the edges of its chance times the rows its filter
-/// keeps under it.
+/// A node's rows summed over every assignment of its edges, each weighted by its chance.
 fn node_rows(
     node: &Node,
     explained: &[f64],
@@ -432,8 +361,7 @@ fn column_stats(
         .ok_or_else(|| format!("no statistics for `{table}`.`{column}` (never analyzed?)"))
 }
 
-/// The distinct values of a column of `stats` over a table of `total`
-/// rows, at least one.
+/// A column's distinct values over `total` rows, at least one.
 fn distinct(stats: ColumnStats, total: f64) -> f64 {
     let values = if stats.n_distinct < 0.0 {
         -stats.n_distinct * total
@@ -443,10 +371,7 @@ fn distinct(stats: ColumnStats, total: f64) -> f64 {
     values.max(1.0)
 }
 
-/// The share of a node's rows (`total` of them, the join column's
-/// statistics `main`) whose join value is among those carried by
-/// `sub_rows` of the sub's `sub_total` rows (its join column's statistics
-/// `sub`).
+/// The share of a node's rows whose join value is among those the sub's rows carry, by Yao's formula.
 fn reached(sub_rows: f64, sub_total: f64, sub: ColumnStats, total: f64, main: ColumnStats) -> f64 {
     if main.null_frac >= 1.0 || sub.null_frac >= 1.0 {
         return 0.0;

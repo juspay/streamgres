@@ -48,6 +48,35 @@ The runtime (`sync::runtime`) is a pure state machine: no I/O and no clock, so a
 - Delivered writes are kept down to the floor, the lowest position a read can still be at, which the storage reports and each read in flight holds.
 - A read that cannot run yet is parked and handed out again when the stream next moves. A read that can never succeed is refused, and its subscriptions are told why.
 
+## Reading from Postgres
+
+- A background task keeps minting aliases: a temporary logical slot created with `EXPORT_SNAPSHOT`, whose snapshot holds exactly the commits at or below the slot's consistent point.
+- A new alias becomes current only once the feed has passed its point, so every read sits at or below the engine and never ahead of it.
+- A read is one round trip: `BEGIN READ ONLY; SET TRANSACTION SNAPSHOT …; SELECT …; COMMIT`, with columns cast so every result decodes alike.
+- An alias lives as long as its replication connection, which stays silent because any command would discard the snapshot; kernel keepalives stop anything in between from dropping it.
+- A read has a timeout, enforced by Postgres's `statement_timeout` and by the pool's own wait. Past it the read is refused by table name rather than retried against a database that is already slow.
+- An error no retry can cure (SQLSTATE classes 22 and 42, except what a schema change or grant fixes) is refused; anything else, a vanished snapshot included, parks the read for the next alias.
+
+## Sizing a join
+
+The planner sizes each side of a join from estimates rather than counts (`sync::pg::estimate`), with one round trip of `EXPLAIN`s and a read of `pg_stats`, nothing executed.
+
+- A count nests each inner edge as a correlated `EXISTS`, which under an `OR` Postgres cannot turn into a join, and which it estimates as holding for half the rows. So the tree is sized one table at a time, from the leaves up.
+- A node alone is Postgres's estimate of its own filter.
+- An inner edge is a variable: the share of the node's rows whose join value the sub's rows carry. That share comes from the column's distinct count by Yao's formula: `k` of `T` rows, `T/D` rows per value, reach `D·(1 − (1 − k/T)^(T/D))` of the `D` values.
+- A node with its subs is its filter under every assignment of those variables, each weighted by its chance, so the cost is `2^n` for `n` edges (at most 8).
+- A tree that cannot be sized this way, for example a join column never analyzed, is counted instead, capped at the read limit plus one.
+- Answers are remembered per statement and per column for a day, asked once even when many trees want them at the same moment. A table's answers are dropped when `pg_class` shows its `reltuples` or `relpages` moved.
+
+## The feed
+
+- Each process streams from a permanent slot of its own. At start the slot is created, the first snapshot is minted, and then the feed opens with the slot moved up to that snapshot's point, so it streams exactly what the snapshot does not hold.
+- A write is positioned at the end of its commit record, the scale the snapshots' consistent points are on.
+- The position moves on a commit, and on a keepalive, which the server sends after log that held nothing for this slot. Both are confirmed back, so an idle feed holds no log.
+- Every `POSITION_EVERY` the feed sends a position mark with no transaction. That is how a snapshot minted on a quiet database becomes current.
+- A connection can die silently. After `SILENCE` with nothing heard, a fresh connection asks whether a walsender still holds the slot; a free slot means the feed is dead and is reopened. A server that cannot be asked proves nothing.
+- A table whose shape changes stops the feed, and the engine restarts on the new schema.
+
 ## Rows and changes
 
 - A row's identity is its primary key alone. Each table has one shared frame holding every row once, tagged with the queries that hold it.

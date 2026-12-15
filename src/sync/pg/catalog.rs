@@ -1,10 +1,4 @@
-//! The catalog read from the database itself: every table of the chosen
-//! schemas that has a primary key, its columns mapped onto the engine's
-//! value types the way the sync protocol maps them for its clients (times as epoch
-//! milliseconds, JSON and arrays as JSON, enums and uuids as strings,
-//! `bytea` left out), so a server needs no hand-written schema. Tables of
-//! the `public` schema keep their bare names; any other table is named
-//! `schema.table`, which is also how the change feed matches it.
+//! The catalog read from the database: every table of the chosen schemas with a primary key, `public` tables bare and others as `schema.table`.
 
 use std::collections::BTreeMap;
 
@@ -191,9 +185,7 @@ pub async fn load_catalog<C: Session + ?Sized>(
     Ok((Catalog::new(tables), notes))
 }
 
-/// The name of the collation `default` stands for in this database: its
-/// libc locale, or for an ICU or builtin default (PostgreSQL 15 and 17)
-/// that provider's locale, prefixed `icu:` for ICU.
+/// The collation `default` stands for in this database, prefixed `icu:` for an ICU locale.
 async fn database_collation<C: Session + ?Sized>(client: &mut C) -> Result<String, StorageError> {
     let version = client
         .query("SELECT current_setting('server_version_num')::int4", &[])
@@ -228,8 +220,7 @@ async fn database_collation<C: Session + ?Sized>(client: &mut C) -> Result<Strin
     })
 }
 
-/// The catalog name of a table: bare in `public`, schema-qualified
-/// elsewhere.
+/// A table's catalog name, bare in `public` and schema-qualified elsewhere.
 pub fn table_name(schema: &str, table: &str) -> String {
     if schema == "public" {
         table.to_owned()
@@ -238,8 +229,7 @@ pub fn table_name(schema: &str, table: &str) -> String {
     }
 }
 
-/// The engine's type for a Postgres column, from `information_schema`'s
-/// `data_type` and `udt_name`; `None` for a type the wire cannot carry.
+/// The engine's type for a Postgres column, or `None` for one it cannot carry.
 pub fn value_type(data_type: &str, udt_name: &str) -> Option<ValueType> {
     match data_type {
         "ARRAY" => {
@@ -253,9 +243,7 @@ pub fn value_type(data_type: &str, udt_name: &str) -> Option<ValueType> {
     }
 }
 
-/// The engine's type for a scalar Postgres type name (`information_schema`'s
-/// `data_type` or `pg_type`'s name alike); `None` for one the wire cannot
-/// carry.
+/// The engine's type for a scalar Postgres type name, or `None` for one it cannot carry.
 pub fn scalar_type(name: &str) -> Option<ValueType> {
     let name = name.to_ascii_lowercase();
     let name = name.split('(').next().unwrap_or("").trim();

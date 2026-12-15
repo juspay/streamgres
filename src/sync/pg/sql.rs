@@ -1,19 +1,4 @@
-//! Rendering the query model as Postgres SQL: a [`SingleTableReadQuery`]
-//! becomes one `SELECT` whose columns are cast to the types the catalog
-//! declares (so every result decodes the same way), whose `WHERE` is the
-//! filter tree rendered so that it selects exactly the rows the engine's
-//! two-valued evaluation would (the tree has no `NOT`, so a comparison
-//! touching `NULL`, unknown to SQL, excludes the row under `AND` and `OR`
-//! just as the engine's `false` does; an empty `IN` list is false, a
-//! `NOT IN` with a `NULL` member is never true), and every leaf is left
-//! as the bare comparison PostgreSQL can serve from an index: wrapping a
-//! leaf in `IS TRUE` turns an index condition into a filter over a whole
-//! scan. `ORDER BY` / `LIMIT` are emitted only for a finite limit. A
-//! count ([`count_sql`]) takes a whole tree: each node gets an alias its
-//! columns are qualified with, and an `EXISTS` leaf naming an inner edge
-//! becomes `EXISTS (SELECT 1 FROM sub WHERE sub.col = node.col AND …)`,
-//! the sub's filter rendered the same way, so the count is the join
-//! result at the node — what the node holds when its subs drive it.
+//! Renders the query model as Postgres SQL whose filter selects exactly the rows the engine's two-valued evaluation would, every leaf left index-friendly.
 
 use std::cell::Cell;
 use std::fmt::Write;
@@ -23,8 +8,7 @@ use crate::model::{
     SingleTableReadQuery, Value, ValueType, Where,
 };
 
-/// The `SELECT` for `query` over `table`'s declared columns, in the
-/// column order [`select_columns`] returns.
+/// The `SELECT` for `query` over `table`'s columns, in [`select_columns`] order.
 pub fn select_sql(query: &SingleTableReadQuery, table: &DbTable) -> String {
     let mut sql = String::from("SELECT ");
     let columns = select_columns(table);
@@ -63,16 +47,7 @@ pub fn select_sql(query: &SingleTableReadQuery, table: &DbTable) -> String {
     sql
 }
 
-/// `SELECT count(*)` of the rows of `query`'s main table matching its
-/// filter, stopping at `cap`: the count runs over `LIMIT cap` rows, so
-/// the scan ends as soon as the cap is reached. Every node is aliased
-/// (`t0` the main, then one per sub in the order they are reached), an
-/// `EXISTS` leaf naming an inner edge is the correlated `EXISTS` on the
-/// sub's table under the sub's own filter, rendered the same way all the
-/// way down, an inner edge no leaf names is conjoined the same, an
-/// `EXISTS` naming no inner edge is false and an outer edge is left out;
-/// `ORDER BY` and `LIMIT` play no part. A table the catalog does not
-/// describe is the error.
+/// Counts the rows of `query`'s main table up to `cap`, each node aliased and each inner edge a correlated `EXISTS`.
 pub fn count_sql(
     query: &MultiTableReadQuery,
     catalog: &Catalog,
@@ -96,9 +71,7 @@ pub fn count_sql(
     ))
 }
 
-/// `EXPLAIN (FORMAT JSON)` of the rows of `name` matching `filter`, rendered as a plain `SELECT` renders it (an
-/// `EXISTS` leaf is false): PostgreSQL's estimate of the rows, nothing
-/// read.
+/// `EXPLAIN (FORMAT JSON)` of `name`'s rows matching `filter`, an `EXISTS` leaf rendered false.
 pub fn explain_sql(name: &str, filter: &Where) -> String {
     format!(
         "EXPLAIN (FORMAT JSON) SELECT 1 FROM {} WHERE {}",
@@ -107,11 +80,7 @@ pub fn explain_sql(name: &str, filter: &Where) -> String {
     )
 }
 
-/// What a filter's columns refer to while it is rendered: in a count, the alias the columns are
-/// qualified with, the node whose inner edges an `EXISTS` leaf may name,
-/// the catalog describing the subs' tables and the counter the next
-/// alias is taken from. A plain `SELECT` has none of those: its columns
-/// are bare and an `EXISTS` leaf is false.
+/// What a filter's columns refer to while rendered: in a count, the alias, node and catalog an `EXISTS` leaf needs.
 struct Scope<'a> {
     alias: String,
     node: Option<&'a MultiTableReadQuery>,
@@ -130,9 +99,7 @@ impl<'a> Scope<'a> {
         }
     }
 
-    /// The scope of `node` in a count: the next alias, taken from
-    /// `aliases`; `None` when `catalog` does not describe `node`'s table
-    /// (which [`count_sql`] rules out before rendering).
+    /// The scope of `node` in a count under the next alias, `None` when the catalog lacks its table.
     fn counted(
         node: &'a MultiTableReadQuery,
         catalog: &'a Catalog,
@@ -149,8 +116,7 @@ impl<'a> Scope<'a> {
         })
     }
 
-    /// The node's filter rendered in this scope, with the correlated
-    /// `EXISTS` of every inner edge no leaf names conjoined to it.
+    /// The node's filter in this scope, with every inner edge no leaf names conjoined.
     fn render_node(&self) -> String {
         let Some(node) = self.node else {
             return "FALSE".to_owned();
@@ -176,9 +142,7 @@ impl<'a> Scope<'a> {
         }
     }
 
-    /// An `EXISTS` leaf in this scope: the correlated `EXISTS` on the
-    /// inner edge it names, `FALSE` when it names none or the scope is a
-    /// plain `SELECT`.
+    /// An `EXISTS` leaf in this scope, `FALSE` when it names no edge or the scope is a plain `SELECT`.
     fn exists(&self, condition: &Condition) -> String {
         self.node
             .zip(exists_index(&condition.value))
@@ -186,11 +150,7 @@ impl<'a> Scope<'a> {
             .map_or_else(|| "FALSE".to_owned(), |join| self.semi_join(join))
     }
 
-    /// `EXISTS (SELECT 1 FROM sub AS tN WHERE tN.sub_col = alias.main_col
-    /// AND <sub's filter>)` for `join`, the sub rendered in a scope of its
-    /// own; a composite key is one `=` per column pair, as PostgreSQL
-    /// itself spells a row comparison, and keys of different widths (which
-    /// the parser never builds) join nothing.
+    /// The correlated `EXISTS` of `join`, a composite key compared one column pair at a time.
     fn semi_join(&self, join: &crate::model::Join) -> String {
         let (Some(catalog), Some(aliases)) = (self.catalog, self.aliases) else {
             return "FALSE".to_owned();
@@ -242,14 +202,12 @@ fn exists_index(operand: &Value) -> Option<usize> {
     }
 }
 
-/// The table's columns in a fixed order: primary-key columns first (in
-/// declaration order), then the rest sorted by name.
+/// The table's columns, key columns first in declared order and the rest by name.
 pub fn select_columns(table: &DbTable) -> Vec<&crate::model::ColumnName> {
     table.row_schema().names().iter().collect()
 }
 
-/// The Postgres type every column of a declared type is cast to on the
-/// way out, so decoding is uniform whatever the column's own type.
+/// The type a declared type is cast to on the way out, so every result decodes alike.
 pub fn cast_of(declared: &ValueType) -> &'static str {
     match declared {
         ValueType::Int | ValueType::Timestamp | ValueType::Day | ValueType::Time => "int8",
@@ -271,8 +229,7 @@ pub fn select_expr(column: &str, declared: &ValueType) -> String {
     }
 }
 
-/// A time column as the integer Postgres stores: microseconds or days since 2000-01-01, the infinities at the integer's ends, microseconds since midnight for a `time`.
-/// A timestamp is subtracted from the epoch first, since `extract(epoch …)` rounds far from it; the untyped `+00` epoch reads as UTC for `timestamptz` and as plain midnight for `timestamp`, so no session setting is involved.
+/// A time column as the integer Postgres stores, computed without depending on any session setting.
 fn postgres_time(expr: &str, declared: &ValueType) -> String {
     let (finite, top, bottom) = match declared {
         ValueType::Time => return format!("(extract(epoch FROM {expr}) * 1000000)::int8"),
@@ -292,9 +249,7 @@ fn postgres_time(expr: &str, declared: &ValueType) -> String {
 }
 
 
-/// A double-quoted identifier.
-/// A table as SQL names it from its catalog name: a bare name in
-/// `public`, `schema.table` outside it ([`super::catalog::table_name`]).
+/// A table's catalog name as a quoted SQL identifier.
 pub fn quote_table(name: &str) -> String {
     match name.split_once('.') {
         Some((schema, table)) => format!("{}.{}", quote_ident(schema), quote_ident(table)),
@@ -368,19 +323,7 @@ fn render_condition(condition: &Condition, scope: &Scope<'_>) -> String {
     }
 }
 
-/// A leaf on a composite key: the key's columns as a row constructor,
-/// compared whole with tuples of the same width, each component typed by
-/// its own column (an `unknown` literal in a row constructor takes the
-/// column's type, which keeps `uuid` and enum columns comparable; the
-/// list stays a row constructor at every length for that reason, where
-/// a `VALUES` would type its text columns as `text`). The engine compares
-/// a composite by equality and membership only, so any other operator is
-/// `FALSE`; a tuple the key could never equal (not a list, the wrong
-/// width, a `NULL` component) is left out of an `IN`, makes a `NOT IN`
-/// `FALSE` (as a `NULL` member does) and makes an `=` `FALSE`. A key with
-/// a `NULL` component has no value in the engine, so `<>` and `NOT IN`,
-/// which PostgreSQL would hold true for such a row, require every
-/// component present.
+/// A leaf on a composite key as a row constructor compared whole, where a tuple the key could never equal makes the leaf false.
 fn render_composite(condition: &Condition, scope: &Scope<'_>) -> String {
     use ComparisonOperator::*;
     let parts: Vec<&str> = condition.column.parts().collect();
@@ -429,8 +372,7 @@ fn render_composite(condition: &Condition, scope: &Scope<'_>) -> String {
     }
 }
 
-/// The members of an `IN` / `NOT IN` operand: a literal list's items, a
-/// shared set's current members, or the lone value itself.
+/// The members of an `IN` operand: a list's items, a shared set's members, or the lone value.
 fn members_of(value: &Value) -> Vec<Value> {
     match value {
         Value::List(items) => items.clone(),

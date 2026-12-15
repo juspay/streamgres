@@ -1,23 +1,4 @@
-//! The engine side wired over PostgreSQL: a feed thread that holds the
-//! replication connection, decodes the `pgoutput` events into rows and
-//! hands the engine one transaction per commit (reopening the slot when
-//! the connection drops), and, on the caller's engine thread, the storage
-//! (its reads on the pool) and the [`Service`]. Whoever serves clients
-//! talks to this side over the service's channels, commands in and events
-//! out, and never touches a database connection.
-//!
-//! The order at start is what makes the first snapshot and the feed
-//! agree: the slot is made to exist, then the storage mints its first
-//! snapshot, then the feed opens with the slot moved up to that
-//! snapshot's point, so it streams exactly what the snapshot does not
-//! hold. Each process streams from a slot of its own, named
-//! [`SLOT_PREFIX`] and a fresh UUID: a restart needs nothing of the
-//! slot before it (the slot is moved up to the first snapshot anyway).
-//! At startup it can drop this server's inactive slots once they have
-//! exceeded an explicitly configured age; the PostgreSQL 17
-//! `inactive_since` timestamp makes that cleanup safe across restarts.
-//! A table whose shape changes stops the feed, and the engine restarts on
-//! the new schema.
+//! The engine wired over Postgres: a feed thread decoding one transaction per commit, and the storage and service on the engine thread; the start order is in docs/design.md under The feed.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -33,30 +14,11 @@ use crate::model::{Catalog, MultiTableReadQuery, Position};
 use crate::shutdown::Shutdown;
 use crate::sync::{Command, Event, Runtime, Service, Transaction, plan};
 
-/// How the engine side reaches its database.
-///
-/// - `dsn`: the database, with the user and password in the URL.
-/// - `slot`: the replication slot of the change feed, this process's own
-///   ([`slot_name`]).
-/// - `slot_cleanup_age`: how long an inactive slot of an ended process is
-///   retained before startup removes it (zero disables cleanup).
-/// - `publication`: the publication the feed streams.
-/// - `schemas`: the schemas whose tables the catalog carries.
-/// - `snapshot_rotation`: how often a fresh exported snapshot is minted
-///   for reads.
-/// - `read_connections`: how many storage reads may hold a connection at
-///   once.
-/// - `read_idle_connections`: how many read connections to keep open for
-///   reuse after their reads finish.
-/// - `read_timeout`: how long one storage read may take before it is
-///   given up and refused; zero for no limit.
-/// - `keepalive`: how the kernel probes a silent connection to the
-///   database so that nothing between drops it ([`Keepalive`]).
+/// How the engine reaches its database: the slot, publication, schemas, snapshot rotation, read pool and keepalive.
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub dsn: String,
-    /// Endpoint for ordinary SQL reads; may be a PgBouncer transaction pool.
-    /// Snapshot minting and replication always use `dsn` above.
+    /// Where ordinary reads connect, which may be a pooler; minting and replication always use `dsn`.
     pub read_dsn: String,
     pub slot: String,
     pub slot_cleanup_age: Duration,
@@ -69,29 +31,22 @@ pub struct Settings {
     pub keepalive: Keepalive,
     /// The table shapes the engine started with; the feed stops when one changes.
     pub shapes: Arc<super::Shapes>,
-    /// Whether the service tells its consumer when a subscription's rows
-    /// become incomplete and complete again
-    /// ([`crate::sync::Service::with_settle_reports`]).
+    /// Whether the service reports when a subscription's rows become incomplete and complete again.
     pub settle_reports: bool,
 }
 
 /// What every slot a server names for itself starts with.
 pub const SLOT_PREFIX: &str = "streamgres_slot_";
 
-/// A slot name of this process's own: [`SLOT_PREFIX`] and a fresh UUID
-/// (lowercase hex, no dashes, as slot names allow).
+/// A slot name of this process's own: [`SLOT_PREFIX`] and a fresh UUID.
 pub fn slot_name() -> String {
     format!("{SLOT_PREFIX}{}", uuid::Uuid::new_v4().simple())
 }
 
-/// How often the feed thread tells the engine where the feed is without a
-/// transaction to carry the news: the most a snapshot minted while
-/// nothing is being written waits before reads move onto it, and a server
-/// on a quiet database before it says it is ready.
+/// How often the feed reports its position with no transaction, bounding how long a quiet database delays a fresh snapshot.
 const POSITION_EVERY: Duration = Duration::from_millis(200);
 
-/// The feed has four seconds of the process's 25-second application shutdown
-/// budget; Kubernetes retains five seconds of a 30-second grace period.
+/// The feed's share of the application's shutdown budget.
 const FEED_STOP_GRACE: Duration = Duration::from_secs(4);
 
 /// The running engine side: commands in, events out, and the storage handle.
@@ -101,26 +56,16 @@ pub struct Started {
     pub feed: FeedHandle,
 }
 
-/// The feed's stop signal and its OS thread. Shutdown sets the signal, waits
-/// for the replication connection to close, and only then may remove the
-/// feed's slot.
+/// The feed's stop signal and thread, so shutdown closes the connection before removing the slot.
 pub struct FeedHandle {
     stop: watch::Sender<bool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-/// The service's task, kept on the engine thread: it resolves only when
-/// the service stops or panics, and a server with no engine must not
-/// keep listening.
+/// The service's task, which resolves only when the service stops or panics.
 pub type ServiceTask = tokio::task::JoinHandle<Runtime<MultiTableIVM>>;
 
-/// Start the feed thread: it decodes every replication event against
-/// `catalog`, stopping when a table's shape changes, sends one transaction per commit into the returned channel,
-/// reopens the slot with a backoff when the connection drops (the catalog
-/// as the feed has grown it survives the connection), and ends the
-/// process when the receiver is gone or decoding fails. The first time
-/// the slot opens it is moved up to `start`, the first read snapshot's
-/// point, when it is behind it.
+/// Starts the feed thread, which reopens the slot with backoff after a dropped connection and stops on a table's shape change.
 #[allow(clippy::too_many_lines)]
 fn spawn_feed(
     settings: Settings,
@@ -260,11 +205,7 @@ pub async fn stop_feed(mut feed: FeedHandle) -> Result<(), String> {
     }
 }
 
-/// Bring the engine side up on the current thread's local set: the slot
-/// made to exist, the storage over `settings` (its reads running on
-/// `reads`) with its first snapshot minted, the feed thread started at
-/// that snapshot's point, and the service, keeping `catalog` current,
-/// delivering its events to one stream. Must run inside a `LocalSet`.
+/// Brings the engine up inside a `LocalSet`: slot, storage with its first snapshot, feed from that snapshot's point, then the service.
 pub async fn start(
     settings: &Settings,
     catalog: Arc<Catalog>,

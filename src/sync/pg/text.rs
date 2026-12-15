@@ -1,8 +1,4 @@
-//! The text forms Postgres uses for the values the engine carries in a
-//! form of its own: the text of a time, a JSON array read from
-//! `to_json(column)`, and the `{a,b}` array literal the change feed
-//! delivers, each turned into the [`Value`] the column's declared type
-//! calls for.
+//! Postgres's text forms of times, JSON arrays and array literals, turned into the engine's values.
 
 use crate::model::{Day, Time, Timestamp, Value, ValueType};
 
@@ -153,9 +149,7 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
-/// A JSON array text (what `to_json(column)::text` returns for an array
-/// column) as a [`Value::List`] of `inner`-typed items; text that is not
-/// a JSON array is kept whole as a string.
+/// A JSON array text as a list of `inner` values, other text kept whole as a string.
 pub fn json_list(text: &str, inner: &ValueType) -> Value {
     match serde_json::from_str::<serde_json::Value>(text) {
         Ok(serde_json::Value::Array(items)) => {
@@ -180,8 +174,7 @@ fn json_scalar(item: &serde_json::Value, inner: &ValueType) -> Value {
     }
 }
 
-/// A Postgres array literal (`{a,"b c",NULL}`) as a [`Value::List`] of
-/// `inner`-typed items.
+/// A Postgres array literal as a list of `inner` values.
 pub fn array_literal(text: &str, inner: &ValueType) -> Value {
     let body = text
         .trim()
@@ -236,8 +229,7 @@ pub fn array_literal(text: &str, inner: &ValueType) -> Value {
     Value::List(items)
 }
 
-/// One element of an array literal: an unquoted `NULL` is null, anything
-/// else the scalar the item type calls for.
+/// One array element, an unquoted `NULL` being null.
 fn array_item(text: &str, was_quoted: bool, inner: &ValueType) -> Value {
     if !was_quoted && text.eq_ignore_ascii_case("NULL") {
         return Value::Null;
@@ -245,8 +237,7 @@ fn array_item(text: &str, was_quoted: bool, inner: &ValueType) -> Value {
     scalar_text(text, inner)
 }
 
-/// A scalar in text form as the [`Value`] its type calls for; text that
-/// does not parse as the type stays a string.
+/// A scalar's text as the value its type calls for, staying a string when it does not parse.
 fn scalar_text(text: &str, inner: &ValueType) -> Value {
     match inner {
         ValueType::Int => text

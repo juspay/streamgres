@@ -1,16 +1,4 @@
-//! A minimal connection over Postgres's replication protocol, enough to
-//! mint exported snapshots: the startup message asks for
-//! `replication=database`, authentication follows the server's choice
-//! (trust, password, MD5, SCRAM-SHA-256), and replication commands go
-//! through the simple query protocol. `tokio-postgres` builds its startup
-//! message from a fixed set of parameters and cannot open such a
-//! connection, so the handful of messages involved are spoken directly
-//! with `postgres-protocol`. Plain TCP or Unix sockets, no TLS. Once a
-//! slot has exported its snapshot, anything sent on the connection discards
-//! the snapshot, so the connection is kept without a byte: the kernel
-//! probes it while silent ([`keep_alive`]), and the session is opened with
-//! PostgreSQL's idle timeout off and its end probing too
-//! ([`session_options`]).
+//! A minimal replication-protocol connection for minting snapshots, kept silent after export since any command would discard the snapshot.
 
 use std::io;
 use std::time::Duration;
@@ -28,8 +16,7 @@ use tokio_postgres::config::Host;
 
 use crate::sync::storage::StorageError;
 
-/// The socket underneath, either flavor; `Detached` is a connection that
-/// was never opened (a placeholder for tests of the alias bookkeeping).
+/// The socket underneath, `Detached` being one never opened, for tests.
 enum Socket {
     Tcp(TcpStream),
     Unix(UnixStream),
@@ -59,18 +46,14 @@ impl Socket {
     }
 }
 
-/// One open replication connection. Dropping it closes the socket, which
-/// drops every temporary slot it created and invalidates the snapshot it
-/// exported.
+/// One open replication connection, whose drop closes its temporary slots and invalidates its snapshot.
 pub struct ReplicationConnection {
     socket: Socket,
     buffer: BytesMut,
 }
 
 impl ReplicationConnection {
-    /// A connection that was never opened: every use fails with
-    /// `NotConnected`. Lets tests build an [`super::Alias`] without a
-    /// server.
+    /// A connection never opened, failing every use, for tests.
     #[cfg(test)]
     pub fn detached() -> Self {
         ReplicationConnection {
@@ -79,10 +62,7 @@ impl ReplicationConnection {
         }
     }
 
-    /// Connect with `config`'s first host, user, password and database in
-    /// replication mode and authenticate; a TCP connection is probed while
-    /// silent as `config` asks ([`keep_alive`]), and the session is opened
-    /// with the settings that let it stay silent ([`session_options`]).
+    /// Connects in replication mode and authenticates, with keepalives and the session settings that let it stay silent.
     pub async fn open(config: &Config) -> Result<Self, StorageError> {
         let host = config
             .get_hosts()
@@ -130,8 +110,7 @@ impl ReplicationConnection {
         Ok(connection)
     }
 
-    /// Run one command and return its rows as text columns (`None` for
-    /// SQL `NULL`).
+    /// Runs one command and returns its rows as text.
     pub async fn simple_query(
         &mut self,
         sql: &str,
@@ -240,8 +219,7 @@ impl ReplicationConnection {
         self.socket.write(&out).await.map_err(io_error)
     }
 
-    /// Consume the startup's parameter and key messages up to the first
-    /// ready-for-query.
+    /// Consumes the startup messages up to the first ready-for-query.
     async fn until_ready(&mut self) -> Result<(), StorageError> {
         loop {
             match self.next_message().await? {
@@ -265,15 +243,7 @@ impl ReplicationConnection {
     }
 }
 
-/// The session settings the startup message carries, in its `options`
-/// (the DSN's own, as tokio-postgres passes them, first). The session
-/// holds its snapshot for as long as the alias lives without a command
-/// ever being sent on it, so PostgreSQL's idle-in-transaction timeout,
-/// which would end the session and the snapshot with it, is turned off
-/// for this session, a setting every role may make for its own; and
-/// PostgreSQL's end of the connection is told to probe this one as this
-/// one probes it ([`keep_alive`]), so either side notices a dead peer in
-/// the same time instead of after the kernel's default hours.
+/// The startup options: the idle-in-transaction timeout off and Postgres probing this side as it probes Postgres.
 fn session_options(config: &Config) -> String {
     let mut options = config.get_options().unwrap_or_default().to_owned();
     let mut set = |setting: &str, value: &str| {
@@ -298,24 +268,12 @@ fn session_options(config: &Config) -> String {
     options
 }
 
-/// A duration as the whole seconds PostgreSQL's keepalive settings take,
-/// one at the least (zero would mean the kernel's default).
+/// A duration in whole seconds, at least one, for Postgres's keepalive settings.
 fn seconds(duration: Duration) -> String {
     duration.as_secs().max(1).to_string()
 }
 
-/// Have the kernel probe `stream` while it is silent, as `config` asks
-/// (`keepalives`, `keepalives_idle`, `keepalives_interval` and
-/// `keepalives_retries`, the settings tokio-postgres applies to the
-/// connections it opens). Nothing can be sent on a minting connection to
-/// keep it: any command, even `SELECT 1`, discards the snapshot it
-/// exported. A probe is a bare TCP segment the peer's kernel answers with
-/// PostgreSQL never involved, and whatever is between (a NAT, a load
-/// balancer) that drops silent flows counts it as traffic. Once `idle` has
-/// passed without a byte either way a probe goes out; answered, the clock
-/// restarts and the connection lives on; unanswered, the next follows after
-/// `interval`, and after `retries` unanswered in a row the kernel gives the
-/// connection up, which this side learns of the next time it uses it.
+/// Has the kernel probe `stream` while silent as `config` asks, since nothing may be sent on a minting connection.
 fn keep_alive(stream: &TcpStream, config: &Config) -> io::Result<()> {
     if !config.get_keepalives() {
         return Ok(());

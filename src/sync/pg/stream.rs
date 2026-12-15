@@ -1,51 +1,4 @@
-//! The change feed: a logical replication connection on a permanent slot,
-//! streaming the `pgoutput` plugin's messages, turned into [`WriteQuery`]s
-//! positioned at the **end of their transaction's commit record**. A
-//! snapshot taken at a consistent point `X` holds exactly the writes
-//! positioned at or below `X`, so that is the position every read is
-//! compared against.
-//!
-//! The transport is `pgwire-replication` (startup, authentication,
-//! `START_REPLICATION`, standby feedback; it decodes the transaction
-//! boundaries) and the row messages are decoded by the `pgoutput` crate;
-//! this module only maps decoded tuples onto the catalog's tables and
-//! types.
-//!
-//! # Where the feed is
-//!
-//! The feed writes nothing to the database, so it follows a primary, a
-//! logical replica and a physical standby alike. Its position comes from
-//! what the server sends anyway. A **commit** carries the end of its
-//! record, and decoding emits whole transactions in commit order, so
-//! every transaction committed before it has been delivered. A
-//! **keepalive** carries the location the server has decoded up to: the
-//! server sends one whenever it has gone through log that held nothing
-//! for this slot (another database's writes, a vacuum, a checkpoint, the
-//! record a snapshot's slot is built from) and is about to wait for more,
-//! as long as that location is past what the feed has confirmed; every
-//! transaction that committed at or below it was sent before it on the
-//! same connection. Both are confirmed back to the slot, so the server
-//! keeps no log for a feed that is only idle. While the log stands still
-//! the position does too, and nothing is owed: a snapshot cannot be
-//! ahead of a log that has not moved.
-//!
-//! # A feed that has gone silent
-//!
-//! A connection can die without either end being told (a network that
-//! drops its state, a machine that slept): nothing arrives, nothing
-//! fails, and a server that went on serving would be serving what it
-//! last knew. Silence alone does not say so: an idle database is silent,
-//! and so is a server working through a long stretch of log that holds
-//! nothing for this slot. What does say so is the slot: while this
-//! connection lives, PostgreSQL shows the slot as held by its walsender,
-//! and when the walsender has given up on a peer it no longer hears
-//! (`wal_sender_timeout`), the slot is free. So once nothing has been
-//! heard for [`SILENCE`] the server is asked, on a fresh ordinary
-//! connection, whether the slot is still held (a read), and asked again
-//! every half of that while the silence lasts. A slot nobody holds means
-//! this connection is dead: it is given up and the caller reopens the
-//! slot, which resumes after the last position the server had confirmed.
-//! A server that cannot be asked proves nothing, and the feed waits.
+//! The change feed, each write positioned at the end of its commit record; how the position moves and how a silent feed is detected are in docs/design.md under The feed.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -77,32 +30,24 @@ use crate::sync::service::Transaction as Committed;
 use crate::sync::service::Command;
 use crate::sync::storage::StorageError;
 
-/// The message set the feed asks for: text values, whole transactions
-/// (no streaming of in-progress ones).
+/// The message set the feed asks for: text values and whole transactions.
 type Decoded = Event<BinaryValueTraitOff, StreamingValueTraitOff>;
 
-/// One tuple as decoded: a value, `NULL`, or an unchanged TOAST marker per
-/// column, in the relation's column order.
+/// One decoded tuple, per column a value, `NULL` or an unchanged marker.
 type Columns = TupleData<BinaryValueTraitOff>;
 
 
-/// How long a poll waits for the feed to reach the server's position
-/// before failing.
+/// How long a poll waits for the feed to reach the server's position.
 #[cfg(feature = "internals")]
 const POLL_WAIT: Duration = Duration::from_secs(10);
 
-/// How long the feed may hear nothing before the server is asked whether
-/// the slot is still held, and asked again every half of this while the
-/// silence lasts.
+/// How long the feed may hear nothing before the server is asked whether the slot is still held.
 const SILENCE: Duration = Duration::from_secs(10);
 
-/// How long the server is given to say whether the slot is held; no
-/// answer proves nothing.
+/// How long the server is given to say whether the slot is held.
 const ASK_WAIT: Duration = Duration::from_secs(5);
 
-/// One poll's yield: the writes delivered since the last poll, in commit
-/// order, each at its position; and the position the feed is known to
-/// have delivered everything up to.
+/// One poll's writes in commit order with their positions, and the position delivered up to.
 #[derive(Debug)]
 #[cfg(feature = "internals")]
 pub struct Batch {
@@ -110,9 +55,7 @@ pub struct Batch {
     pub progress: Position,
 }
 
-/// One decoded transaction: the end of its commit record (the position of
-/// its writes), its writes on catalog tables (none when it touched no
-/// table the catalog declares) and when it committed.
+/// One decoded transaction: its commit position, its catalog writes and when it committed.
 #[derive(Debug)]
 pub struct Transaction {
     pub at: Position,
@@ -120,9 +63,7 @@ pub struct Transaction {
     pub committed_at_micros: i64,
 }
 
-/// One published table as the feed described it: the catalog table it
-/// maps to (`None` for a table the catalog does not declare) and its
-/// columns in message order.
+/// One published table as the feed described it, mapped to its catalog table when there is one.
 struct Relation {
     table: Option<TableName>,
     columns: Vec<Described>,
@@ -133,8 +74,7 @@ struct Described {
     name: ColumnName,
 }
 
-/// The mapping of decoded messages onto catalog writes: the catalog, the
-/// relations announced so far and the transaction being collected.
+/// Maps decoded messages onto catalog writes, tracking announced relations and the open transaction.
 pub struct Decoder {
     catalog: Arc<Catalog>,
     relations: HashMap<i32, Relation>,
@@ -241,8 +181,7 @@ impl Decoder {
         Ok(())
     }
 
-    /// The catalog writes one row message stands for: none for a table
-    /// the catalog does not declare, two for a primary-key change.
+    /// The writes one row message stands for: none for an unknown table, two for a key change.
     #[allow(clippy::too_many_lines)]
     fn writes_of(
         &self,
@@ -322,8 +261,7 @@ impl Decoder {
         }
     }
 
-    /// The catalog table and column order of relation `oid`, if the feed
-    /// announced it and the catalog declares it.
+    /// The catalog table and column order of relation `oid`, when both are known.
     fn declared(&self, oid: i32) -> Option<(&DbTable, &[Described])> {
         let relation = self.relations.get(&oid)?;
         let table = self.catalog.table(relation.table.as_ref()?.as_str())?;
@@ -331,13 +269,7 @@ impl Decoder {
     }
 }
 
-/// The change feed over one replication slot: the transport half (the
-/// replication connection) and the decoding half (the catalog-driven
-/// decoder and the delivered position), together with an ordinary
-/// connection for a single-threaded driver that polls, or split
-/// ([`PgStream::split`]) so both halves run on a thread of their own
-/// ([`Transport::stream`]) and hand decoded transactions to the engine
-/// over a channel.
+/// The change feed over one slot, either polled on one thread or split so transport and decoding run apart.
 #[cfg(feature = "internals")]
 pub struct PgStream {
     transport: Transport,
@@ -345,18 +277,14 @@ pub struct PgStream {
     client: Client,
 }
 
-/// The replication connection of a change feed on `slot`, and how to
-/// reach the same server on an ordinary connection to ask about the slot.
-/// Nothing in it is tied to a thread: it receives raw replication events
-/// and confirms positions back to the slot.
+/// The replication connection of a feed, with how to reach the same server to ask about the slot.
 pub struct Transport {
     feed: ReplicationClient,
     config: tokio_postgres::Config,
     slot: String,
 }
 
-/// A feed's silence, watched: when it was last heard, and when the server
-/// was last asked about the slot.
+/// A feed's silence: when it was last heard and when the server was last asked.
 struct Watch {
     heard: Instant,
     asked: Instant,
@@ -377,9 +305,7 @@ impl Watch {
         self.heard = Instant::now();
     }
 
-    /// Whether it is time to ask the server about the slot as of `now`:
-    /// nothing heard for [`SILENCE`], and not asked within half of it.
-    /// Asking is noted, so the next is due half a silence later.
+    /// Whether to ask about the slot now, noting the ask so the next is due half a silence later.
     fn due(&mut self, now: Instant) -> bool {
         let due = now.duration_since(self.heard) >= SILENCE
             && now.duration_since(self.asked) >= SILENCE / 2;
@@ -390,31 +316,21 @@ impl Watch {
     }
 }
 
-/// The decoding half of a change feed: raw events in, catalog writes and
-/// the delivered position out.
+/// The decoding half of a feed: raw events in, catalog writes and the delivered position out.
 pub struct Feed {
     decoder: Decoder,
     progress: Position,
 }
 
 impl Transport {
-    /// Open the replication connection to `dsn` on `slot`, streaming
-    /// `publication`, after [`Transport::prepare`]. The slot is never
-    /// created here: one that has gone missing since it was prepared
-    /// would come back at the server's current position and skip every
-    /// change in between, so its absence is an error
-    /// ([`Transport::slot_exists`] tells it apart).
+    /// Opens the replication connection on an existing `slot`, a missing slot being an error since recreating it would skip changes.
     pub async fn open(dsn: &str, slot: &str, publication: &str) -> Result<Self, StorageError> {
         let config: tokio_postgres::Config = dsn.parse()?;
         require_slot(&config, slot).await?;
         Self::connect(config, slot, publication).await
     }
 
-    /// [`Transport::open`], the slot first moved up to `start` when it is
-    /// behind it: the point the first read snapshot was taken at, so that
-    /// nothing the snapshot already holds is streamed, and, after a stop
-    /// on a schema change, the change is not met again. A slot at or past
-    /// `start` is left where it is.
+    /// Opens the feed with the slot first moved up to `start`, so nothing the first snapshot holds is streamed again.
     pub async fn open_from(
         dsn: &str,
         slot: &str,
@@ -427,20 +343,13 @@ impl Transport {
         Self::connect(config, slot, publication).await
     }
 
-    /// Check that the deployment-provided `publication` exists and create
-    /// this process's fresh feed `slot`. Done before the first read snapshot
-    /// is minted, so that the slot holds the log from before that snapshot's
-    /// point. The server never creates publications: that DDL belongs to
-    /// deployment setup and must not race among pods at startup.
+    /// Checks `publication` exists and creates this process's slot before the first snapshot, never creating publications.
     pub async fn prepare(dsn: &str, slot: &str, publication: &str) -> Result<(), StorageError> {
         let config: tokio_postgres::Config = dsn.parse()?;
         prepare_slot(&config, slot, publication).await.map(drop)
     }
 
-    /// Drop only our own permanent slots that PostgreSQL has reported
-    /// inactive for at least `age`. A zero age disables cleanup. PostgreSQL
-    /// added `inactive_since` in version 17; refusing to guess on older
-    /// versions is safer than deleting a slot during a live reconnect.
+    /// Drops our own slots inactive for at least `age`, on Postgres 17 and later only; zero disables it.
     pub async fn cleanup_inactive_slots(dsn: &str, age: Duration) -> Result<(), StorageError> {
         if age.is_zero() {
             return Ok(());
@@ -474,8 +383,7 @@ impl Transport {
                 .await
             {
                 Ok(_) => log::info!("dropped inactive replication slot {slot} after {age:?}"),
-                // A feed may have claimed the slot after the candidate query.
-                // PostgreSQL refuses to drop an active slot; leave it alone.
+                // A feed may have claimed the slot since the query, and Postgres refuses to drop an active one.
                 Err(error) if error.code() == Some(&SqlState::OBJECT_IN_USE) => {
                     log::info!(
                         "inactive replication slot {slot} became active during cleanup; keeping it"
@@ -500,8 +408,7 @@ impl Transport {
             .is_some())
     }
 
-    /// Drop `slot`, ending the walsender holding it first (the drop is
-    /// retried while it lets go).
+    /// Drops `slot`, ending the walsender holding it first.
     pub async fn drop_slot_only(dsn: &str, slot: &str) -> Result<(), StorageError> {
         let config: tokio_postgres::Config = dsn.parse()?;
         let client = super::open(&config, &tokio::runtime::Handle::current()).await?;
@@ -547,11 +454,7 @@ impl Transport {
         })
     }
 
-    /// Whether a walsender still holds the slot, asked on a fresh
-    /// connection (one kept from before could be as dead as the feed).
-    /// While this replication connection lives the answer is yes; no
-    /// answer within [`ASK_WAIT`], or a server that cannot be reached,
-    /// counts as yes too, since it proves nothing.
+    /// Whether a walsender still holds the slot, asked on a fresh connection, no answer counting as yes.
     async fn slot_is_held(&self) -> bool {
         let asked = tokio::time::timeout(ASK_WAIT, async {
             let client = super::open(&self.config, &tokio::runtime::Handle::current()).await?;
@@ -586,17 +489,7 @@ impl Transport {
             .update_applied_lsn(pgwire_replication::Lsn(crate::sync::pg::lsn::wal(at)));
     }
 
-    /// Run until `out` has no receiver or the connection ends: decode
-    /// every event as it arrives through `feed`, confirm the position it
-    /// brought to the slot, and send each transaction on (its writes, its
-    /// position and the feed's progress, once per commit). Once every `every` the engine is told
-    /// the feed's position without a transaction to carry it
-    /// ([`Committed::mark`]): that is how it learns of a keepalive, and
-    /// what lets a snapshot minted while nothing was being written become
-    /// current. A dropped connection ends the run quietly (the caller
-    /// reopens the slot), and so does one that has gone silent while the
-    /// server no longer holds the slot for it (see the module docs); a
-    /// decoding failure ends it with the error.
+    /// Streams until `out` closes or the connection ends, confirming positions and sending a position mark every `every`.
     #[cfg(feature = "internals")]
     pub async fn stream(
         self,
@@ -609,9 +502,7 @@ impl Transport {
             .await
     }
 
-    /// Like [`Transport::stream`], but also returns when `shutdown` is set.
-    /// This lets graceful shutdown stop the replication connection before
-    /// the permanent slot is removed.
+    /// [`Transport::stream`], also returning when `shutdown` is set so the connection closes before the slot is removed.
     pub async fn stream_with_shutdown(
         mut self,
         every: Duration,
@@ -675,8 +566,7 @@ impl Transport {
     }
 }
 
-/// Require `publication` and create this process's new `slot` (see
-/// [`Transport::prepare`]); the ordinary connection used.
+/// Requires `publication` and creates `slot`, returning the connection used.
 async fn prepare_slot(
     config: &tokio_postgres::Config,
     slot: &str,
@@ -713,8 +603,7 @@ async fn prepare_slot(
     Ok(client)
 }
 
-/// An ordinary connection at `config`, once `slot` is known to exist
-/// there; an error naming it when it does not.
+/// An ordinary connection once `slot` is known to exist, or an error naming it.
 async fn require_slot(config: &tokio_postgres::Config, slot: &str) -> Result<Client, StorageError> {
     let client = super::open(config, &tokio::runtime::Handle::current()).await?;
     let exists = client
@@ -731,10 +620,7 @@ async fn require_slot(config: &tokio_postgres::Config, slot: &str) -> Result<Cli
     }
 }
 
-/// Move `slot` up to `to` when its confirmed position is behind it,
-/// first ending a walsender still holding it (one left by an earlier
-/// process; the server itself holds the slot on no other connection
-/// while it opens the feed). A slot at or past `to` is left alone.
+/// Moves `slot` up to `to` when behind it, ending any walsender an earlier process left holding it.
 async fn advance_slot(client: &Client, slot: &str, to: Position) -> Result<(), StorageError> {
     let mut attempts = 0;
     loop {
@@ -821,8 +707,7 @@ impl Feed {
         }
     }
 
-    /// A decoder for `catalog`, at position zero until the first event,
-    /// hearing of no schema change.
+    /// A decoder for `catalog`, at position zero until the first event.
     #[cfg(feature = "internals")]
     pub fn new(catalog: Arc<Catalog>) -> Self {
         Feed {
@@ -837,11 +722,7 @@ impl Feed {
         self.decoder.catalog()
     }
 
-    /// Absorb one raw event: a keepalive or a commit moves the position,
-    /// and a commit also yields the transaction it closes. A keepalive
-    /// that arrives inside a transaction names a location below that
-    /// transaction's commit record, so the position never runs ahead of a
-    /// commit still to come.
+    /// Takes one raw event, a keepalive or commit moving the position and a commit yielding its transaction.
     pub fn absorb(&mut self, event: ReplicationEvent) -> Result<Option<Transaction>, StorageError> {
         if let ReplicationEvent::KeepAlive { wal_end, .. } = &event {
             self.progress = self.progress.max(position(*wal_end));
@@ -861,9 +742,7 @@ impl Feed {
 
 #[cfg(feature = "internals")]
 impl PgStream {
-    /// Open the feed of `slot` at `dsn`, streaming `publication` and
-    /// decoding with `catalog`; the slot and the publication are created
-    /// first when missing ([`Transport::prepare`]).
+    /// Opens the feed of `slot`, creating the slot first when missing.
     #[cfg(feature = "internals")]
     pub async fn open(
         dsn: &str,
@@ -900,18 +779,7 @@ impl PgStream {
         Ok(())
     }
 
-    /// Collect every write the feed delivers up to where the server's log
-    /// is right now, with the position the feed reached: every
-    /// transaction whose commit had been acknowledged before the call is
-    /// in the batch. The server is asked where its log ends (the flushed
-    /// end on a primary, the replayed end on a standby; a read, nothing is
-    /// written) and the feed is consumed until a commit or a keepalive
-    /// says it has been delivered that far; fails if that takes longer
-    /// than [`POLL_WAIT`]. A batch carries writes only: a poller is a
-    /// tool for tests and the bench over a feed that hears of no schema
-    /// change ([`PgStream::open`]); the schema changes a feed opened with
-    /// [`PgStream::open_with`] hears travel with its transactions
-    /// ([`Transport::stream`]), not with a batch.
+    /// Collects every write up to where the server's log ends now, within [`POLL_WAIT`], for tests and the benchmark.
     #[cfg(feature = "internals")]
     pub async fn poll(&mut self) -> Result<Batch, StorageError> {
         let target = server_position(&self.client).await?;
@@ -943,9 +811,7 @@ impl PgStream {
         })
     }
 
-    /// Run on one thread until `commands` has no receiver or the
-    /// connection ends: [`Transport::stream`], each transaction and each
-    /// position mark going out as one [`Command::Transaction`].
+    /// Streams on one thread, each transaction and position mark sent as a [`Command::Transaction`].
     #[cfg(feature = "internals")]
     pub async fn run<Q>(self, every: Duration, commands: mpsc::Sender<Command<Q>>) {
         let (transport, mut feed) = self.split();
@@ -972,10 +838,7 @@ impl PgStream {
     }
 }
 
-/// Where the server's log ends right now, on the scale the feed's
-/// positions are on: the flushed end on a primary (a transaction is
-/// acknowledged once its commit record is flushed, and the feed is sent
-/// flushed log only), the replayed end on a standby.
+/// Where the server's log ends now: the flushed end on a primary, the replayed end on a standby.
 #[cfg(feature = "internals")]
 async fn server_position(client: &Client) -> Result<Position, StorageError> {
     let row = client
@@ -993,10 +856,7 @@ fn position(lsn: pgwire_replication::Lsn) -> Position {
     Position(u128::from(lsn.as_u64()))
 }
 
-/// The replication connection's settings, taken from the SQL connection's
-/// (`tokio-postgres` cannot open a replication connection itself). Plain
-/// TCP or a Unix socket, no TLS; standby feedback once a second.
-/// The session writes dates as ISO in UTC and floats exactly, whatever the server's defaults, since the feed reads their text.
+/// The replication settings taken from the SQL connection's, with ISO UTC dates and exact floats since the feed reads text.
 fn replication_config(
     config: &tokio_postgres::Config,
     slot: &str,
@@ -1024,8 +884,7 @@ fn replication_config(
 /// The settings the feed's text forms are read under ([`super::text::timestamp`]).
 const FEED_SESSION: &str = "-c datestyle=ISO -c timezone=UTC -c extra_float_digits=1";
 
-/// The primary key of a decoded row image, laid out on the table's
-/// shared key schema.
+/// The primary key of a decoded image on the table's shared key schema.
 fn key_of(row: &DataFrameRow, table: &DbTable) -> DataFrameKey {
     DataFrameKey::with_schema(
         table.key_schema().clone(),
@@ -1037,26 +896,16 @@ fn key_of(row: &DataFrameRow, table: &DbTable) -> DataFrameKey {
     )
 }
 
-/// Row images decoded with a column PostgreSQL sent as unchanged, left
-/// out ([`image`]); counted on that branch alone, so a whole image costs
-/// nothing.
+/// Row images decoded with a column left out as unchanged, counted only on that branch.
 static PARTIAL_IMAGES: AtomicU64 = AtomicU64::new(0);
 
-/// How many row images the feed has decoded with a column left out as
-/// unchanged ([`RowData::partial`]).
+/// How many row images the feed decoded with a column left out as unchanged.
 #[cfg(feature = "internals")]
 pub fn partial_images() -> u64 {
     PARTIAL_IMAGES.load(Ordering::Relaxed)
 }
 
-/// A decoded tuple as a row image of `table`: each value converted by the
-/// column's declared type (a `json` column's stored text rewritten into
-/// the standard form first), columns the catalog does not declare
-/// skipped, declared columns the relation lacks `NULL`, so every image
-/// carries every column. The one exception is a column PostgreSQL sent
-/// as unchanged (a large value an update did not touch): it is left out,
-/// and the image is marked partial ([`RowData::partial`]) so that the
-/// engine never holds or sends it as the whole row.
+/// A decoded tuple as a whole row image of `table`, marked partial when Postgres left a large unchanged value out.
 fn image(
     table: &DbTable,
     columns: &[Described],
