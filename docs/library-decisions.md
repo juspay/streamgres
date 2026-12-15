@@ -287,6 +287,7 @@ Brought in, because the library cannot run without them:
 | The publication check refuses partition names, row filters and column lists; unlogged tables are left out (from main's #48) | A partitioned table's result never changed, a filtered table was held incomplete, and an unlogged table made `start()` fail for good. |
 | Exact times (from main's #43) | Timestamps were held as milliseconds, so ordering and equality below a millisecond were wrong, and one `timestamp 'infinity'` kept its table from ever loading. Dates and times are now served from memory. |
 | The feed reads a `float4` as the `float4` its text names | Its shortest text widened as a `float8` named a different number, so every read of the column fell back after the first write. |
+| A window refills when held rows worsen in place past its frontier | Only a removal asked for a refill, so updates pushing rows down could leave a `LIMIT` query showing rows past better ones still in storage, answered from memory with no read out. Every shown top-`L` is now asserted exact whenever no read is out. |
 | `sync::pg::binary` for the exact types only | Decodes binds and encodes rows. |
 | Exact `numeric` (from main's #43) | A decimal literal is `numeric`, as in Postgres, so `= 0.3` no longer matched `0.30000000000000001` from memory; numeric results are served from memory instead of falling back. |
 | `log_debug!` in the engine-only build | Fallback reads log at debug level. |

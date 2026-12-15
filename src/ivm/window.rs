@@ -836,14 +836,14 @@ impl Window {
         Some((limit, Some(threshold)))
     }
 
-    /// Whether at least `wanted` settled rows lie strictly inside the
-    /// frontier, where every matching row of storage is known to be held
-    /// (every settled row does when storage is exhausted). The rows inside
-    /// the frontier are a prefix of the entries, found by binary search; a
-    /// page counts the admitted ones among them, stopping at `wanted`. A
-    /// held row whose value worsened in place past the frontier keeps its
-    /// slot but is not among them: storage may hold better rows that were
-    /// never fetched.
+    /// Whether at least `wanted` settled rows lie at or inside the
+    /// frontier: every matching row of storage strictly inside it is held,
+    /// and an unheld row tying it is as good as a held one (every settled
+    /// row counts when storage is exhausted). Those rows are a prefix of
+    /// the entries, found by binary search; a page counts the admitted ones
+    /// among them, stopping at `wanted`. A held row whose value worsened in
+    /// place past the frontier keeps its slot but is not among them:
+    /// storage may hold better rows that were never fetched.
     fn covers(&self, wanted: usize) -> bool {
         let Some(frontier) = &self.frontier else {
             return self.settled() >= wanted;
@@ -851,7 +851,7 @@ impl Window {
         let order = &self.order;
         let inside = self
             .entries
-            .partition_point(|(value, _)| is_worse(frontier, value, order));
+            .partition_point(|(value, _)| !is_worse(value, frontier, order));
         match &self.page {
             None => inside >= wanted,
             Some(page) => {
@@ -884,6 +884,11 @@ impl Window {
             }
             None => self.settled() <= self.user_limit || !self.covers(self.user_limit),
         }
+    }
+
+    /// Whether the best `L` held rows are a best `L` of storage, for a window that is not a page with no read out.
+    pub(super) fn exact(&self) -> bool {
+        self.frontier.is_none() || self.covers(self.user_limit)
     }
 
     /// Record that a landed refill tagged `added` new rows: none means
@@ -1476,9 +1481,10 @@ impl SingleTableIVM {
     /// Window bookkeeping for one impacted subscription after a routed
     /// write: track the row's arrival/departure in the window (a page
     /// makes an arrival a candidate), evict past capacity, ask for a
-    /// refill when a removal drained the buffer to the user's limit, and
-    /// republish the boundary. A no-op for subscriptions without a
-    /// window.
+    /// refill when the buffer drained to the user's limit or fewer than
+    /// the limit of its rows lie inside the frontier (a removal, or held
+    /// rows worsening in place past it), and republish the boundary. A
+    /// no-op for subscriptions without a window.
     pub(super) fn maintain_window(
         &mut self,
         sub: SubId,
@@ -1487,27 +1493,24 @@ impl SingleTableIVM {
         matches_after: bool,
         present_before: bool,
     ) -> Vec<SingleTableUpdate> {
-        let drained = {
-            let Some(window) = self.windows.get_mut(&sub) else {
-                return Vec::new();
-            };
-            if present_before {
-                window.remove(key);
-            }
-            if matches_after {
-                let row = row_image.expect("matches_after implies a row image");
-                let value = window.order_value(row);
-                window.insert(value, key.clone());
-                window.enroll(key);
-            }
-            present_before && !matches_after && window.needs_refill()
+        let Some(window) = self.windows.get_mut(&sub) else {
+            return Vec::new();
         };
+        if present_before {
+            window.remove(key);
+        }
+        if matches_after {
+            let row = row_image.expect("matches_after implies a row image");
+            let value = window.order_value(row);
+            window.insert(value, key.clone());
+            window.enroll(key);
+        }
         let table = match self.select_queries.get(&sub) {
             Some(query) => query.table.clone(),
             None => return Vec::new(),
         };
         let ops = self.evict_overflow(sub);
-        if drained {
+        if self.windows.get(&sub).is_some_and(Window::needs_refill) {
             self.refill(sub);
         }
         self.sync_boundary(sub);
@@ -1537,6 +1540,12 @@ impl SingleTableIVM {
     ) -> Vec<DataFrameOperation> {
         let (previous, current) = match self.windows.get_mut(&sub) {
             Some(window) => {
+                assert!(
+                    window.is_page()
+                        || window.exact()
+                        || self.pending.get(&sub).is_some_and(|count| *count > 0),
+                    "a window shows a top L that is not storage's"
+                );
                 let current = window.shown_prefix();
                 let previous = std::mem::replace(&mut window.shown, current.clone());
                 (previous, current)

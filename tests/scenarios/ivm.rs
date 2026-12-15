@@ -984,6 +984,48 @@ fn limit_window_admits_evicts_and_refills() {
     assert_eq!(ivm.engine().stats().window_refills, refills);
 }
 
+/// Held rows that worsen in place past the frontier leave fewer than the
+/// limit inside it, so the page must refill rather than show rows past
+/// better ones storage still holds.
+#[test]
+fn window_refills_when_held_rows_worsen_past_the_frontier() {
+    let tickets = table("tickets");
+    let storage = Rc::new(MemoryStorage::new());
+    let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+    let names = Names::default();
+    for id in 1..=8 {
+        storage.apply(&insert(&tickets, id, &[("points", (id * 10).into())]));
+    }
+    let windowed = SingleTableReadQuery::new(
+        tickets.name.clone(),
+        Where::AND(vec![]),
+        OrderBy::new("points", Order::ASC),
+        2,
+    );
+    names.register(&mut ivm, "w", windowed);
+    let writes = [
+        delete(&tickets, 3),
+        update(&tickets, 1, &[("points", 999.into())]),
+        update(&tickets, 2, &[("points", 998.into())]),
+    ];
+    for write in writes {
+        storage.apply(&write);
+        ivm.incremental_update(&write);
+    }
+    let mut shown: Vec<i64> = ivm
+        .engine()
+        .rows_for(names.id("w"))
+        .unwrap()
+        .into_keys()
+        .map(|key| match key.pkey_value["id"] {
+            Value::Int(id) => id,
+            ref other => panic!("an int key, got {other:?}"),
+        })
+        .collect();
+    shown.sort_unstable();
+    assert_eq!(shown, vec![4, 5], "40 and 50 are the best two in storage");
+}
+
 /// `replace_query` leaves the filter ahead of the held rows until the
 /// caller's fetch lands. A twin registering meanwhile is served what the
 /// subscription holds so far and joins the read, which lands into both.
