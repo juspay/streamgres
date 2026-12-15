@@ -1044,6 +1044,7 @@ impl MultiTableIVM {
 
     /// The layer with `limit` as the most rows one batch of a page reads
     /// ([`SingleTableIVM::with_row_limit`]).
+    #[cfg(feature = "internals")]
     pub fn with_row_limit(mut self, limit: usize) -> Self {
         self.single = self.single.with_row_limit(limit);
         self

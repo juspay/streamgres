@@ -31,7 +31,7 @@ use super::{Feed, Keepalive, PgStorage, Transport};
 use crate::ivm::MultiTableIVM;
 use crate::model::{Catalog, MultiTableReadQuery, Position};
 use crate::shutdown::Shutdown;
-use crate::sync::{Command, Event, Runtime, Service, Sources, Transaction};
+use crate::sync::{Command, Event, Runtime, Service, Transaction};
 
 /// How the engine side reaches its database.
 ///
@@ -294,20 +294,11 @@ pub async fn start(
             .with_read_connections(settings.read_connections)
             .with_read_idle_connections(settings.read_idle_connections)
             .with_read_timeout(settings.read_timeout);
-    let pg = Arc::new(pg);
     let (feed, feed_handle) =
         spawn_feed(settings.clone(), catalog.clone(), pg.first_position(), shutdown)?;
-    let cached = Sources::cached_from_env();
-    let storage = Rc::new(Sources::new(pg.clone(), catalog.clone(), cached.clone()));
-    if !cached.is_empty() {
-        let rows = storage
-            .warm()
-            .await
-            .map_err(|error| format!("warming the memory tables: {error}"))?;
-        log::info!("memory tables warmed with {rows} rows");
-    }
+    let storage = Rc::new(pg);
     let (sink, events) = mpsc::unbounded_channel();
-    let engine = MultiTableIVM::new().with_row_limit(super::read_row_limit());
+    let engine = MultiTableIVM::new();
     let (service, commands) = Service::new(engine, storage, sink);
     let service = if settings.settle_reports {
         service.with_settle_reports()

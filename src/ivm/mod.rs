@@ -141,8 +141,7 @@ pub use update::Target;
 #[cfg(feature = "internals")]
 pub use window::{PAGE_FIRST_BATCH, PAGE_ROUNDS, PageSpec};
 
-/// The most rows one batch of a page reads when no other limit is set:
-/// the same number the server's `STREAMGRES_ROW_LIMIT` defaults to.
+/// The most rows one storage read may bring back before it is refused, and one batch of a page reads: a query without a `LIMIT` over a large table would otherwise be held whole.
 pub const DEFAULT_ROW_LIMIT: usize = 100_000;
 
 use std::collections::{BTreeSet, HashMap};
@@ -283,6 +282,7 @@ impl SingleTableIVM {
     /// The engine with `limit` as the most rows one batch of a page
     /// reads: the storage's row limit, so that no read is sized past what
     /// it would refuse.
+    #[cfg(feature = "internals")]
     pub fn with_row_limit(mut self, limit: usize) -> Self {
         self.row_limit = limit.max(1);
         self

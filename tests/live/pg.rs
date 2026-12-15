@@ -24,7 +24,7 @@ use streamgres::SessionError;
 use streamgres::sync::pg::connections::Session;
 use streamgres::sync::pg::{PgStorage, PgStream};
 use streamgres::sync::{
-    Command, Event, Position, Runtime, Service, Sources, Storage, SubId, Transaction,
+    Command, Event, Position, Runtime, Service, Storage, SubId, Transaction,
 };
 
 /// The database under test, if any.
@@ -382,11 +382,7 @@ fn registration_behind_open_snapshot() {
     });
 }
 
-/// The asynchronous service end to end, with the users table mirrored in
-/// memory: the poller feeds commands, the service warms the mirror, runs
-/// reads (the join's narrowed reads inline) and pushes per-client deltas;
-/// a client frame built from the deltas alone converges to what Postgres
-/// holds, and the mirror follows the stream.
+/// The asynchronous service end to end: the poller feeds commands, the service runs reads (the join's narrowed reads inline) and pushes per-client deltas, and a client frame built from the deltas alone converges to what Postgres holds.
 #[test]
 fn service_streams_end_to_end() {
     let Some(dsn) = dsn() else { return };
@@ -397,16 +393,11 @@ fn service_streams_end_to_end() {
         let mut stream = PgStream::open(&dsn, &names.slot, &names.publication, catalog.clone())
             .await
             .expect("open stream");
-        let pg = Arc::new(
+        let sources = Rc::new(
             PgStorage::connect(&dsn, catalog.clone())
                 .await
                 .expect("connect"),
         );
-        let sources = Rc::new(Sources::new(
-            pg,
-            catalog.clone(),
-            [TableName::from(names.users.as_str())],
-        ));
         let (events_tx, mut events) = mpsc::unbounded_channel();
         let (service, commands) = Service::new(MultiTableIVM::new(), sources.clone(), events_tx);
         let service = spawn_local(service.run());
@@ -436,11 +427,6 @@ fn service_streams_end_to_end() {
                 "the stream never passed the first alias"
             );
         }
-        assert_eq!(
-            sources.warm().await.expect("warm"),
-            2,
-            "both users mirrored"
-        );
         let poller = spawn_local(stream.run(Duration::from_millis(50), commands.clone()));
 
         commands
@@ -526,13 +512,6 @@ fn service_streams_end_to_end() {
                 "client frames did not converge: main {main:?} vs {expected_main:?}, users {users:?} vs {expected_users:?}"
             );
         }
-        let mirrored = sources.memory().rows(&SingleTableReadQuery::new(
-            names.users.as_str(),
-            Where::AND(vec![]),
-            OrderBy::new("id", Order::ASC),
-            u32::MAX,
-        ));
-        assert_eq!(mirrored.len(), 3, "the mirror absorbed the late user");
         poller.abort();
         drop(commands);
         let runtime = service.await.expect("service");
@@ -943,13 +922,13 @@ fn an_idle_feed_brings_the_first_snapshot_into_use() {
         let stream = PgStream::open(&dsn, &names.slot, &names.publication, catalog.clone())
             .await
             .expect("open stream");
-        let pg = Arc::new(
+        let pg = Rc::new(
             PgStorage::connect(&dsn, catalog.clone())
                 .await
                 .expect("connect")
                 .with_rotation(Duration::from_millis(100)),
         );
-        let storage = Rc::new(Sources::new(pg.clone(), catalog.clone(), Vec::new()));
+        let storage = pg.clone();
         let (events_tx, mut events) = mpsc::unbounded_channel();
         let (service, commands) = Service::new(MultiTableIVM::new(), storage, events_tx);
         let running = spawn_local(service.run());

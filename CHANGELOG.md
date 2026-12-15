@@ -13,6 +13,7 @@
 - `Config::max_lag` (default 2 s): how far behind Postgres memory may be and still answer.
 
 - Logs go through the `log` crate instead of straight to stderr, so the application's logger decides which are kept.
+- Environment variables no longer change the library: the per-query row limit is 100,000 whatever `STREAMGRES_ROW_LIMIT` says, and `STREAMGRES_MEMORY_TABLES` no longer mirrors tables in memory.
 - A `json` value is returned as stored and a `jsonb` number keeps its scale (`2.50`), as Postgres returns them.
 
 ### Removed
