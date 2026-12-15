@@ -1,42 +1,23 @@
 # Contributing to Streamgres
 
-Thanks for your interest in improving Streamgres. This guide covers how to set
-up a development environment, what a pull request needs before it is merged,
-and the conventions the code follows.
+- **Bugs:** open an issue with the query, the write that produced the wrong answer, what you expected and what you saw. A failing test is the best report.
+- **Larger changes:** open an issue to discuss the design first; always for the types in `src/model/`, which are index keys throughout the engine.
+- **Security issues:** report them privately through GitHub's private vulnerability reporting, not in a public issue.
 
-## Before you start
+Before writing code, read [docs/design.md](docs/design.md) for how the library works and [docs/style.md](docs/style.md) for how its code is written. [docs/decisions.md](docs/decisions.md) records why it behaves as it does.
 
-- **Bugs:** open an issue with the query (or client call) involved, the write
-  that produced the wrong result, what you expected and what you saw. A failing
-  test is the best bug report.
-- **Features and larger changes:** open an issue to discuss the design first.
-  This is required for changes to the model types in `src/model/`. They are
-  index keys throughout the engine, so a change to them ripples everywhere.
-- **Small fixes** (typos, docs, an obvious bug with a test) can go straight to
-  a pull request.
-- **Security issues:** please do not open a public issue. Report them
-  privately to the maintainers through GitHub's private vulnerability
-  reporting on this repository.
+## Build and test
 
-## Development setup
-
-You need:
-
-- Rust **1.88+** (CI builds with 1.89.0)
-- PostgreSQL with `wal_level = logical` for the live tests
-- Node.js 22 for the scripts in `scripts/` (optional)
-
-Build and test:
+You need Rust 1.88 or newer, and PostgreSQL with `wal_level = logical` for the live tests.
 
 ```bash
-cargo build
-cargo test --all-features            # unit and scenario tests
-cargo clippy --all-targets --all-features -- -D warnings
-cargo run --release --features internals --bin bench     # benchmarks
+cargo fmt --all --check
+cargo clippy --lib -- -D warnings                                  # dead code shows here
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --all-features
 ```
 
-The tests against a real PostgreSQL run when `STREAMGRES_PG_DSN` is set and
-report themselves skipped otherwise. To run them the way CI does:
+The live tests run when `STREAMGRES_PG_DSN` is set and report themselves skipped otherwise:
 
 ```bash
 docker run -d --name pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17 \
@@ -46,86 +27,22 @@ STREAMGRES_PG_DSN=postgresql://postgres:postgres@localhost:5432/postgres \
   cargo test --release --all-features
 ```
 
-## What CI checks
+CI runs all of the above against PostgreSQL 17 on every pull request, with `--locked`, so commit `Cargo.lock` with any dependency change. It also runs the engine benchmark on your branch and the base branch; a change to the write path should come with the numbers from `cargo run --release --features internals --bin bench`, and a regression needs an explanation.
 
-Every pull request runs:
+## Where tests go
 
-| Job | What it runs |
-| --- | --- |
-| Lints | `cargo clippy --all-targets --locked`, with default and with all features, `-D warnings` |
-| Tests | `cargo test --release --locked --workspace --all-features` against PostgreSQL 17 |
-| Benchmark | `bench` on your branch and the base branch, five alternating rounds, compared by `scripts/bench-compare.py` |
-
-Run at least the lints and tests locally before pushing. `--locked` means
-`Cargo.lock` must be up to date. If you add or change a dependency, commit the
-lock file with it.
-
-`cargo fmt --check` is not enforced, because some older files predate the
-formatter's current rules. Format the code you write, but do not reformat
-unrelated files in the same pull request.
-
-## Where changes go
-
-| Area | Path | Notes |
-| --- | --- | --- |
-| What a filter matches | `src/ivm/predicate.rs` | Add a test alongside the change |
-| Routing index | `src/ivm/index.rs`, `src/ivm/columns.rs` | Expect the benchmark counters to move; say how in the PR |
-| Windows (`ORDER BY` / `LIMIT`) | `src/ivm/` | |
-| Joins | `src/ivm/multi.rs` | |
-| Snapshot reads, change feed | `src/sync/`, `src/sync/pg/` | Cover with `tests/live/pg.rs` or `tests/scenarios/sync_interleaving.rs` |
-| SQL parser | `src/parser/` | |
-| Model types | `src/model/` | Open an issue first |
-
-### Tests
-
-- Every behaviour change comes with a test that fails without it.
-- Where a test goes:
-  - `src/<module>_tests.rs` (or `tests.rs` in a module's folder): unit tests that need the module's private items, declared by one `#[cfg(test)] mod tests;` line in the module.
-  - `tests/unit/`: unit tests that need only the public API, at the same path as the module they test.
-  - `tests/scenarios/`: engine behaviour on in-memory storage (`ivm.rs`, `multi_table.rs`, `gated_pages.rs`, `schema_changes.rs`, ...).
-  - `tests/live/`: anything that touches PostgreSQL, snapshots or the change feed (`pg.rs`, `library*.rs`, `diesel_*.rs`); skipped without `STREAMGRES_PG_DSN`.
-  - `tests/perf/`: ignored tests that print timings.
-  - `tests/support/`: helpers the test binaries share.
-- `tests/conformance/` is a suite of production-application queries.
-  A change that makes one of them fail or get refused needs a
-  reason in the pull request.
-
-### Performance
-
-The engine's main claim is that write cost does not grow with the number of
-subscriptions. If your change touches the write path, run the benchmark before
-and after and include the numbers in the pull request. A regression in the CI
-comparison needs an explanation.
-
-## Code style
-
-- A `//!` block at the top of every file, saying what the file is for.
-- `///` on every function and type.
-- No comments inside function bodies. If a block needs explaining, move it
-  into a named function and document that.
-- Comments explain *why*, not *what*. Write in full sentences.
-- Avoid new `unsafe`. Where it is unavoidable, explain why it is sound in the
-  pull request.
-- Data from a client or from PostgreSQL can be malformed. Return an error for
-  it rather than panicking.
+- `src/<module>_tests.rs`: tests that need a module's private items.
+- `tests/unit/`: tests of one module through its public items, at the module's path.
+- `tests/scenarios/`: engine behaviour on in-memory storage.
+- `tests/live/`: anything touching PostgreSQL, snapshots or the change feed.
+- `tests/conformance/`: production application queries; a change that makes one fail or be refused says why in its pull request.
 
 ## Pull requests
 
-- Keep each pull request to one change. Refactors and behaviour changes go in
-  separate pull requests.
-- Write the description for a reviewer who hasn't seen the issue: what
-  changed, why, and how you tested it. Include benchmark numbers when relevant.
-- Commit messages: a short imperative summary line (for example, "Refill
-  windows from the buffer on delete"), then a body explaining why if it isn't
-  obvious.
-- Make sure CI is green. A maintainer will review, may ask for changes, and
-  merges once approved.
+- One change per pull request; refactors and behaviour changes go separately.
+- Describe what changed, why, and how it was tested, for a reviewer who has not seen the issue.
+- Commit messages: a short imperative summary, then the why when it is not obvious.
 
 ## License
 
-Streamgres is licensed under the [Apache License, Version 2.0](LICENSE). Unless
-you say otherwise, any contribution you submit is licensed under the same
-terms, as section 5 of the licence provides.
-
-Code ported from other Apache-2.0 projects must keep its original attribution
-comments.
+Streamgres is licensed under the [Apache License, Version 2.0](LICENSE). Unless you say otherwise, a contribution you submit is licensed under the same terms, as section 5 of the license provides. Code ported from other Apache-2.0 projects keeps its original attribution.

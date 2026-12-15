@@ -297,13 +297,13 @@ Brought in, because the library cannot run without them:
 
 | Change | Why |
 |---|---|
-| `server` feature (default off) | The default build is the library: the engine without axum, WebSockets, the profiler or jemalloc. `--features server` adds the server and its binaries. |
+| The server removed; it lives on `main` | The library is the engine without axum, WebSockets, the profiler or jemalloc; the server's telemetry, text parser, watched tables and environment settings went with it. |
 | Opaque `Position` (`u128`); `sync::pg::Lsn` holds WAL locations | The cache and runtime order by position, not by Postgres's `X/Y`. Postgres logs still print `X/Y`. |
 | Columns carry `type_oid`, `element_oid`, `collation`, `enum_type`; tables their declared order | Encoding rows for Diesel, the exactness check, `SELECT *` order. |
-| `parse_select` and prepared statements | Parses ORM `SELECT`s with binds. The Zero parser's tests are unchanged and pass. |
-| Settle reports (`Event::Unsettled`, opt-in) | The cache never answers from rows a storage read is still filling. Off for the server. |
+| `parse_select` and prepared statements | Parses ORM `SELECT`s with binds. |
+| Settle reports (`Event::Unsettled`) | The cache never answers from rows a storage read is still filling. |
 | Tables quoted part by part (`"schema"."table"`) | Tables outside `public` could not be read at all. |
-| Schema changes restart the library's engine instead of a DDL trigger (section 5) | The library needs no event trigger, which only a superuser can install. The server keeps its trigger. |
+| Schema changes restart the library's engine instead of a DDL trigger (section 5) | The library needs no event trigger, which only a superuser can install. |
 | Kept queries register again after every engine restart | A restart, from a schema change or a crash, does not leave every query cold. |
 | The publication check refuses partition names, row filters and column lists; unlogged tables are left out (from main's #48) | A partitioned table's result never changed, a filtered table was held incomplete, and an unlogged table made `start()` fail for good. |
 | Exact times (from main's #43) | Timestamps were held as milliseconds, so ordering and equality below a millisecond were wrong, and one `timestamp 'infinity'` kept its table from ever loading. Dates and times are now served from memory. |
@@ -314,7 +314,7 @@ Brought in, because the library cannot run without them:
 | `sync::pg::binary` for the exact types only | Decodes binds and encodes rows. |
 | JSON kept as Postgres writes it | It was rewritten into one standard form for comparisons the parser never allows, so a `json` value lost its spelling and a `jsonb` number its scale (`2.50` came back `2.5`). |
 | Exact `numeric` (from main's #43) | A decimal literal is `numeric`, as in Postgres, so `= 0.3` no longer matched `0.30000000000000001` from memory; numeric results are served from memory instead of falling back. |
-| `log_debug!` in the engine-only build | Fallback reads log at debug level. |
+| Logs through the `log` crate | The application's logger decides what is kept; fallback reads log at debug level. |
 | The join planner, its plan cache and Postgres estimates (from main's `client::plan`) | Without it every inner join was driven from its main table, so a join filtered on its joined table read the main table whole and failed past 100,000 rows. |
 
 Left out, for separate PRs:
