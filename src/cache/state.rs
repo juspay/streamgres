@@ -17,7 +17,7 @@ use crate::ivm::{Delta, QueryPart};
 use crate::model::{
     Catalog, DataFrameKey, DataFrameOperation, DataFrameRow, MultiTableReadQuery, Position, SubId,
 };
-use crate::parser::{Bind, Projection, ResultPlan};
+use crate::parser::{Bind, Projection, ResultPlan, Select};
 use crate::shutdown::Shutdown;
 use crate::sync::{Command, Notice};
 
@@ -84,6 +84,8 @@ pub(super) struct Entry {
     pub generation: u64,
     /// Its last read and longest requested ttl, also updated by local hits.
     pub usage: Arc<Usage>,
+    /// Whether a Watch reads it, which keeps it from expiring or being evicted.
+    pub watched: bool,
     /// What `parts` and `projected` weigh, as [`row_bytes`] counts.
     bytes: usize,
 }
@@ -198,6 +200,8 @@ pub(super) struct Shared {
     /// Asked once, when the cache is stopped.
     pub stopping: Shutdown,
     started: Instant,
+    /// The queries watched for `on_change`; taken before the state's lock when both are held.
+    watches: Mutex<super::watch::Registry>,
 }
 
 /// The state's write lock, which bumps the revision as it is released so no reader keeps an answer from before the change.
@@ -254,7 +258,23 @@ impl Shared {
             engine,
             stopping: Shutdown::new(),
             started: Instant::now(),
+            watches: Mutex::new(super::watch::Registry::default()),
         }
+    }
+
+    /// The watched queries, read through a poisoned lock since each change to them completes before release.
+    pub fn watches(&self) -> std::sync::MutexGuard<'_, super::watch::Registry> {
+        self.watches
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The catalog of the running engine.
+    pub fn catalog(&self) -> Option<Arc<Catalog>> {
+        self.read()
+            .running()
+            .ok()
+            .map(|running| running.catalog.clone())
     }
 
     /// The state shared with other readers, read through a poisoned lock since every change completes before release.
@@ -314,6 +334,7 @@ impl Shared {
 
     /// Marks the cache stopped and asks any starting or running engine to stop.
     pub fn stop(&self) {
+        self.watches().close();
         self.write().phase = Phase::Stopped;
         self.stopping.request();
         self.notify();
@@ -465,6 +486,7 @@ impl State {
                 projected: Vec::new(),
                 generation: 0,
                 usage: Arc::new(Usage::new(now, ttl)),
+                watched: false,
                 bytes: metadata_bytes,
             },
         );
@@ -476,6 +498,8 @@ impl State {
         let mut by_age: Vec<(bool, u64, u64)> = self
             .entries
             .iter()
+            // A watched query stays while it has subscribers, whatever it weighs.
+            .filter(|(_, entry)| !entry.watched)
             .map(|(id, entry)| {
                 (
                     entry.usage.ttl.load(Ordering::Relaxed) == u64::MAX,
@@ -506,6 +530,44 @@ impl State {
         let sub = entry.sub?;
         self.by_sub.remove(&sub);
         Some(sub)
+    }
+
+    /// The held rows of each table of `select`'s `FROM`, shared rather than copied.
+    pub fn tables_of(&self, entry: &Entry, select: &Select) -> crate::compose::Tables {
+        select
+            .nodes
+            .iter()
+            .map(|node| {
+                entry
+                    .parts
+                    .get(&node.part)
+                    .map(|rows| rows.values().cloned().collect())
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    /// Marks the entry of `query` watched, so it neither expires nor is evicted.
+    pub fn watch(&mut self, query: &MultiTableReadQuery) {
+        if let Some(entry) = self
+            .by_query
+            .get(query)
+            .and_then(|id| self.entries.get_mut(id))
+        {
+            entry.watched = true;
+        }
+    }
+
+    /// The last Watch of `query` ended, so its ttl counts from `now`.
+    pub fn unwatch(&mut self, query: &MultiTableReadQuery, now: u64) {
+        if let Some(entry) = self
+            .by_query
+            .get(query)
+            .and_then(|id| self.entries.get_mut(id))
+        {
+            entry.watched = false;
+            entry.usage.touch(now, Ttl::Immediate);
+        }
     }
 
     /// Keeps `kept` and its ordering for entry `id` while its rows are still those of `generation` and the budget allows.
@@ -578,8 +640,9 @@ impl State {
                 // Keep a live fill until it completes; drop one that has become stuck.
                 Fill::Pending(since) | Fill::Settling(since, _) => since.elapsed() > stuck,
                 Fill::Ready => {
-                    now.saturating_sub(entry.usage.last_read.load(Ordering::Relaxed))
-                        > entry.usage.ttl.load(Ordering::Relaxed)
+                    !entry.watched
+                        && now.saturating_sub(entry.usage.last_read.load(Ordering::Relaxed))
+                            > entry.usage.ttl.load(Ordering::Relaxed)
                 }
             })
             .map(|(id, _)| *id)
@@ -601,6 +664,7 @@ impl State {
         self.entries
             .values()
             .filter(|entry| match entry.ttl() {
+                _ if entry.watched => true,
                 Ttl::Immediate => false,
                 Ttl::Forever => true,
                 Ttl::After(ttl) => u128::from(entry.idle(now)) < ttl.as_millis(),
@@ -773,8 +837,9 @@ impl State {
             ended.push(sub);
         }
         while self.bytes > config.max_bytes {
+            let before = self.entries.len();
             let evicted = self.evict_oldest((self.entries.len() / 16).max(1));
-            if self.entries.is_empty() && evicted.is_empty() {
+            if self.entries.len() == before {
                 break;
             }
             counters

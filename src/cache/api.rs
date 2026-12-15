@@ -46,6 +46,8 @@ pub enum Error {
     Setup(String),
     /// Streamgres could not start, or has stopped.
     Stopped(String),
+    /// A watched query no longer works on the new schema: a table or column it reads was dropped or changed; the message names it.
+    SchemaChanged(String),
 }
 
 impl std::fmt::Display for Error {
@@ -58,6 +60,7 @@ impl std::fmt::Display for Error {
             Error::Unavailable(reason) => write!(f, "not answered from memory: {reason}"),
             Error::Setup(reason) => write!(f, "not set up: {reason}"),
             Error::Stopped(reason) => write!(f, "stopped: {reason}"),
+            Error::SchemaChanged(reason) => write!(f, "the schema changed: {reason}"),
         }
     }
 }
@@ -414,6 +417,49 @@ impl Streamgres {
             sql,
             ttl: None,
             at: Location::caller(),
+        }
+    }
+
+    /// Watches `sql`: the stream yields its rows once as a snapshot, then only the rows that entered, changed or left, each at the commit it took effect; it waits up to [`Config::read_wait`] for the rows to load.
+    pub async fn on_change(&self, sql: Sql) -> Result<super::Changes, Error> {
+        let deadline = Instant::now() + self.inner.cache.read_wait();
+        let mut changes = self.inner.cache.changes();
+        loop {
+            changes.borrow_and_update();
+            let refusal = match self.subscribe(&sql).await {
+                Ok(subscriber) => return Ok(super::Changes::new(subscriber)),
+                // A watch has no fallback: Postgres cannot send what changed.
+                Err(refusal @ (Refusal::Filling | Refusal::NotReady(_))) => refusal,
+                Err(refusal) => return Err(self.watch_error(refusal)),
+            };
+            if self.inner.cache.stopped() {
+                return Err(Error::Stopped("Streamgres has stopped".into()));
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return Err(self.watch_error(refusal));
+            };
+            match tokio::time::timeout(left, changes.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) | Err(_) => return Err(self.watch_error(refusal)),
+            }
+        }
+    }
+
+    async fn subscribe(&self, sql: &Sql) -> Result<Arc<super::watch::Subscriber>, Refusal> {
+        let reader = self.reader().await?;
+        self.inner.cache.watch(&sql.text, &sql.binds, &reader)
+    }
+
+    /// The error a watch that could not start returns.
+    fn watch_error(&self, refusal: Refusal) -> Error {
+        match refusal {
+            Refusal::Unavailable(why) => Error::Unavailable(why),
+            Refusal::NotReady(why) => Error::NotReady(why),
+            Refusal::Filling => Error::NotReady(format!(
+                "the query's rows were not ready within the read wait, {:?}",
+                self.inner.cache.read_wait()
+            )),
+            Refusal::Unsupported(why) => Error::Unsupported(why),
         }
     }
 

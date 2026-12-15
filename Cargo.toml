@@ -126,6 +126,10 @@ name = "live_library_publication"
 path = "tests/live/library_publication.rs"
 
 [[test]]
+name = "live_library_watch"
+path = "tests/live/library_watch.rs"
+
+[[test]]
 name = "live_diesel_load_live"
 path = "tests/live/diesel_load_live.rs"
 required-features = ["diesel"]

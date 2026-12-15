@@ -41,7 +41,8 @@
 //!
 //! - [`Config`]: the database URL, and optionally the schemas, pool size, memory limit, default ttl and start timeout.
 //! - [`Streamgres`]: [`start`](Streamgres::start), [`load_live`](Streamgres::load_live),
-//!   [`status`](Streamgres::status) and [`shutdown`](Streamgres::shutdown).
+//!   [`on_change`](Streamgres::on_change), [`status`](Streamgres::status) and [`shutdown`](Streamgres::shutdown).
+//! - [`Changes`]: a watched query's [`Event`]s, each a list of [`Change`]s keyed by [`Key`] at a [`Position`].
 //! - [`LoadLive`]: one read, with [`ttl`](LoadLive::ttl) and [`with_trace`](LoadLive::with_trace).
 //! - [`Rows`], [`Row`] and [`Column`]: the answer, each cell in Postgres's binary format.
 //! - [`Trace`] and [`Status`]: who answered a read, and the engine's health.
@@ -58,8 +59,8 @@
 
 mod cache;
 pub use cache::{
-    Column, Config, Error, LoadLive, Op, Param, Row, Rows, Served, SessionError, Sql, Status,
-    Streamgres, Trace, Ttl, WithTrace,
+    Cause, Change, Changes, Column, Config, Error, Event, Key, LoadLive, Op, OwnedRow, Param,
+    Position, Row, Rows, Served, SessionError, Sql, Status, Streamgres, Trace, Ttl, WithTrace,
 };
 mod compose;
 #[cfg(feature = "diesel")]

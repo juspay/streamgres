@@ -10,6 +10,7 @@ mod parse;
 mod reader;
 mod rows;
 mod state;
+mod watch;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -29,6 +30,7 @@ pub use metrics::Status;
 pub(crate) use reader::{CatalogVersion, Reader, ReaderCheck};
 pub(crate) use rows::CachedRows;
 pub use rows::{Column, Row, Rows};
+pub use watch::{Cause, Change, Changes, Event, Key, OwnedRow, Position};
 
 use crate::parser::{Projection, Select};
 use crate::sync::Command;
@@ -413,6 +415,25 @@ impl Cache {
         }
         rows::projected_columns(select, &tables)?;
         Ok(tables)
+    }
+
+    /// A new subscriber of `sql`'s Watch, keeping the query and its Watch; `Filling` while its rows are not exact yet.
+    pub fn watch(
+        &self,
+        sql: &str,
+        binds: &[Bind],
+        reader: &Reader,
+    ) -> Result<Arc<watch::Subscriber>, Refusal> {
+        // Reading it first keeps the query and waits on its fill as a read does.
+        self.answer(sql, binds, reader, None, None)?;
+        let (catalog, version) = self.answer_catalog(reader)?;
+        let select = self
+            .shared
+            .parsed
+            .get_or_parse(sql, binds, &version, &catalog)
+            .map_err(|reason| Refusal::Unsupported(reason.to_string()))?;
+        let tables = self.admit(&select, &catalog, Some(reader))?;
+        watch::subscribe(&self.shared, sql, binds, &select, &version, &tables)
     }
 
     fn answer_catalog(

@@ -184,6 +184,19 @@ impl<'a> Row<'a> {
     }
 }
 
+/// Encodes `values` under `columns` in Postgres's binary format into one buffer the rows share.
+pub(super) fn encode_values(
+    columns: Arc<[CachedColumn]>,
+    values: Vec<Box<[Value]>>,
+) -> Result<Rows, Refusal> {
+    let window = 0..values.len();
+    encode(&CachedRows {
+        columns,
+        all: values.into(),
+        window,
+    })
+}
+
 /// Encodes `rows` in Postgres's binary format into one buffer the rows share.
 pub(super) fn encode(rows: &CachedRows) -> Result<Rows, Refusal> {
     let columns: Arc<[Column]> = rows
@@ -266,6 +279,11 @@ pub(super) struct Projected {
 }
 
 impl Projected {
+    /// Its columns and rows, shared.
+    pub(super) fn parts(&self) -> (Arc<[CachedColumn]>, crate::compose::Values) {
+        (self.columns.clone(), self.rows.clone())
+    }
+
     /// What the projection weighs in the cache's budget.
     pub(super) fn bytes(&self) -> usize {
         self.bytes

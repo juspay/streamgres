@@ -155,11 +155,26 @@ The join layer (`ivm::multi`) registers each node as one single-table part and k
 - Sharing: subscriptions with an identical spec share one tree. Each operation is emitted once, carrying the tree's subscriber list by reference, so a write costs the same for one subscriber or ten thousand.
 - Order: registration runs post-order as reads land. A node registers once the children driving it are live, so it gets its whole set at once. Within a step, driven parts are forwarded before their drivers, so a prune never resurrects a row. An in-place change arrives as a delete and add pair and is diffed per edge, so a kept join value never crosses zero.
 
+## Watching a query
+
+`on_change` keeps a query's rows current for its subscribers and sends each one only what changed.
+
+- One Watch per statement and binds, shared by every subscriber of it. It holds the last view it sent: the query's rows in order, each under its key, at one position.
+- A key is the primary key of each table in the `FROM`, in order, except a table joined on its whole primary key, whose row its parent already names. A count has one row and a constant key. Two rows under one key end the Watch with an error rather than send a change that cannot be told apart. Keys are a versioned byte encoding that never changes once shipped, so they can be stored and compared across replicas.
+- After every step the engine thread checks each Watch: when its entry is ready and its generation moved, it composes the view as a read would, diffs it against the last one by key, and adds the changes to each subscriber's pending set at the cache's position. A settling or loading query is skipped, so no event shows rows that were never exact.
+- A subscriber's pending set holds at most one change per key: a slow subscriber gets one event with the net change since its last one, never a queue. An entry then a leave cancels; a leave then an entry of the same row cancels; a change keeps its oldest old row and newest new one.
+- Rows are encoded when the subscriber takes the event, on its own task, not on the engine thread.
+- The first event is the whole view as entered rows, in the query's order. Each later event continues from the one before (`from` is the last `to`).
+- A watched entry neither expires nor is evicted, and it is carried across an engine restart. After a restart the next view is diffed against the last one sent and marked as a re-sync. An entry that goes missing anyway was refused or stuck, and ends its Watch with an error.
+- The diff costs one composition and one pass over the view per changed commit: O(view), not O(change). The views are kept outside the memory budget.
+- Lock order: the Watch registry, then the cache's state.
+
 ## Modules
 
 | Module | What it holds |
 |---|---|
 | `cache` | The public API, the held entries and their budgets, how a read waits, and the supervisor that runs the engine. |
+| `cache::watch` | `on_change`: the Watches, row keys, the view diff and merging for slow subscribers. |
 | `compose` | Joining, ordering and windowing a query's held rows into one answer. |
 | `parser` | SQL and binds into the engine's query, and what a statement returns. |
 | `model` | Values, rows, tables, queries and positions: what every other module speaks. |

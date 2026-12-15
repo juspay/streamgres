@@ -291,6 +291,7 @@ async fn serve(shared: &Shared, instance: Instance) -> Result<(), String> {
         });
         carried
     };
+    shared.watches().restarted();
     shared.notify();
     log::info!("embedded engine running on {name}");
     rehydrate(shared, carried, &catalog, &commands, &unsubscribe).await?;
@@ -304,6 +305,7 @@ async fn serve(shared: &Shared, instance: Instance) -> Result<(), String> {
                 };
                 let ended = shared.write().absorb(event, config, &shared.counters);
                 shared.notify();
+                super::watch::advance(shared);
                 ended
             }
             sample = source.recv() => {

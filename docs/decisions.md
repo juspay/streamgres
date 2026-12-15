@@ -87,6 +87,35 @@ let cfg: Vec<MerchantConfig> = merchant_config::table
 - The adapter renders the query when the read is awaited, exactly as Diesel would send it. The query's values must be `Send` and live until the read completes.
 - Reads inside a transaction stay on the application's own Diesel connection. Streamgres never sees them.
 
+**Watching a query**
+
+```rust
+let mut changes = sg.on_change(Sql::new("SELECT id, status FROM tickets WHERE desk = $1").bind(desk)).await?;
+while let Some(event) = changes.next().await {
+    for change in &event? {
+        match change {
+            Change::Entered { key, at, row } => { /* … */ }
+            Change::Changed { key, at, old, new } => { /* … */ }
+            Change::Left { key, at, old } => { /* … */ }
+        }
+    }
+}
+```
+
+| Rule | Decision |
+|---|---|
+| First event | The whole view as `Entered` rows in the query's order (`is_snapshot()`). |
+| Later events | Only the rows that entered, changed or left since the event before, each with its key and the commit it took effect at. `from()` is the last event's `to()`. |
+| A slow subscriber | Gets one event with the net change per key since its last one (`txns()` says how many commits it covers); nothing queues. |
+| Left | Means the row left the view, not that it was deleted in Postgres. |
+| Keys | Primary keys of the `FROM`'s tables, skipping one joined on its whole key; a count's one row has a constant key. Stable bytes (`Key::as_bytes`), safe to store. |
+| Replicas | Each replica sends every event: deduplicate on `(key, at)`, and set state rather than count events. |
+| Restart | The engine's next view is diffed against the last one sent and marked `Cause::Resync`. A process restart starts with a fresh snapshot. |
+| Waiting to start | Up to `read_wait` for the rows to load, then `Error::NotReady`; there is no fallback, since Postgres cannot say what changed. |
+| Ends | Dropping `Changes`; `shutdown()` ends every stream with `None`; a refused query or a schema change that breaks the statement ends it with `Error::Unavailable` or `Error::SchemaChanged`. |
+| Retention | A watched query neither expires nor is evicted while it has subscribers; after the last leaves, its ttl counts from then. |
+| Bounds | 10 000 Watches and 10 000 subscribers per Watch; keys up to 4 KiB. |
+
 ## 3. Startup: what is set in `Config`
 
 | Setting | Default | Meaning |
@@ -344,6 +373,7 @@ Left out, for separate PRs:
 - Every reason a read cannot come from memory fails it by default: an engine restart for a schema change (section 5) is a read outage until the engine is back; reads over a budget fail rather than run on Postgres.
 - A schema change is noticed only at the next write to the changed table (section 5).
 - An idle database is ready at start once the server's keepalive passes the latest sample; on PostgreSQL 17 against a primary that took about 0.55 s, measured. Older servers and standbys are not measured.
+- A Watch's last view is kept outside `max_memory`, and each changed commit costs one composition of its view, not of the change.
 - Under asynchronous commit a commit is visible before its WAL is written, so memory may trail Postgres by `max_lag` plus up to three `wal_writer_delay` (600 ms by default). Sampling the insert position instead could stall an idle database, since it can sit past a page header the feed never reaches.
 
 ## 13. Open for review
