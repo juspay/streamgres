@@ -546,12 +546,6 @@ impl Stats {
         Arc::new(Self::new())
     }
 
-    /// Fresh measurements behind a shared handle, using `prefix` for metric names.
-    #[cfg(feature = "server")]
-    pub(crate) fn shared_with_metric_prefix(prefix: String) -> Arc<Self> {
-        Arc::new(Self::with_metric_prefix(prefix))
-    }
-
     /// Make `stats` the process's measurements, reachable from code that
     /// has no handle (the reads pool, the planner); the first call wins.
     pub fn install(stats: &Arc<Self>) {

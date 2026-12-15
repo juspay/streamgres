@@ -166,8 +166,6 @@ the [documentation](https://docs.rs/streamgres).
 ## Feature flags
 
 * `diesel`: `load_live` on Diesel queries. Pins Diesel to `=2.3.14`.
-* `server`: the WebSocket sync server, installed with
-  `cargo install streamgres --features server`.
 
 ## Supported Rust Versions
 

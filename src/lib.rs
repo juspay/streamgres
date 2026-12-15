@@ -49,9 +49,8 @@
 //! # Feature flags
 //!
 //! - `diesel`: `load_live` on Diesel queries, in the `diesel` module. Pins Diesel to `=2.3.14`.
-//! - `server`: the WebSocket sync server and its binaries.
 //!
-//! The other public modules are the engine's internals, used by the server, the benches and the tests. They are
+//! The other public modules are the engine's internals, used by the bench and the tests. They are
 //! hidden from these docs and are not part of the supported API.
 
 mod cache;
@@ -61,9 +60,6 @@ pub use cache::{
 };
 #[cfg(feature = "diesel")]
 pub mod diesel;
-#[cfg(feature = "server")]
-#[doc(hidden)]
-pub mod client;
 mod compose;
 #[doc(hidden)]
 pub mod ivm;
@@ -73,14 +69,8 @@ pub mod log;
 pub mod metric;
 #[doc(hidden)]
 pub mod model;
-#[cfg(feature = "server")]
-#[doc(hidden)]
-pub mod otel;
 #[doc(hidden)]
 pub mod parser;
-#[cfg(feature = "server")]
-#[doc(hidden)]
-pub mod profile;
 #[doc(hidden)]
 pub mod shutdown;
 #[doc(hidden)]

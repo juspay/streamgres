@@ -1,6 +1,6 @@
 # The Streamgres engine
 
-How the engine and the server are put together. The library API is documented on docs.rs and in the README.
+How the engine is put together. The library API is documented on docs.rs and in the README.
 
 A sync engine: clients subscribe to read queries over a WebSocket and
 keep receiving incremental updates to those queries as the underlying
@@ -20,14 +20,8 @@ the views it affects, and each affected view is patched with
 | `ivm` | The engine: query registration, write routing (`search_impacted_queries`), delta computation (`incremental_update`), operation counters — plus the multi-table join layer (`ivm::MultiTableIVM`) and the read requests (`ivm::Fetch`) it records instead of reading storage itself. |
 | `sync` | Running an engine against a source: positions, the asynchronous `sync::Storage` seam, the single-owner `sync::Runtime` that lands reads against the write stream, the two drivers (`sync::Service` answers on an `sync::Event` stream), and PostgreSQL (`sync::pg`, whose `sync::pg::threads` wires feed, storage and driver into one engine side). |
 | `parser` | SQL text → query model: schema-aware parsing against a `parser::Catalog`. |
-| `client` | The client side: the WebSocket server the sync client connects to, the sync protocol, the AST translation, and each client group's view. It drives the engine only through `sync::Service`'s two channels. |
 | `log` | The leveled log the binary and the client side write to. |
-| `stats` | The server's own measurements: per-stage latency histograms and counters, served at `/stats`. |
-| `profile` | Continuous CPU and heap profiling pushed to Pyroscope, when `STREAMGRES_PYROSCOPE_URL` asks for it. |
-
-The demo binary (`src/main.rs`) runs a scripted scenario — SQL text in,
-routed operations out — and prints, per write, which subscriptions were
-found and what the routing cost.
+| `stats` | The engine's counters and per-stage latency histograms. |
 
 # Roadmap
 

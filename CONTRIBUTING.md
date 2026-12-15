@@ -25,17 +25,14 @@ You need:
 - Rust **1.88+** (CI builds with 1.89.0)
 - PostgreSQL with `wal_level = logical` for the live tests
 - Node.js 22 for the scripts in `scripts/` (optional)
-- Docker for the image (optional)
 
 Build and test:
 
 ```bash
 cargo build
-cargo test --all-features            # unit and scenario tests, library and server
+cargo test --all-features            # unit and scenario tests
 cargo clippy --all-targets --all-features -- -D warnings
-cargo run --bin streamgres           # Streamgres demo: every check must end in PASS
-cargo run --release --features server --bin bench     # benchmarks
-cargo run --release --features server --bin load      # the server over the wire: latency, cores, memory (needs STREAMGRES_PG_DSN)
+cargo run --release --bin bench     # benchmarks
 ```
 
 The tests against a real PostgreSQL run when `STREAMGRES_PG_DSN` is set and
@@ -49,19 +46,15 @@ STREAMGRES_PG_DSN=postgresql://postgres:postgres@localhost:5432/postgres \
   cargo test --release --all-features
 ```
 
-To run the server locally, follow the [Quick start](docs/server.md#quick-start) in
-docs/server.md.
-
 ## What CI checks
 
 Every pull request runs:
 
 | Job | What it runs |
 | --- | --- |
-| Lints | `cargo clippy --all-targets --locked` with and without `--features server`, `-D warnings` |
+| Lints | `cargo clippy --all-targets --locked`, with default and with all features, `-D warnings` |
 | Tests | `cargo test --release --locked --workspace --all-features` against PostgreSQL 17 |
 | Benchmark | `bench` on your branch and the base branch, five alternating rounds, compared by `scripts/bench-compare.py` |
-| Image | builds `docker/server/Dockerfile` and drives it end to end with `scripts/smoke.mjs` |
 
 Run at least the lints and tests locally before pushing. `--locked` means
 `Cargo.lock` must be up to date. If you add or change a dependency, commit the
@@ -76,11 +69,10 @@ unrelated files in the same pull request.
 | Area | Path | Notes |
 | --- | --- | --- |
 | What a filter matches | `src/ivm/predicate.rs` | Add a test alongside the change |
-| Routing index | `src/ivm/index.rs`, `src/ivm/columns.rs` | Expect the demo and benchmark counters to move; say how in the PR |
+| Routing index | `src/ivm/index.rs`, `src/ivm/columns.rs` | Expect the benchmark counters to move; say how in the PR |
 | Windows (`ORDER BY` / `LIMIT`) | `src/ivm/` | |
 | Joins | `src/ivm/multi.rs` | |
 | Snapshot reads, change feed | `src/sync/`, `src/sync/pg/` | Cover with `tests/live/pg.rs` or `tests/scenarios/sync_interleaving.rs` |
-| Wire protocol, server, client groups | `src/client/` | Keep compatibility with the `@rocicorp/zero` 1.9 client (sync protocol v51) |
 | SQL parser | `src/parser/` | |
 | Model types | `src/model/` | Open an issue first |
 
