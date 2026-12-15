@@ -548,43 +548,85 @@ async fn publication_gap(
     publication: &str,
     schemas: &[String],
 ) -> Result<Option<String>, String> {
-    let name = [connections::text_array(&[publication.to_owned()])];
-    let exists = connection
-        .query("SELECT 1 FROM pg_catalog.pg_publication WHERE pubname = ANY($1)", &name)
-        .await
-        .map_err(|error| format!("checking publication `{publication}`: {error}"))?;
+    let name = sql_name(publication);
     let in_schemas = schemas.iter().map(|schema| sql_name(schema)).collect::<Vec<_>>().join(", ");
-    if exists.rows.is_empty() {
-        return Ok(Some(format!(
-            "publication `{publication}` does not exist; as an administrator run: CREATE PUBLICATION {} FOR TABLES IN SCHEMA {in_schemas}",
-            sql_name(publication)
-        )));
-    }
-    let missing = connection
+    let found = connection
         .query(
-            "SELECT n.nspname::text || '.' || c.relname::text
-             FROM pg_catalog.pg_class c
-             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname = ANY($2) AND c.relkind = 'r' AND NOT c.relispartition
-               AND NOT EXISTS (
-                 SELECT 1 FROM pg_catalog.pg_publication_tables p
-                 WHERE p.pubname = ANY($1) AND p.schemaname = n.nspname AND p.tablename = c.relname)
-             ORDER BY 1",
-            &[name[0].clone(), connections::text_array(schemas)],
+            "SELECT pubviaroot FROM pg_catalog.pg_publication WHERE pubname = ANY($1)",
+            &[connections::text_array(&[publication])],
         )
         .await
         .map_err(|error| format!("checking publication `{publication}`: {error}"))?;
-    if missing.rows.is_empty() {
-        return Ok(None);
+    if found.rows.is_empty() {
+        return Ok(Some(format!(
+            "publication `{publication}` does not exist; as an administrator run: CREATE PUBLICATION {name} FOR TABLES IN SCHEMA {in_schemas}"
+        )));
     }
-    let tables = (0..missing.rows.len())
-        .map(|row| Ok(missing.text(row, 0)?.unwrap_or_default()))
+    let missing = publication_tables(connection, UNPUBLISHED, publication, schemas).await?;
+    if !missing.is_empty() {
+        return Ok(Some(format!(
+            "publication `{publication}` does not publish {missing}; as an administrator run: ALTER PUBLICATION {name} ADD TABLES IN SCHEMA {in_schemas}"
+        )));
+    }
+    if found.bool(0, 0)? != Some(true) {
+        let partitioned = publication_tables(connection, PARTITIONED, publication, schemas).await?;
+        if !partitioned.is_empty() {
+            return Ok(Some(format!(
+                "publication `{publication}` sends changes to {partitioned} under their partitions' names, so their results would never change; as an administrator run: ALTER PUBLICATION {name} SET (publish_via_partition_root = true)"
+            )));
+        }
+    }
+    let partial = publication_tables(connection, PARTIAL, publication, schemas).await?;
+    if !partial.is_empty() {
+        return Ok(Some(format!(
+            "publication `{publication}` streams only part of {partial} (a row filter or a column list), so memory would hold incomplete tables; as an administrator run: ALTER PUBLICATION {name} DROP TABLE {partial}; ALTER PUBLICATION {name} ADD TABLES IN SCHEMA {in_schemas}"
+        )));
+    }
+    Ok(None)
+}
+
+// Tables of the schemas the publication does not stream; Postgres never publishes unlogged ones, so they are left out of the catalog instead.
+const UNPUBLISHED: &str = "SELECT n.nspname::text || '.' || c.relname::text
+     FROM pg_catalog.pg_class c
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = ANY($2) AND c.relkind = 'r' AND NOT c.relispartition AND c.relpersistence = 'p'
+       AND NOT EXISTS (
+         SELECT 1 FROM pg_catalog.pg_publication_tables p
+         WHERE p.pubname = ANY($1) AND p.schemaname = n.nspname AND p.tablename = c.relname)
+     ORDER BY 1";
+
+// Partitioned tables of the schemas, whose changes need `publish_via_partition_root` to arrive under their own name.
+const PARTITIONED: &str = "SELECT n.nspname::text || '.' || c.relname::text
+     FROM pg_catalog.pg_class c
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = ANY($2) AND c.relkind = 'p' AND NOT c.relispartition
+     ORDER BY 1";
+
+// Tables of the schemas the publication streams through a row filter or a column list.
+const PARTIAL: &str = "SELECT n.nspname::text || '.' || c.relname::text
+     FROM pg_catalog.pg_publication_rel r
+     JOIN pg_catalog.pg_publication p ON p.oid = r.prpubid
+     JOIN pg_catalog.pg_class c ON c.oid = r.prrelid
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE p.pubname = ANY($1) AND n.nspname = ANY($2) AND (r.prqual IS NOT NULL OR r.prattrs IS NOT NULL)
+     ORDER BY 1";
+
+/// The tables `sql` names for `publication` and `schemas`, joined for a message; empty when it names none.
+async fn publication_tables(
+    connection: &mut Lease,
+    sql: &str,
+    publication: &str,
+    schemas: &[String],
+) -> Result<String, String> {
+    let binds = [connections::text_array(&[publication]), connections::text_array(schemas)];
+    let rows = connection
+        .query(sql, &binds)
+        .await
+        .map_err(|error| format!("checking publication `{publication}`: {error}"))?;
+    let tables = (0..rows.rows.len())
+        .map(|row| Ok(rows.text(row, 0)?.unwrap_or_default()))
         .collect::<Result<Vec<_>, String>>()?;
-    Ok(Some(format!(
-        "publication `{publication}` does not publish {}; as an administrator run: ALTER PUBLICATION {} ADD TABLES IN SCHEMA {in_schemas}",
-        tables.join(", "),
-        sql_name(publication)
-    )))
+    Ok(tables.join(", "))
 }
 
 /// `name` as SQL writes it: bare when it is a plain lowercase identifier, quoted otherwise.

@@ -30,7 +30,7 @@ pub async fn load_shapes<C: Session + ?Sized>(
              FROM pg_catalog.pg_attribute a
              JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname = ANY($1) AND c.relkind IN ('r', 'p')
+             WHERE n.nspname = ANY($1) AND c.relkind IN ('r', 'p') AND c.relpersistence = 'p'
                AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''
              ORDER BY n.nspname, c.relname, a.attnum",
             &[connections::text_array(schemas)],
@@ -70,7 +70,8 @@ pub async fn load_catalog<C: Session + ?Sized>(
                     base.typtype::text AS type_class,
                     coll.collname::text AS collation,
                     COALESCE(coll.collisdeterministic, true) AS deterministic,
-                    base.typelem::int8 AS element_oid
+                    base.typelem::int8 AS element_oid,
+                    rel.relpersistence::text AS persistence
              FROM information_schema.columns c
              JOIN information_schema.tables t
                ON t.table_schema = c.table_schema AND t.table_name = c.table_name
@@ -115,9 +116,15 @@ pub async fn load_catalog<C: Session + ?Sized>(
     let default_collation = database_collation(client).await?;
     let mut declared: BTreeMap<(String, String), Vec<DbColumn>> = BTreeMap::new();
     let mut notes = Vec::new();
+    let mut unlogged = std::collections::BTreeSet::new();
     for row in 0..columns.rows.len() {
         let schema = text(&columns, row, 0)?;
         let table = text(&columns, row, 1)?;
+        // Postgres never publishes an unlogged table, so the feed could never keep it current.
+        if text(&columns, row, 10)? != "p" {
+            unlogged.insert(format!("{schema}.{table}: unlogged, so never published; left out"));
+            continue;
+        }
         let column = text(&columns, row, 2)?;
         let data_type = text(&columns, row, 3)?;
         let udt_name = text(&columns, row, 4)?;
@@ -158,6 +165,7 @@ pub async fn load_catalog<C: Session + ?Sized>(
             )),
         }
     }
+    notes.extend(unlogged);
     let mut tables = Vec::new();
     for ((schema, table), columns) in declared {
         let Some(pkey) = pkeys.get(&(schema.clone(), table.clone())) else {

@@ -97,9 +97,10 @@ let cfg: Vec<MerchantConfig> = merchant_config::table
 | `.default_ttl(ttl)` | 5 min | The ttl of a read that names none. |
 | `.start_timeout(d)` | 30 s | How long `start()` waits for readiness, and how long one engine may take to start. |
 
-- Setup is an administrator's job, done once: `CREATE PUBLICATION streamgres FOR TABLES IN SCHEMA …` over every schema in `schemas([..])`. The library installs nothing in the database except its own replication slot, and needs no DDL event trigger.
+- Setup is an administrator's job, done once: `CREATE PUBLICATION streamgres FOR TABLES IN SCHEMA …` over every schema in `schemas([..])`, with `publish_via_partition_root = true` when a schema has partitioned tables. The library installs nothing in the database except its own replication slot, and needs no DDL event trigger.
+- Unlogged tables are left out with a warning, as tables without a primary key are: Postgres never publishes them, so the feed could never keep them current, and their reads are unsupported.
 - `Streamgres::start(config)` connects, checks the publication, starts the engine and waits up to `start_timeout` for it to be ready:
-  - a missing `streamgres` publication, or one that leaves out a table of the schemas, is `Error::Setup` naming the SQL to run; no wait mends it;
+  - a missing `streamgres` publication, one that leaves out a table of the schemas, one that sends a partitioned table's changes under its partitions' names (a root's result would never change), or one that streams a table through a row filter or a column list (memory would hold an incomplete table), is `Error::Setup` naming the SQL to run; no wait mends it;
   - one deadline, `start_timeout`, covers the publication check, the readiness wait and initial type discovery. If no time remains for type discovery, the background watcher retries it once the catalog is available;
   - an engine not ready in time does not fail the start: `start()` returns, and reads go to Postgres until the engine is ready.
 - A failed `start()` returns at its deadline and leaves cleanup to the supervisor.
@@ -281,6 +282,7 @@ Brought in, because the library cannot run without them:
 | Tables quoted part by part (`"schema"."table"`) | Tables outside `public` could not be read at all. |
 | Schema changes restart the library's engine instead of a DDL trigger (section 5) | The library needs no event trigger, which only a superuser can install. The server keeps its trigger. |
 | Kept queries register again after every engine restart | A restart, from a schema change or a crash, does not leave every query cold. |
+| The publication check refuses partition names, row filters and column lists; unlogged tables are left out (from main's #48) | A partitioned table's result never changed, a filtered table was held incomplete, and an unlogged table made `start()` fail for good. |
 | A storage read rounds a timestamp down to the millisecond | The feed's text parse truncates; the `::int8` cast rounded, so a value with half a millisecond or more read 1 ms apart from the feed's copy. |
 | `sync::pg::binary` for the exact types only | Decodes binds and encodes rows. |
 | `log_debug!` in the engine-only build | Fallback reads log at debug level. |
@@ -291,7 +293,6 @@ Left out, for separate PRs:
 |---|---|
 | Exact numeric, timestamps, dates, times, bytea, JSON; reading Postgres in binary | Those values go to the fallback. Coming on main. |
 | Postgres comparison rules in the engine (floats, NaN, collations) | Float ordering and non-C text ordering go to the fallback. |
-| Carrying only fully published tables | All tables of the schemas are carried, as on main. |
 | Slot ownership by advisory lock | A process that dies without cleanup leaves its slot behind until the next engine start drops inactive ones older than 10 minutes, on PostgreSQL 17+. |
 | Source lag reported by the feed (`behind`) | Freshness comes from the 200 ms samples alone. |
 
@@ -313,7 +314,7 @@ Left out, for separate PRs:
 - A query's reads until it has loaded go to the fallback.
 - A schema change is noticed only at the next write to the changed table (section 5).
 - On an idle database the engine is ready only once the feed reports a position past the latest sample, which can take until the server's next keepalive; `start()` may wait for most of `start_timeout`.
-- Not yet covered: numeric predicate exactness, JSON value exactness, and the publication's row filters and column lists.
+- Not yet covered: numeric predicate exactness and JSON value exactness.
 
 ## 13. Open for review
 

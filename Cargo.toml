@@ -192,6 +192,10 @@ name = "live_library_startup"
 path = "tests/live/library_startup.rs"
 
 [[test]]
+name = "live_library_publication"
+path = "tests/live/library_publication.rs"
+
+[[test]]
 name = "live_diesel_load_live"
 path = "tests/live/diesel_load_live.rs"
 required-features = ["diesel"]
