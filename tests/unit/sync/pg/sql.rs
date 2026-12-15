@@ -57,7 +57,7 @@ fn comments_where(condition: Condition) -> String {
     let query = SingleTableReadQuery::new(
         "comments",
         Where::Condition(condition),
-        OrderBy::new("id", Order::ASC),
+        OrderBy::new("id", Order::Asc),
         u32::MAX,
     );
     let sql = select_sql(&query, &comments());
@@ -80,7 +80,7 @@ fn a_composite_key_renders_as_a_row_constructor() {
     assert_eq!(
         comments_where(Condition::new(
             key.clone(),
-            ComparisonOperator::IN,
+            ComparisonOperator::In,
             Value::Set(set)
         )),
         "(\"org\", \"at\") IN (('acme', '2000-01-01 00:00:00.001+00'))"
@@ -88,7 +88,7 @@ fn a_composite_key_renders_as_a_row_constructor() {
     assert_eq!(
         comments_where(Condition::new(
             key.clone(),
-            ComparisonOperator::EQ,
+            ComparisonOperator::Eq,
             pair("acme", 1000)
         )),
         "(\"org\", \"at\") = ('acme', '2000-01-01 00:00:00.001+00')"
@@ -96,7 +96,7 @@ fn a_composite_key_renders_as_a_row_constructor() {
     assert_eq!(
         comments_where(Condition::new(
             key.clone(),
-            ComparisonOperator::NEQ,
+            ComparisonOperator::Neq,
             pair("acme", 1000)
         )),
         "((\"org\", \"at\") <> ('acme', '2000-01-01 00:00:00.001+00') AND \"org\" IS NOT NULL AND \"at\" IS NOT NULL)"
@@ -106,7 +106,7 @@ fn a_composite_key_renders_as_a_row_constructor() {
     assert_eq!(
         comments_where(Condition::new(
             key.clone(),
-            ComparisonOperator::IN,
+            ComparisonOperator::In,
             Value::List(vec![
                 with_null.clone(),
                 narrow.clone(),
@@ -119,7 +119,7 @@ fn a_composite_key_renders_as_a_row_constructor() {
     assert_eq!(
         comments_where(Condition::new(
             key.clone(),
-            ComparisonOperator::IN,
+            ComparisonOperator::In,
             Value::List(vec![with_null.clone()])
         )),
         "FALSE"
@@ -127,7 +127,7 @@ fn a_composite_key_renders_as_a_row_constructor() {
     assert_eq!(
         comments_where(Condition::new(
             key.clone(),
-            ComparisonOperator::NOT_IN,
+            ComparisonOperator::NotIn,
             Value::List(vec![pair("acme", 1000), with_null.clone()]),
         )),
         "FALSE"
@@ -135,7 +135,7 @@ fn a_composite_key_renders_as_a_row_constructor() {
     assert_eq!(
         comments_where(Condition::new(
             key.clone(),
-            ComparisonOperator::NOT_IN,
+            ComparisonOperator::NotIn,
             Value::List(vec![pair("acme", 1000)])
         )),
         "((\"org\", \"at\") NOT IN (('acme', '2000-01-01 00:00:00.001+00')) AND \"org\" IS NOT NULL AND \"at\" IS NOT NULL)"
@@ -143,7 +143,7 @@ fn a_composite_key_renders_as_a_row_constructor() {
     assert_eq!(
         comments_where(Condition::new(
             key.clone(),
-            ComparisonOperator::EQ,
+            ComparisonOperator::Eq,
             with_null
         )),
         "FALSE"
@@ -151,13 +151,13 @@ fn a_composite_key_renders_as_a_row_constructor() {
     assert_eq!(
         comments_where(Condition::new(
             key.clone(),
-            ComparisonOperator::GT,
+            ComparisonOperator::Gt,
             pair("acme", 1000)
         )),
         "FALSE"
     );
     assert_eq!(
-        comments_where(Condition::new(key, ComparisonOperator::IS, Value::Null)),
+        comments_where(Condition::new(key, ComparisonOperator::Is, Value::Null)),
         "FALSE"
     );
 }
@@ -173,7 +173,7 @@ fn a_long_list_of_pairs_stays_a_row_constructor() {
         .collect();
     let sql = comments_where(Condition::new(
         key,
-        ComparisonOperator::IN,
+        ComparisonOperator::In,
         Value::List(pairs),
     ));
     assert!(
@@ -190,11 +190,11 @@ fn a_long_list_of_pairs_stays_a_row_constructor() {
 fn renders_a_filtered_select() {
     let query = SingleTableReadQuery::new(
         "tickets",
-        Where::AND(vec![
-            Where::condition("status", ComparisonOperator::EQ, "it's open"),
-            Where::condition("points", ComparisonOperator::GTE, 8),
+        Where::And(vec![
+            Where::condition("status", ComparisonOperator::Eq, "it's open"),
+            Where::condition("points", ComparisonOperator::Gte, 8),
         ]),
-        OrderBy::new("id", Order::ASC),
+        OrderBy::new("id", Order::Asc),
         u32::MAX,
     );
     assert_eq!(
@@ -214,15 +214,15 @@ fn renders_a_filtered_select() {
 fn leaves_are_bare_and_a_select_never_joins() {
     let query = SingleTableReadQuery::new(
         streamgres::model::TableName::from("tickets"),
-        Where::AND(vec![
-            Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+        Where::And(vec![
+            Where::condition("status", ComparisonOperator::Eq, "OPEN"),
             Where::Condition(Condition::new(
                 "team",
-                ComparisonOperator::EXISTS,
+                ComparisonOperator::Exists,
                 Value::Int(1),
             )),
         ]),
-        OrderBy::new("id", Order::ASC),
+        OrderBy::new("id", Order::Asc),
         u32::MAX,
     );
     let sql = select_sql(&query, &tickets());
@@ -243,15 +243,15 @@ fn a_time_condition_compares_the_column_itself() {
     );
     let query = SingleTableReadQuery::new(
         streamgres::model::TableName::from("events"),
-        Where::AND(vec![
-            Where::condition("createdAt", ComparisonOperator::GT, Value::Timestamp(Timestamp::INFINITY)),
+        Where::And(vec![
+            Where::condition("createdAt", ComparisonOperator::Gt, Value::Timestamp(Timestamp::INFINITY)),
             Where::Condition(Condition::new(
                 "createdAt",
-                ComparisonOperator::IN,
+                ComparisonOperator::In,
                 Value::List(vec![Value::Timestamp(Timestamp(1_000)), Value::Timestamp(Timestamp(-1))]),
             )),
         ]),
-        OrderBy::new("id", Order::ASC),
+        OrderBy::new("id", Order::Asc),
         u32::MAX,
     );
     let sql = select_sql(&query, &table);
@@ -267,12 +267,12 @@ fn a_time_condition_compares_the_column_itself() {
 fn renders_null_tests() {
     let query = SingleTableReadQuery::new(
         "tickets",
-        Where::AND(vec![
+        Where::And(vec![
             Where::is_null("status"),
             Where::is_not_null("points"),
-            Where::condition("points", ComparisonOperator::IS, 3),
+            Where::condition("points", ComparisonOperator::Is, 3),
         ]),
-        OrderBy::new("id", Order::ASC),
+        OrderBy::new("id", Order::Asc),
         u32::MAX,
     );
     let sql = select_sql(&query, &tickets());
@@ -289,29 +289,29 @@ fn renders_windows_sets_and_null_semantics() {
     set.insert(&Value::Int(9));
     let query = SingleTableReadQuery::new(
         "tickets",
-        Where::OR(vec![
+        Where::Or(vec![
             Where::Condition(Condition::new(
                 "points",
-                ComparisonOperator::IN,
+                ComparisonOperator::In,
                 Value::Set(set),
             )),
             Where::Condition(Condition::new(
                 "points",
-                ComparisonOperator::IN,
+                ComparisonOperator::In,
                 Value::List(Vec::new()),
             )),
             Where::Condition(Condition::new(
                 "status",
-                ComparisonOperator::EQ,
+                ComparisonOperator::Eq,
                 Value::Null,
             )),
             Where::Condition(Condition::new(
                 "status",
-                ComparisonOperator::NOT_IN,
+                ComparisonOperator::NotIn,
                 Value::List(vec!["a".into(), Value::Null]),
             )),
         ]),
-        OrderBy::new("points", Order::DESC),
+        OrderBy::new("points", Order::Desc),
         5,
     );
     let sql = select_sql(&query, &tickets());

@@ -306,7 +306,7 @@ impl Parser {
                 .collect(),
         };
         for (index, node) in building.iter().enumerate() {
-            let filter = Where::AND(node.conjuncts.iter().map(Tagged::validation).collect());
+            let filter = Where::And(node.conjuncts.iter().map(Tagged::validation).collect());
             let ordered: Vec<OrderBy> = order
                 .iter()
                 .filter(|clause| clause.node == index)
@@ -791,10 +791,10 @@ impl Parser {
     fn order(&mut self, scope: &FromScope<'_>) -> Result<Ordered, ParseError> {
         let (node, column) = scope.resolve(self)?;
         let direction = if self.eat_word("DESC") {
-            Order::DESC
+            Order::Desc
         } else {
             self.eat_word("ASC");
-            Order::ASC
+            Order::Asc
         };
         if self.eat_word("NULLS") {
             let first = if self.eat_word("FIRST") {
@@ -803,7 +803,7 @@ impl Parser {
                 self.expect_word("LAST")?;
                 false
             };
-            if first != (direction == Order::DESC) {
+            if first != (direction == Order::Desc) {
                 return self.err("NULLS FIRST ascending or NULLS LAST descending is not supported");
             }
         }
@@ -990,7 +990,7 @@ fn tree(
                     .table
                     .pkey
                     .iter()
-                    .map(|column| OrderBy::new(column.clone(), Order::ASC))
+                    .map(|column| OrderBy::new(column.clone(), Order::Asc))
                     .collect();
                 let sub = tree(building, index, key, u32::MAX);
                 if edge.inner {
@@ -1003,7 +1003,7 @@ fn tree(
         .collect();
     let main = SingleTableReadQuery::new(
         table.name.clone(),
-        Where::AND(
+        Where::And(
             building[node]
                 .conjuncts
                 .iter()
@@ -1138,9 +1138,9 @@ pub(super) fn check_exact(
     for condition in conditions {
         use ComparisonOperator::*;
         let column = column_of(&condition.column)?;
-        let ranged = matches!(condition.comparison_operator, GT | GTE | LT | LTE);
+        let ranged = matches!(condition.comparison_operator, Gt | Gte | Lt | Lte);
         match (condition.comparison_operator, comparable(column)) {
-            (IS | IS_NOT, _) if condition.value.is_null() => continue,
+            (Is | IsNot, _) if condition.value.is_null() => continue,
             (_, Comparable::Not) => {
                 return refuse(format!(
                     "`{}` is compared by rules of Postgres's own the engine does not follow",
@@ -1184,7 +1184,7 @@ pub(super) fn check_exact(
 fn collect_conditions<'a>(filter: &'a Where, out: &mut Vec<&'a Condition>) {
     match filter {
         Where::Condition(condition) => out.push(condition),
-        Where::AND(parts) | Where::OR(parts) => {
+        Where::And(parts) | Where::Or(parts) => {
             for part in parts {
                 collect_conditions(part, out);
             }

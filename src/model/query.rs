@@ -91,7 +91,7 @@ pub enum Driver {
 /// which side is read whole, which is the choice a planner makes by
 /// flipping `driver`; nothing else in the tree moves when it does. An
 /// inner edge's test may be placed anywhere in the enclosing node's
-/// `WHERE` through a [`ComparisonOperator::EXISTS`] leaf naming it;
+/// `WHERE` through a [`ComparisonOperator::Exists`] leaf naming it;
 /// unnamed, it is conjoined. Below the root, the sub node of an edge the
 /// main drives may carry an `order_by` / `limit` of its own: it is a
 /// window **per enclosing row**, the best *n* sub rows for each value the
@@ -266,12 +266,11 @@ impl MultiTableReadQuery {
 /// Writes speak the same vocabulary as the operations the engine emits: the
 /// affected row is identified by a [`DataFrameKey`] and its new image
 /// carried as a [`DataFrameRow`] — there is no separate record type.
-#[allow(non_camel_case_types)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum WriteQuery {
-    UPDATE(UpdateQuery),
-    DELETE(DeleteQuery),
-    INSERT(InsertQuery),
+    Update(UpdateQuery),
+    Delete(DeleteQuery),
+    Insert(InsertQuery),
 }
 
 /// Update the row identified by `pkey_value`.
@@ -350,8 +349,8 @@ impl Ord for Condition {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Where {
     Condition(Condition),
-    AND(Vec<Where>),
-    OR(Vec<Where>),
+    And(Vec<Where>),
+    Or(Vec<Where>),
 }
 
 /// One conjunctive clause of a DNF-normalized filter: the disjunct matches a
@@ -398,20 +397,19 @@ impl Disjunct {
 /// the set of join values the sub currently produces, when the sub drives;
 /// evaluated as "a sub row matches this row" when the main drives. Unbound,
 /// or with any other operand, it is never true.
-#[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ComparisonOperator {
-    EQ,
-    NEQ,
-    GT,
-    GTE,
-    LT,
-    LTE,
-    IN,
-    NOT_IN,
-    IS,
-    IS_NOT,
-    EXISTS,
+    Eq,
+    Neq,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    In,
+    NotIn,
+    Is,
+    IsNot,
+    Exists,
 }
 
 /// One `column ASC|DESC` of an `ORDER BY`; a query's clause is a list of
@@ -430,11 +428,10 @@ impl From<OrderBy> for Vec<OrderBy> {
 }
 
 /// Sort direction of an [`OrderBy`] clause: ascending or descending.
-#[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Order {
-    ASC,
-    DESC,
+    Asc,
+    Desc,
 }
 
 impl Condition {
@@ -465,20 +462,20 @@ impl Where {
     /// `column IS NULL`.
     #[cfg(feature = "internals")]
     pub fn is_null(column: impl Into<ColumnName>) -> Self {
-        Where::condition(column, ComparisonOperator::IS, Value::Null)
+        Where::condition(column, ComparisonOperator::Is, Value::Null)
     }
 
     /// `column IS NOT NULL`.
     #[cfg(feature = "internals")]
     pub fn is_not_null(column: impl Into<ColumnName>) -> Self {
-        Where::condition(column, ComparisonOperator::IS_NOT, Value::Null)
+        Where::condition(column, ComparisonOperator::IsNot, Value::Null)
     }
 
     /// The existence test of the node's `index`-th inner edge, on the
-    /// node's join column `column`; see [`ComparisonOperator::EXISTS`].
+    /// node's join column `column`; see [`ComparisonOperator::Exists`].
     #[cfg(feature = "internals")]
     pub fn exists(column: impl Into<ColumnName>, index: usize) -> Self {
-        Where::condition(column, ComparisonOperator::EXISTS, Value::Int(index as i64))
+        Where::condition(column, ComparisonOperator::Exists, Value::Int(index as i64))
     }
 
     /// Whether `condition` is one of the tree's leaves.
@@ -496,8 +493,8 @@ impl Where {
     pub fn requires(&self, condition: &Condition) -> bool {
         match self {
             Where::Condition(leaf) => leaf == condition,
-            Where::AND(children) => children.iter().any(|child| child.requires(condition)),
-            Where::OR(_) => false,
+            Where::And(children) => children.iter().any(|child| child.requires(condition)),
+            Where::Or(_) => false,
         }
     }
 
@@ -520,7 +517,7 @@ impl Where {
     fn collect_leaves<'a>(&'a self, out: &mut Vec<&'a Condition>) {
         match self {
             Where::Condition(c) => out.push(c),
-            Where::AND(children) | Where::OR(children) => {
+            Where::And(children) | Where::Or(children) => {
                 for child in children {
                     child.collect_leaves(out);
                 }
@@ -538,7 +535,7 @@ impl Where {
                     *condition = new.clone();
                 }
             }
-            Where::AND(children) | Where::OR(children) => {
+            Where::And(children) | Where::Or(children) => {
                 for child in children {
                     child.replace_condition(old, new);
                 }
@@ -551,7 +548,7 @@ impl Where {
     /// `AND`, and a tree that is nothing but true is the empty `AND`.
     pub fn assuming_true(&self, is_true: &dyn Fn(&Condition) -> bool) -> Where {
         self.assume(is_true)
-            .unwrap_or_else(|| Where::AND(Vec::new()))
+            .unwrap_or_else(|| Where::And(Vec::new()))
     }
 
     /// [`Where::assuming_true`]'s recursion; `None` is "true".
@@ -560,19 +557,19 @@ impl Where {
             Where::Condition(condition) => {
                 (!is_true(condition)).then(|| Where::Condition(condition.clone()))
             }
-            Where::AND(children) => {
+            Where::And(children) => {
                 let kept: Vec<Where> = children
                     .iter()
                     .filter_map(|child| child.assume(is_true))
                     .collect();
-                (!kept.is_empty()).then_some(Where::AND(kept))
+                (!kept.is_empty()).then_some(Where::And(kept))
             }
-            Where::OR(children) => {
+            Where::Or(children) => {
                 let mut kept = Vec::with_capacity(children.len());
                 for child in children {
                     kept.push(child.assume(is_true)?);
                 }
-                Some(Where::OR(kept))
+                Some(Where::Or(kept))
             }
         }
     }
@@ -601,8 +598,8 @@ impl Where {
     pub fn to_dnf(&self) -> Vec<Disjunct> {
         match self {
             Where::Condition(condition) => vec![Disjunct::new(vec![condition.clone()])],
-            Where::OR(children) => children.iter().flat_map(Where::to_dnf).collect(),
-            Where::AND(children) => {
+            Where::Or(children) => children.iter().flat_map(Where::to_dnf).collect(),
+            Where::And(children) => {
                 let mut accumulated = vec![Disjunct::new(Vec::new())];
                 for child in children {
                     let child_dnf = child.to_dnf();
@@ -654,18 +651,18 @@ impl WriteQuery {
     /// The name of the table this write targets.
     pub fn table(&self) -> &TableName {
         match self {
-            WriteQuery::UPDATE(q) => &q.table,
-            WriteQuery::DELETE(q) => &q.table,
-            WriteQuery::INSERT(q) => &q.table,
+            WriteQuery::Update(q) => &q.table,
+            WriteQuery::Delete(q) => &q.table,
+            WriteQuery::Insert(q) => &q.table,
         }
     }
 
     /// The identity of the affected row.
     pub fn pkey_value(&self) -> &DataFrameKey {
         match self {
-            WriteQuery::UPDATE(q) => &q.pkey_value,
-            WriteQuery::DELETE(q) => &q.pkey_value,
-            WriteQuery::INSERT(q) => &q.pkey_value,
+            WriteQuery::Update(q) => &q.pkey_value,
+            WriteQuery::Delete(q) => &q.pkey_value,
+            WriteQuery::Insert(q) => &q.pkey_value,
         }
     }
 
@@ -678,9 +675,9 @@ impl WriteQuery {
     /// column would silently mis-evaluate conditions on it.
     pub fn new_row_image(&self) -> Option<&DataFrameRow> {
         match self {
-            WriteQuery::UPDATE(q) => Some(&q.record),
-            WriteQuery::INSERT(q) => Some(&q.record),
-            WriteQuery::DELETE(_) => None,
+            WriteQuery::Update(q) => Some(&q.record),
+            WriteQuery::Insert(q) => Some(&q.record),
+            WriteQuery::Delete(_) => None,
         }
     }
 }

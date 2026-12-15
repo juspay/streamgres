@@ -61,7 +61,7 @@ fn query(table: &DbTable, filter: Where) -> SingleTableReadQuery {
     SingleTableReadQuery::new(
         table.name.clone(),
         filter,
-        OrderBy::new("id", Order::ASC),
+        OrderBy::new("id", Order::Asc),
         u32::MAX,
     )
 }
@@ -80,7 +80,7 @@ fn left_joined(main_table: SingleTableReadQuery, left_joins: Vec<Join>) -> Multi
 fn open_tickets() -> SingleTableReadQuery {
     query(
         &tickets_table(),
-        Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+        Where::condition("status", ComparisonOperator::Eq, "OPEN"),
     )
 }
 
@@ -90,7 +90,7 @@ fn tickets_users_query() -> MultiTableReadQuery {
     left_joined(
         open_tickets(),
         vec![left(
-            query(&sub_table("users"), Where::AND(vec![])),
+            query(&sub_table("users"), Where::And(vec![])),
             "assigned_to",
             "id",
         )],
@@ -103,7 +103,7 @@ fn tickets_members_query() -> MultiTableReadQuery {
     left_joined(
         open_tickets(),
         vec![left(
-            query(&members_table(), Where::AND(vec![])),
+            query(&members_table(), Where::And(vec![])),
             "team_id",
             "team",
         )],
@@ -118,12 +118,12 @@ fn two_users_joins_query() -> MultiTableReadQuery {
         open_tickets(),
         vec![
             left(
-                query(&sub_table("users"), Where::AND(vec![])),
+                query(&sub_table("users"), Where::And(vec![])),
                 "assigned_to",
                 "id",
             ),
             left(
-                query(&sub_table("users"), Where::AND(vec![])),
+                query(&sub_table("users"), Where::And(vec![])),
                 "reviewer",
                 "id",
             ),
@@ -147,7 +147,7 @@ fn full_row(id: i64, pairs: &[(&str, Value)]) -> DataFrameRow {
 }
 
 fn insert(table: &str, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
-    WriteQuery::INSERT(InsertQuery {
+    WriteQuery::Insert(InsertQuery {
         table: TableName::from(table),
         pkey_value: DataFrameKey::new(pkey(id)),
         record: full_row(id, pairs),
@@ -155,7 +155,7 @@ fn insert(table: &str, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
 }
 
 fn update(table: &str, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
-    WriteQuery::UPDATE(UpdateQuery {
+    WriteQuery::Update(UpdateQuery {
         table: TableName::from(table),
         pkey_value: DataFrameKey::new(pkey(id)),
         record: full_row(id, pairs),
@@ -163,7 +163,7 @@ fn update(table: &str, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
 }
 
 fn delete(table: &str, id: i64) -> WriteQuery {
-    WriteQuery::DELETE(DeleteQuery {
+    WriteQuery::Delete(DeleteQuery {
         table: TableName::from(table),
         pkey_value: DataFrameKey::new(pkey(id)),
     })
@@ -657,8 +657,8 @@ fn self_join_write_converges_for_the_client() {
         ],
     );
     let spec = MultiTableReadQuery::new(
-        query(&people, Where::AND(vec![])),
-        vec![left(query(&people, Where::AND(vec![])), "mgr", "id")],
+        query(&people, Where::And(vec![])),
+        vec![left(query(&people, Where::And(vec![])), "mgr", "id")],
     );
     let (mut ivm, storage, names) = engine();
     names.register(&mut ivm, "q", spec);
@@ -705,7 +705,7 @@ fn self_join_write_converges_for_the_client() {
 fn tickets_two_newest_members_query() -> MultiTableReadQuery {
     let mut spec = tickets_members_query();
     let sub = &mut spec.joins[0].sub.main_table;
-    sub.order_by = vec![OrderBy::new("id", Order::DESC)];
+    sub.order_by = vec![OrderBy::new("id", Order::Desc)];
     sub.limit = 2;
     spec
 }
@@ -922,15 +922,15 @@ fn profile(id: i64, user: i64) -> WriteQuery {
 
 /// A single `users` node.
 fn users_node() -> MultiTableReadQuery {
-    MultiTableReadQuery::single(query(&sub_table("users"), Where::AND(vec![])))
+    MultiTableReadQuery::single(query(&sub_table("users"), Where::And(vec![])))
 }
 
 /// `users` with `profiles` LEFT-joined under it on `users.id = profiles.user_id`.
 fn users_with_profiles() -> MultiTableReadQuery {
     left_joined(
-        query(&sub_table("users"), Where::AND(vec![])),
+        query(&sub_table("users"), Where::And(vec![])),
         vec![left(
-            query(&profiles_table(), Where::AND(vec![])),
+            query(&profiles_table(), Where::And(vec![])),
             "id",
             "user_id",
         )],
@@ -1186,9 +1186,9 @@ fn two_edges_driving_one_column_intersect() {
         storage.apply(&w);
     }
     let users = MultiTableReadQuery::new(
-        query(&sub_table("users"), Where::AND(vec![])),
+        query(&sub_table("users"), Where::And(vec![])),
         vec![Join::right(
-            MultiTableReadQuery::single(query(&profiles_table(), Where::AND(vec![]))),
+            MultiTableReadQuery::single(query(&profiles_table(), Where::And(vec![]))),
             "id",
             "user_id",
         )],
@@ -1450,15 +1450,15 @@ fn exists_inside_or_keeps_rows_another_branch_admits() {
     let spec = MultiTableReadQuery::new(
         query(
             &tickets_table(),
-            Where::OR(vec![
-                Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+            Where::Or(vec![
+                Where::condition("status", ComparisonOperator::Eq, "OPEN"),
                 Where::exists("assigned_to", 0),
             ]),
         ),
         vec![Join::inner(
             MultiTableReadQuery::single(query(
                 &sub_table("users"),
-                Where::condition("name", ComparisonOperator::EQ, "lead"),
+                Where::condition("name", ComparisonOperator::Eq, "lead"),
             )),
             "assigned_to",
             "id",
@@ -1524,9 +1524,9 @@ fn inner_chain_shows_only_rows_reaching_the_root() {
         open_tickets(),
         vec![Join::inner(
             MultiTableReadQuery::new(
-                query(&sub_table("users"), Where::AND(vec![])),
+                query(&sub_table("users"), Where::And(vec![])),
                 vec![Join::inner(
-                    MultiTableReadQuery::single(query(&profiles_table(), Where::AND(vec![]))),
+                    MultiTableReadQuery::single(query(&profiles_table(), Where::And(vec![]))),
                     "id",
                     "user_id",
                 )],
@@ -1649,15 +1649,15 @@ fn exists_inside_or_gates_from_the_main_too() {
     let spec = MultiTableReadQuery::new(
         query(
             &tickets_table(),
-            Where::OR(vec![
-                Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+            Where::Or(vec![
+                Where::condition("status", ComparisonOperator::Eq, "OPEN"),
                 Where::exists("assigned_to", 0),
             ]),
         ),
         vec![Join::inner_from_main(
             MultiTableReadQuery::single(query(
                 &sub_table("users"),
-                Where::condition("name", ComparisonOperator::EQ, "lead"),
+                Where::condition("name", ComparisonOperator::Eq, "lead"),
             )),
             "assigned_to",
             "id",
@@ -1754,7 +1754,7 @@ fn mixed_drivers_inside_one_or_gate_together() {
     let spec = MultiTableReadQuery::new(
         query(
             &tickets_table(),
-            Where::OR(vec![
+            Where::Or(vec![
                 Where::exists("assigned_to", 0),
                 Where::exists("team_id", 1),
             ]),
@@ -1763,13 +1763,13 @@ fn mixed_drivers_inside_one_or_gate_together() {
             Join::inner(
                 MultiTableReadQuery::single(query(
                     &sub_table("users"),
-                    Where::condition("name", ComparisonOperator::EQ, "lead"),
+                    Where::condition("name", ComparisonOperator::Eq, "lead"),
                 )),
                 "assigned_to",
                 "id",
             ),
             Join::inner_from_main(
-                MultiTableReadQuery::single(query(&members_table(), Where::AND(vec![]))),
+                MultiTableReadQuery::single(query(&members_table(), Where::And(vec![]))),
                 "team_id",
                 "team",
             ),
@@ -1818,9 +1818,9 @@ fn a_nested_main_driven_inner_edge_gates_its_node() {
         storage.apply(&w);
     }
     let users = MultiTableReadQuery::new(
-        query(&sub_table("users"), Where::AND(vec![])),
+        query(&sub_table("users"), Where::And(vec![])),
         vec![Join::inner_from_main(
-            MultiTableReadQuery::single(query(&profiles_table(), Where::AND(vec![]))),
+            MultiTableReadQuery::single(query(&profiles_table(), Where::And(vec![]))),
             "id",
             "user_id",
         )],
@@ -1872,9 +1872,9 @@ fn a_main_driven_inner_chain_shows_only_rows_reaching_the_leaf() {
         open_tickets(),
         vec![Join::inner_from_main(
             MultiTableReadQuery::new(
-                query(&sub_table("users"), Where::AND(vec![])),
+                query(&sub_table("users"), Where::And(vec![])),
                 vec![Join::inner_from_main(
-                    MultiTableReadQuery::single(query(&profiles_table(), Where::AND(vec![]))),
+                    MultiTableReadQuery::single(query(&profiles_table(), Where::And(vec![]))),
                     "id",
                     "user_id",
                 )],
@@ -1932,9 +1932,9 @@ fn a_gated_driver_drives_only_with_its_gate_open() {
         open_tickets(),
         vec![Join::inner(
             MultiTableReadQuery::new(
-                query(&sub_table("users"), Where::AND(vec![])),
+                query(&sub_table("users"), Where::And(vec![])),
                 vec![Join::inner_from_main(
-                    MultiTableReadQuery::single(query(&profiles_table(), Where::AND(vec![]))),
+                    MultiTableReadQuery::single(query(&profiles_table(), Where::And(vec![]))),
                     "id",
                     "user_id",
                 )],
@@ -1981,7 +1981,7 @@ fn first_two_tickets_with_a_user() -> MultiTableReadQuery {
     MultiTableReadQuery::new(
         main_table,
         vec![Join::inner_from_main(
-            MultiTableReadQuery::single(query(&sub_table("users"), Where::AND(vec![]))),
+            MultiTableReadQuery::single(query(&sub_table("users"), Where::And(vec![]))),
             "assigned_to",
             "id",
         )],
@@ -2133,8 +2133,8 @@ fn a_page_per_parent_under_a_gate_reaches_past_rejected_rows() {
     }
     storage.apply(&member(9, 6));
     storage.apply(&profile(100, 2));
-    let mut members = query(&members_table(), Where::AND(vec![]));
-    members.order_by = vec![OrderBy::new("id", Order::DESC)];
+    let mut members = query(&members_table(), Where::And(vec![]));
+    members.order_by = vec![OrderBy::new("id", Order::Desc)];
     members.limit = 1;
     let spec = left_joined(
         open_tickets(),
@@ -2142,7 +2142,7 @@ fn a_page_per_parent_under_a_gate_reaches_past_rejected_rows() {
             MultiTableReadQuery::new(
                 members,
                 vec![Join::inner_from_main(
-                    MultiTableReadQuery::single(query(&profiles_table(), Where::AND(vec![]))),
+                    MultiTableReadQuery::single(query(&profiles_table(), Where::And(vec![]))),
                     "id",
                     "user_id",
                 )],
@@ -2366,8 +2366,8 @@ fn per_parent_windows_under_a_gate_work_below_a_paged_root() {
     storage.apply(&team_ticket(10, 5));
     storage.apply(&team_ticket(11, 6));
     storage.apply(&team_ticket(12, 7));
-    let mut members = query(&members_table(), Where::AND(vec![]));
-    members.order_by = vec![OrderBy::new("id", Order::DESC)];
+    let mut members = query(&members_table(), Where::And(vec![]));
+    members.order_by = vec![OrderBy::new("id", Order::Desc)];
     members.limit = 1;
     let mut root = open_tickets();
     root.limit = 2;
@@ -2377,7 +2377,7 @@ fn per_parent_windows_under_a_gate_work_below_a_paged_root() {
             MultiTableReadQuery::new(
                 members,
                 vec![Join::inner_from_main(
-                    MultiTableReadQuery::single(query(&profiles_table(), Where::AND(vec![]))),
+                    MultiTableReadQuery::single(query(&profiles_table(), Where::And(vec![]))),
                     "id",
                     "user_id",
                 )],

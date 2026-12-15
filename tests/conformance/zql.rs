@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use streamgres::ivm::QueryPart;
 use streamgres::model::ComparisonOperator::{
-    EQ, GT, IN, LT, NOT_IN,
+    Eq, Gt, In, Lt, NotIn,
 };
 use streamgres::model::{
     ComparisonOperator, Join, MultiTableReadQuery, Order, OrderBy, SingleTableReadQuery, Value,
@@ -31,7 +31,7 @@ pub fn cmp(column: &str, op: ComparisonOperator, value: impl Into<Value>) -> Whe
 
 /// A `column = value` leaf.
 pub fn eq(column: &str, value: impl Into<Value>) -> Where {
-    cmp(column, EQ, value)
+    cmp(column, Eq, value)
 }
 
 /// A `column IS NULL` leaf, the client's `.where(column, 'IS', null)`.
@@ -46,12 +46,12 @@ pub fn is_not_null(column: &str) -> Where {
 
 /// An `OR` of `parts`.
 pub fn or(parts: Vec<Where>) -> Where {
-    Where::OR(parts)
+    Where::Or(parts)
 }
 
 /// An `AND` of `parts`.
 pub fn and(parts: Vec<Where>) -> Where {
-    Where::AND(parts)
+    Where::And(parts)
 }
 
 /// A list literal of strings, the operand of `IN` / `NOT IN`.
@@ -109,7 +109,7 @@ impl Q {
 
     /// `.where(column, value)`: equality.
     pub fn eq(self, column: &str, value: impl Into<Value>) -> Q {
-        self.where_(column, EQ, value)
+        self.where_(column, Eq, value)
     }
 
     /// `.where(column, 'IS', null)`.
@@ -124,12 +124,12 @@ impl Q {
 
     /// `.where(column, 'IN', values)`.
     pub fn in_(self, column: &str, values: &[&str]) -> Q {
-        self.where_(column, IN, strings(values))
+        self.where_(column, In, strings(values))
     }
 
     /// `.where(column, 'NOT IN', values)`.
     pub fn not_in(self, column: &str, values: &[&str]) -> Q {
-        self.where_(column, NOT_IN, strings(values))
+        self.where_(column, NotIn, strings(values))
     }
 
     /// `.where(helpers => ...)`: any predicate tree.
@@ -205,7 +205,7 @@ impl Q {
     ) -> MultiTableReadQuery {
         names.insert(QueryPart::new(&path), name.to_owned());
         let order_by: Vec<OrderBy> = if self.order.is_empty() {
-            vec![OrderBy::new(pkey(self.table), Order::ASC)]
+            vec![OrderBy::new(pkey(self.table), Order::Asc)]
         } else {
             self.order
                 .iter()
@@ -255,7 +255,7 @@ fn collapse(mut parts: Vec<Where>) -> Where {
     if parts.len() == 1 {
         parts.pop().expect("one part")
     } else {
-        Where::AND(parts)
+        Where::And(parts)
     }
 }
 
@@ -264,7 +264,7 @@ fn collapse_or(mut branches: Vec<Where>) -> Where {
     if branches.len() == 1 {
         branches.pop().expect("one branch")
     } else {
-        Where::OR(branches)
+        Where::Or(branches)
     }
 }
 
@@ -273,13 +273,13 @@ fn collapse_or(mut branches: Vec<Where>) -> Where {
 fn normalize(filter: Where) -> Where {
     match filter {
         Where::Condition(condition) => Where::Condition(condition),
-        Where::AND(children) => collapse(children.into_iter().map(normalize).collect()),
-        Where::OR(children) => {
+        Where::And(children) => collapse(children.into_iter().map(normalize).collect()),
+        Where::Or(children) => {
             let mut children: Vec<Where> = children.into_iter().map(normalize).collect();
             if children.len() == 1 {
                 children.pop().expect("one child")
             } else {
-                Where::OR(children)
+                Where::Or(children)
             }
         }
     }
@@ -293,8 +293,8 @@ fn keyset(keys: &[(&str, Order, Value)], inclusive: bool) -> Where {
     let mut branches = Vec::new();
     for (index, (column, direction, value)) in keys.iter().enumerate() {
         let op = match direction {
-            Order::ASC => GT,
-            Order::DESC => LT,
+            Order::Asc => Gt,
+            Order::Desc => Lt,
         };
         let mut conjuncts: Vec<Where> = keys[..index]
             .iter()

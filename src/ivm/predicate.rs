@@ -33,15 +33,15 @@ pub fn evaluate_with(
     exists: &dyn Fn(&Condition) -> bool,
 ) -> bool {
     match filter {
-        Where::Condition(c) if c.comparison_operator == ComparisonOperator::EXISTS => {
+        Where::Condition(c) if c.comparison_operator == ComparisonOperator::Exists => {
             *evaluated += 1;
             exists(c)
         }
         Where::Condition(c) => eval_condition(c, row, evaluated),
-        Where::AND(children) => children
+        Where::And(children) => children
             .iter()
             .all(|child| evaluate_with(child, row, evaluated, exists)),
-        Where::OR(children) => children
+        Where::Or(children) => children
             .iter()
             .any(|child| evaluate_with(child, row, evaluated, exists)),
     }
@@ -61,18 +61,18 @@ pub fn eval_condition(cond: &Condition, row: &RowData, evaluated: &mut u64) -> b
     *evaluated += 1;
 
     use ComparisonOperator::*;
-    if cond.column.is_composite() && !matches!(cond.comparison_operator, EQ | NEQ | IN | NOT_IN) {
+    if cond.column.is_composite() && !matches!(cond.comparison_operator, Eq | Neq | In | NotIn) {
         return false;
     }
     match cond.comparison_operator {
-        IS => return cond.value.is_null() && row.get(&cond.column).is_none_or(Value::is_null),
-        IS_NOT => {
+        Is => return cond.value.is_null() && row.get(&cond.column).is_none_or(Value::is_null),
+        IsNot => {
             return cond.value.is_null()
                 && row
                     .get(&cond.column)
                     .is_some_and(|actual| !actual.is_null());
         }
-        EXISTS => return false,
+        Exists => return false,
         _ => {}
     }
     let Some(actual) = cond.column.of(row) else {
@@ -84,34 +84,34 @@ pub fn eval_condition(cond: &Condition, row: &RowData, evaluated: &mut u64) -> b
     }
 
     match cond.comparison_operator {
-        EQ => actual.loose_eq(&cond.value),
-        NEQ => !actual.loose_eq(&cond.value),
-        GT => matches!(
+        Eq => actual.loose_eq(&cond.value),
+        Neq => !actual.loose_eq(&cond.value),
+        Gt => matches!(
             actual.compare(&cond.value),
             Some(std::cmp::Ordering::Greater)
         ),
-        GTE => matches!(
+        Gte => matches!(
             actual.compare(&cond.value),
             Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
         ),
-        LT => matches!(actual.compare(&cond.value), Some(std::cmp::Ordering::Less)),
-        LTE => matches!(
+        Lt => matches!(actual.compare(&cond.value), Some(std::cmp::Ordering::Less)),
+        Lte => matches!(
             actual.compare(&cond.value),
             Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
         ),
-        IN => match &cond.value {
+        In => match &cond.value {
             Value::List(items) => items.iter().any(|item| actual.loose_eq(item)),
             Value::Set(set) => set.contains(actual),
             _ => false,
         },
-        NOT_IN => match &cond.value {
+        NotIn => match &cond.value {
             Value::List(items) => {
                 !items.iter().any(Value::is_null) && !items.iter().any(|item| actual.loose_eq(item))
             }
             Value::Set(set) => !set.contains(actual),
             _ => false,
         },
-        IS | IS_NOT | EXISTS => false,
+        Is | IsNot | Exists => false,
     }
 }
 

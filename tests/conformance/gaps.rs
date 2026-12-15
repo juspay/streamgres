@@ -3,8 +3,8 @@
 //! plus the two rewrites that need no engine change (keyset cursors and the
 //! empty `IN` list), shown to be exact.
 
-use streamgres::model::ComparisonOperator::{GT, NEQ};
-use streamgres::model::Order::{ASC, DESC};
+use streamgres::model::ComparisonOperator::{Gt, Neq};
+use streamgres::model::Order::{Asc, Desc};
 use streamgres::model::{Value, ValueType};
 
 use super::catalog::catalog;
@@ -53,7 +53,7 @@ fn n_is_null_selects_null_rows_and_comparisons_still_do_not() {
 
     let not_hidden = zql("messages")
         .eq("conversationId", "c1")
-        .where_("visibleTo", NEQ, "u-2");
+        .where_("visibleTo", Neq, "u-2");
     assert_eq!(w.subscribe("q2", &not_hidden), ops(["q2/main+m-me"]));
     assert_eq!(
         w.update(
@@ -176,8 +176,8 @@ fn o_compound_order_pages_by_the_tiebreak_and_a_related_limit_is_per_parent() {
         );
     }
     let paged = zql("tickets")
-        .order_by("createdAt", DESC)
-        .order_by("id", ASC)
+        .order_by("createdAt", Desc)
+        .order_by("id", Asc)
         .limit(2);
     assert_eq!(w.subscribe("q", &paged), ops(["q/main+t0", "q/main+t1"]));
     assert_eq!(
@@ -213,7 +213,7 @@ fn o_compound_order_pages_by_the_tiebreak_and_a_related_limit_is_per_parent() {
     );
     let latest_rca = zql("tickets")
         .eq("id", "t9")
-        .related("rcas", |r| r.order_by("createdAt", DESC).limit(1));
+        .related("rcas", |r| r.order_by("createdAt", Desc).limit(1));
     assert_eq!(
         w.subscribe("latest", &latest_rca),
         ops(["latest/main+t9", "latest/rcas+r-new"])
@@ -323,7 +323,7 @@ fn s_and_b_one_ships_exactly_one_row() {
     );
     let latest = zql("conversations")
         .eq("channelId", "ch")
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .one();
     assert_eq!(w.subscribe("q", &latest), ops(["q/main+c-new"]));
     assert_eq!(
@@ -357,10 +357,10 @@ fn keyset_cursor_is_the_where_it_means() {
         );
     }
     let after_b = zql("tickets")
-        .order_by("createdAt", DESC)
-        .order_by("id", ASC)
+        .order_by("createdAt", Desc)
+        .order_by("id", Asc)
         .start(
-            &[("createdAt", DESC, 200.into()), ("id", ASC, "b".into())],
+            &[("createdAt", Desc, 200.into()), ("id", Asc, "b".into())],
             false,
         )
         .limit(10);
@@ -369,10 +369,10 @@ fn keyset_cursor_is_the_where_it_means() {
         ops(["after/main+c", "after/main+d"])
     );
     let from_b = zql("tickets")
-        .order_by("createdAt", DESC)
-        .order_by("id", ASC)
+        .order_by("createdAt", Desc)
+        .order_by("id", Asc)
         .start(
-            &[("createdAt", DESC, 200.into()), ("id", ASC, "b".into())],
+            &[("createdAt", Desc, 200.into()), ("id", Asc, "b".into())],
             true,
         )
         .limit(10);
@@ -447,7 +447,7 @@ fn delta_bound_and_self_joins_are_plain() {
         &[("id", "c2".into()), ("updatedAt", 300.into())],
     );
     assert_eq!(
-        w.subscribe("delta", &zql("channels").where_("updatedAt", GT, 200)),
+        w.subscribe("delta", &zql("channels").where_("updatedAt", Gt, 200)),
         ops(["delta/main+c2"])
     );
 

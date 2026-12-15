@@ -122,8 +122,8 @@ pub(crate) fn compose(
                 &value(b, clause.node, &clause.column),
             );
             let ordering = match clause.direction {
-                Order::ASC => ordering,
-                Order::DESC => ordering.reverse(),
+                Order::Asc => ordering,
+                Order::Desc => ordering.reverse(),
             };
             if ordering.is_ne() {
                 return ordering;

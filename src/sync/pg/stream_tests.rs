@@ -277,7 +277,7 @@ fn an_unchanged_toast_column_is_left_out_of_the_image() {
     assert!(partial_images() > before, "the partial image is counted");
     assert_eq!(transactions.len(), 1, "{transactions:?}");
     let write = &transactions[0].writes[0];
-    assert!(matches!(write, WriteQuery::UPDATE(_)));
+    assert!(matches!(write, WriteQuery::Update(_)));
     let image = write.new_row_image().unwrap();
     assert!(
         image.data.get("name").is_none(),
@@ -341,7 +341,7 @@ fn decodes_a_recorded_session() {
     assert_eq!(image.data["d"], Value::Day(Day(9750)));
     assert_eq!(image.data["ts"], Value::Timestamp(Timestamp(842_436_000_500_000)));
     assert!(evaluate(
-        &Where::condition("points", ComparisonOperator::GTE, 3),
+        &Where::condition("points", ComparisonOperator::Gte, 3),
         &image.data,
         &mut 0
     ));
@@ -350,7 +350,7 @@ fn decodes_a_recorded_session() {
         Value::Null
     );
 
-    assert!(matches!(transactions[1].writes[0], WriteQuery::UPDATE(_)));
+    assert!(matches!(transactions[1].writes[0], WriteQuery::Update(_)));
     assert_eq!(
         transactions[1].at,
         crate::sync::pg::lsn::parse("0/3EFF508").unwrap()
@@ -363,13 +363,13 @@ fn decodes_a_recorded_session() {
         "a key change is a delete and an insert; the undeclared table is skipped"
     );
     assert!(
-        matches!(&last[0], WriteQuery::DELETE(d) if d.pkey_value.pkey_value["id"] == Value::Int(2))
+        matches!(&last[0], WriteQuery::Delete(d) if d.pkey_value.pkey_value["id"] == Value::Int(2))
     );
     assert!(
-        matches!(&last[1], WriteQuery::INSERT(i) if i.pkey_value.pkey_value["id"] == Value::Int(3))
+        matches!(&last[1], WriteQuery::Insert(i) if i.pkey_value.pkey_value["id"] == Value::Int(3))
     );
     assert!(
-        matches!(&last[2], WriteQuery::DELETE(d) if d.pkey_value.pkey_value["id"] == Value::Int(1))
+        matches!(&last[2], WriteQuery::Delete(d) if d.pkey_value.pkey_value["id"] == Value::Int(1))
     );
     assert_eq!(
         transactions[2].at,

@@ -68,11 +68,11 @@ impl SingleTableIVM {
         let query = self.select_queries.get(&sub)?;
         let narrowed = Where::Condition(Condition::new(
             column,
-            ComparisonOperator::IN,
+            ComparisonOperator::In,
             Value::List(values.to_vec()),
         ));
         let narrowed = SingleTableReadQuery {
-            filter: Where::AND(vec![
+            filter: Where::And(vec![
                 narrow_set_leaves(&query.filter, column, &narrowed),
                 narrowed,
             ]),
@@ -666,7 +666,7 @@ fn key_filter(key: &DataFrameKey) -> Where {
         .map(|(column, value)| {
             Where::Condition(Condition::new(
                 column.clone(),
-                ComparisonOperator::EQ,
+                ComparisonOperator::Eq,
                 value.clone(),
             ))
         })
@@ -674,7 +674,7 @@ fn key_filter(key: &DataFrameKey) -> Where {
     if conditions.len() == 1 {
         return conditions.remove(0);
     }
-    Where::AND(conditions)
+    Where::And(conditions)
 }
 
 /// `filter` with every set-valued `IN` leaf on `column` replaced by
@@ -684,19 +684,19 @@ fn narrow_set_leaves(filter: &Where, column: &str, narrowed: &Where) -> Where {
     match filter {
         Where::Condition(condition)
             if condition.column == column
-                && condition.comparison_operator == ComparisonOperator::IN
+                && condition.comparison_operator == ComparisonOperator::In
                 && matches!(condition.value, Value::Set(_)) =>
         {
             narrowed.clone()
         }
         Where::Condition(condition) => Where::Condition(condition.clone()),
-        Where::AND(children) => Where::AND(
+        Where::And(children) => Where::And(
             children
                 .iter()
                 .map(|child| narrow_set_leaves(child, column, narrowed))
                 .collect(),
         ),
-        Where::OR(children) => Where::OR(
+        Where::Or(children) => Where::Or(
             children
                 .iter()
                 .map(|child| narrow_set_leaves(child, column, narrowed))

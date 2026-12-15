@@ -253,7 +253,7 @@ impl Decoder {
                     return Ok(Vec::new());
                 };
                 let row = image(table, columns, &insert.data)?;
-                Ok(vec![WriteQuery::INSERT(InsertQuery {
+                Ok(vec![WriteQuery::Insert(InsertQuery {
                     table: table.name.clone(),
                     pkey_value: key_of(&row, table),
                     record: row,
@@ -274,17 +274,17 @@ impl Decoder {
                 };
                 match old_key.filter(|old_key| *old_key != new_key) {
                     Some(old_key) => Ok(vec![
-                        WriteQuery::DELETE(DeleteQuery {
+                        WriteQuery::Delete(DeleteQuery {
                             table: table.name.clone(),
                             pkey_value: old_key,
                         }),
-                        WriteQuery::INSERT(InsertQuery {
+                        WriteQuery::Insert(InsertQuery {
                             table: table.name.clone(),
                             pkey_value: new_key,
                             record: new,
                         }),
                     ]),
-                    None => Ok(vec![WriteQuery::UPDATE(UpdateQuery {
+                    None => Ok(vec![WriteQuery::Update(UpdateQuery {
                         table: table.name.clone(),
                         pkey_value: new_key,
                         record: new,
@@ -305,7 +305,7 @@ impl Decoder {
                         )));
                     }
                 };
-                Ok(vec![WriteQuery::DELETE(DeleteQuery {
+                Ok(vec![WriteQuery::Delete(DeleteQuery {
                     table: table.name.clone(),
                     pkey_value: key_of(&image(table, columns, old)?, table),
                 })])

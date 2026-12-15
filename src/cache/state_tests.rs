@@ -16,10 +16,10 @@ fn query(value: i64) -> MultiTableReadQuery {
         "t",
         Where::Condition(Condition::new(
             "id",
-            ComparisonOperator::EQ,
+            ComparisonOperator::Eq,
             Value::Int(value),
         )),
-        vec![OrderBy::new("id", Order::ASC)],
+        vec![OrderBy::new("id", Order::Asc)],
         u32::MAX,
     ))
 }

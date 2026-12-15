@@ -2,8 +2,8 @@
 //! tickets, workflows, RCAs and releases, one test per registry entry over
 //! one board fixture.
 
-use streamgres::model::ComparisonOperator::{GTE, LT, LTE, NEQ};
-use streamgres::model::Order::{ASC, DESC};
+use streamgres::model::ComparisonOperator::{Gte, Lt, Lte, Neq};
+use streamgres::model::Order::{Asc, Desc};
 use streamgres::model::Value;
 
 use super::world::{ME, World, ops, with};
@@ -85,7 +85,7 @@ fn sr1() -> Row {
 /// OR ticketType IS NULL`, so an untyped ticket counts.
 fn not_support() -> streamgres::model::Where {
     or(vec![
-        cmp("ticketType", NEQ, "Support"),
+        cmp("ticketType", Neq, "Support"),
         is_null("ticketType"),
     ])
 }
@@ -223,7 +223,7 @@ fn all_tickets() {
     seed_board(&mut w);
     let q = zql("tickets")
         .eq("isArchived", false)
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .related("project", same)
         .related("assignments", same)
         .related("stageEtaEntries", same);
@@ -265,7 +265,7 @@ fn tickets_query() {
         .eq("boardId", "b1")
         .where_is_null("rootId")
         .filter(not_support())
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .related("assignments", same)
         .related("stageEtaEntries", same);
     assert_eq!(
@@ -297,7 +297,7 @@ fn tickets_query_v2() {
         .in_("boardId", &["b1", "b2"])
         .where_is_null("rootId")
         .filter(not_support())
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .related("assignments", |a| a.related("role", same))
         .related("tagMappings", same)
         .related("stageEtaEntries", same);
@@ -334,8 +334,8 @@ fn kanban_tickets_page() {
         .eq("boardId", "b1")
         .filter(not_support())
         .in_("priority", &["HIGH", "MEDIUM"])
-        .order_by("createdAt", DESC)
-        .order_by("id", ASC)
+        .order_by("createdAt", Desc)
+        .order_by("id", Asc)
         .limit(10)
         .related("assignments", same)
         .related("stageEtaEntries", same)
@@ -371,19 +371,19 @@ fn kanban_tickets_page_v2() {
         .eq("stageName", "Todo")
         .eq("isArchived", false)
         .eq("boardId", "b1")
-        .where_("ticketType", NEQ, "Support")
+        .where_("ticketType", Neq, "Support")
         .where_exists("assignments", |a| {
             a.eq("roleId", "r1").in_("userId", &["u-2"])
         })
-        .where_("statusV2", NEQ, "COMPLETED")
-        .where_("statusV2", NEQ, "CANCELLED")
+        .where_("statusV2", Neq, "COMPLETED")
+        .where_("statusV2", Neq, "CANCELLED")
         .where_exists("stageEtaEntries", |e| {
-            e.where_is_null("stageLeftAt").where_("stageEta", LT, 100)
+            e.where_is_null("stageLeftAt").where_("stageEta", Lt, 100)
         })
-        .order_by("createdAt", DESC)
-        .order_by("id", ASC)
+        .order_by("createdAt", Desc)
+        .order_by("id", Asc)
         .start(
-            &[("createdAt", DESC, 150.into()), ("id", ASC, "x".into())],
+            &[("createdAt", Desc, 150.into()), ("id", Asc, "x".into())],
             false,
         )
         .limit(10)
@@ -439,13 +439,13 @@ fn kanban_tickets_page_v3() {
         .eq("boardId", "b1")
         .where_is_null("rootId")
         .filter(not_support())
-        .where_("statusV2", NEQ, "COMPLETED")
-        .where_("statusV2", NEQ, "CANCELLED")
+        .where_("statusV2", Neq, "COMPLETED")
+        .where_("statusV2", Neq, "CANCELLED")
         .eq("isStageOverdue", true)
-        .order_by("createdAt", DESC)
-        .order_by("id", ASC)
-        .where_("createdAt", LTE, 250)
-        .where_("createdAt", GTE, 60)
+        .order_by("createdAt", Desc)
+        .order_by("id", Asc)
+        .where_("createdAt", Lte, 250)
+        .where_("createdAt", Gte, 60)
         .limit(10)
         .related("assignments", |a| a.related("role", same))
         .related("tagMappings", same);
@@ -481,10 +481,10 @@ fn workflows_paginated() {
         .in_("status", &["RUNNING"])
         .in_("workflowType", &["Flow"])
         .where_exists("ticket", |t| t.in_("createdBy", &["u-2"]))
-        .where_("createdAt", GTE, 0)
-        .where_("createdAt", LTE, 1000)
-        .order_by("createdAt", DESC)
-        .start(&[("createdAt", DESC, 900.into())], false)
+        .where_("createdAt", Gte, 0)
+        .where_("createdAt", Lte, 1000)
+        .order_by("createdAt", Desc)
+        .start(&[("createdAt", Desc, 900.into())], false)
         .limit(5)
         .related("ticket", same);
     assert_eq!(
@@ -614,7 +614,7 @@ fn ticket_details_by_id() {
         .related("entity", same)
         .related("conversation", same)
         .related("stageEtaEntries", same)
-        .related("rcas", |r| r.order_by("createdAt", DESC).limit(1))
+        .related("rcas", |r| r.order_by("createdAt", Desc).limit(1))
         .related("ticketStageRequests", |a| a.related("form", same))
         .one();
     assert_eq!(
@@ -664,7 +664,7 @@ fn ticket_details_by_id_v2() {
         .related("entity", same)
         .related("conversation", same)
         .related("stageEtaEntries", same)
-        .related("rcas", |r| r.order_by("createdAt", DESC).limit(1))
+        .related("rcas", |r| r.order_by("createdAt", Desc).limit(1))
         .related("ticketStageRequests", |a| a.related("form", same))
         .one();
     assert_eq!(
@@ -841,7 +841,7 @@ fn get_workflow_for_ticket() {
     seed_workflows(&mut w);
     let q = zql("workflows")
         .eq("ticketId", "t1")
-        .order_by("createdAt", ASC);
+        .order_by("createdAt", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+w1"]));
     assert_eq!(
         w.insert(
@@ -860,7 +860,7 @@ fn automations_list() {
     seed_workflows(&mut w);
     let q = zql("workflows")
         .eq("workflowType", "Automations")
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+w-auto"]));
     assert_eq!(
         w.update(
@@ -899,7 +899,7 @@ fn sub_tickets_for_ticket() {
             s.related("conversation", same)
                 .related("mappedTicket", same)
         })
-        .order_by("id", ASC);
+        .order_by("id", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops([
@@ -933,7 +933,7 @@ fn sub_ticket_mappings_for_tickets() {
             s.related("conversation", same)
                 .related("mappedTicket", same)
         })
-        .order_by("id", ASC);
+        .order_by("id", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops([
@@ -1021,9 +1021,9 @@ fn tickets_by_project() {
     let q = zql("tickets")
         .eq("projectId", "p1")
         .eq("isArchived", false)
-        .where_("ticketType", NEQ, "Support")
+        .where_("ticketType", Neq, "Support")
         .related("tags", same)
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+t1", "q/main+t2", "q/tags+tg1"])
@@ -1042,9 +1042,9 @@ fn tickets_by_project_v2() {
     let q = zql("tickets")
         .eq("projectId", "p1")
         .eq("isArchived", false)
-        .where_("ticketType", NEQ, "Support")
+        .where_("ticketType", Neq, "Support")
         .related("tagMappings", same)
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+t1", "q/main+t2", "q/tagMappings+g1"])
@@ -1074,7 +1074,7 @@ fn ticket_activities() {
     );
     let q = zql("ticket_activities")
         .eq("ticketId", "t1")
-        .order_by("timestamp", DESC);
+        .order_by("timestamp", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+ta1", "q/main+ta2"]));
     assert_eq!(
         w.insert(
@@ -1105,9 +1105,9 @@ fn ticket_activities_for_tickets() {
     );
     let q = zql("ticket_activities")
         .in_("ticketId", &["t1", "t2"])
-        .order_by("timestamp", DESC)
-        .order_by("id", DESC)
-        .start(&[("timestamp", DESC, 150.into())], false)
+        .order_by("timestamp", Desc)
+        .order_by("id", Desc)
+        .start(&[("timestamp", Desc, 150.into())], false)
         .limit(10);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+ta1"]));
     assert_eq!(
@@ -1131,7 +1131,7 @@ fn ticket_exports_for_current_user() {
         "ticket_exports",
         row!["id" => "x2", "requestedBy" => ME, "status" => "RUNNING", "createdAt" => 2],
     );
-    let q = zql("ticket_exports").order_by("createdAt", DESC).limit(100);
+    let q = zql("ticket_exports").order_by("createdAt", Desc).limit(100);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+x1", "q/main+x2"]));
     assert_eq!(
         w.insert(
@@ -1191,9 +1191,9 @@ fn project_tags_by_project_id() {
     seed_project_tags(&mut w);
     let q = zql("project_tags")
         .eq("projectId", "p1")
-        .order_by("name", ASC)
-        .order_by("id", ASC)
-        .start(&[("name", ASC, "b".into()), ("id", ASC, "x".into())], false)
+        .order_by("name", Asc)
+        .order_by("id", Asc)
+        .start(&[("name", Asc, "b".into()), ("id", Asc, "x".into())], false)
         .limit(100);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+pt2", "q/main+pt3"]));
     assert_eq!(
@@ -1214,8 +1214,8 @@ fn project_tags_by_project_ids() {
     seed_project_tags(&mut w);
     let q = zql("project_tags")
         .in_("projectId", &["p1", "p2"])
-        .order_by("name", ASC)
-        .order_by("id", ASC)
+        .order_by("name", Asc)
+        .order_by("id", Asc)
         .limit(100);
     assert_eq!(
         w.subscribe("q", &q),
@@ -1262,7 +1262,7 @@ fn sdlc_tickets_by_ids() {
     seed_detail(&mut w);
     let q = zql("tickets")
         .in_("id", &["t1"])
-        .related("pullRequests", |p| p.order_by("updatedAt", DESC));
+        .related("pullRequests", |p| p.order_by("updatedAt", Desc));
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+t1", "q/pullRequests+pr1"])
@@ -1306,7 +1306,7 @@ fn release_tickets() {
     let q = zql("tickets")
         .eq("ticketType", "Release")
         .eq("isArchived", false)
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+t-rel"]));
     assert_eq!(
         w.insert("tickets", row!["id" => "t-rel2", "ticketType" => "Release", "isArchived" => false, "createdAt" => 950]),
@@ -1324,7 +1324,7 @@ fn release_tickets_by_project_id() {
         .eq("ticketType", "Release")
         .eq("projectId", "p1")
         .eq("isArchived", false)
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .limit(100);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+t-rel"]));
     assert_eq!(
@@ -1342,7 +1342,7 @@ fn release_tickets_search() {
     seed_detail(&mut w);
     let q = zql("tickets")
         .eq("ticketType", "Release")
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .limit(10);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+t-rel"]));
 }
@@ -1355,9 +1355,9 @@ fn tickets_search() {
     seed_board(&mut w);
     seed_detail(&mut w);
     let q = zql("tickets")
-        .where_("ticketType", NEQ, "Release")
-        .where_("ticketType", NEQ, "Support")
-        .order_by("createdAt", DESC)
+        .where_("ticketType", Neq, "Release")
+        .where_("ticketType", Neq, "Support")
+        .order_by("createdAt", Desc)
         .limit(10);
     assert_eq!(
         w.subscribe("q", &q),
@@ -1387,7 +1387,7 @@ fn get_ticket_stage_requests() {
     let q = zql("ticket_stage_requests")
         .eq("ticketId", "t1")
         .related("reviewerCommentMessage", same)
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+sr1", "q/reviewerCommentMessage+m-rev"])
@@ -1426,9 +1426,9 @@ fn all_rcas_paginated() {
     seed_board(&mut w);
     seed_detail(&mut w);
     let q = zql("rcas")
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .related("ticket", same)
-        .start(&[("createdAt", DESC, 150.into())], false)
+        .start(&[("createdAt", Desc, 150.into())], false)
         .limit(10);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+rc1", "q/ticket+t1"]));
     assert_eq!(
@@ -1491,7 +1491,7 @@ fn release_attributions_by_ticket_id() {
     w.seed("release_attributions", row!["id" => "ra1", "ticketId" => "t1", "releaseId" => "t-rel", "confidence" => 90, "createdAt" => 1]);
     let q = zql("release_attributions")
         .eq("ticketId", "t1")
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+ra1"]));
     assert_eq!(
         w.insert("release_attributions", row!["id" => "ra2", "ticketId" => "t1", "releaseId" => "t-rel", "confidence" => 60, "createdAt" => 2]),
@@ -1520,7 +1520,7 @@ fn application_release_tickets_by_release_id() {
         .eq("releaseId", "t-rel")
         .related("devTicket", |t| {
             t.one()
-                .related("pullRequests", |p| p.order_by("date", DESC).limit(1))
+                .related("pullRequests", |p| p.order_by("date", Desc).limit(1))
                 .related("workflows", same)
                 .related("tags", same)
                 .related("formEntityValues", same)
@@ -1528,8 +1528,8 @@ fn application_release_tickets_by_release_id() {
         .related("subTicket", |s| {
             s.one().related("mappedTicket", |m| m.one())
         })
-        .order_by("createdAt", DESC)
-        .order_by("id", DESC)
+        .order_by("createdAt", Desc)
+        .order_by("id", Desc)
         .limit(20);
     assert_eq!(
         w.subscribe("q", &q),
@@ -1562,7 +1562,7 @@ fn release_changes_by_release_id() {
     let q = zql("release_change_types")
         .eq("releaseId", "t-rel")
         .related("application", same)
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+rct1", "q/application+app1"])
@@ -1587,9 +1587,9 @@ fn release_events_by_release_id() {
     );
     let q = zql("release_events")
         .eq("releaseId", "t-rel")
-        .where_("eventName", NEQ, "FORM_SAVED")
-        .order_by("createdAt", DESC)
-        .order_by("id", DESC)
+        .where_("eventName", Neq, "FORM_SAVED")
+        .order_by("createdAt", Desc)
+        .order_by("id", Desc)
         .limit(50);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+ev1"]));
     assert_eq!(w.insert("release_events", row!["id" => "ev3", "releaseId" => "t-rel", "eventName" => "FORM_SAVED", "createdAt" => 3]), ops([]));
@@ -1632,8 +1632,8 @@ fn release_change_form_values_by_release_id() {
             eq("entityType", "RELEASE_ENV_FORM"),
             eq("entityType", "RELEASE_MIGRATION_FORM"),
         ]));
-    let form_field = q.exists("formField", |f| f.where_("fieldName", NEQ, "changeLog"));
-    let global_field = q.exists("globalField", |g| g.where_("fieldName", NEQ, "changeLog"));
+    let form_field = q.exists("formField", |f| f.where_("fieldName", Neq, "changeLog"));
+    let global_field = q.exists("globalField", |g| g.where_("fieldName", Neq, "changeLog"));
     let q = q
         .filter(or(vec![form_field, global_field]))
         .related("formField", same)

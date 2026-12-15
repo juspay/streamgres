@@ -71,7 +71,7 @@
 //! value, the filter is untouched (it holds the same set), and nothing
 //! proportional to the set's size is rebuilt. Where the leaf sits is the
 //! author's choice: an `EXISTS` leaf in the node's own `WHERE`
-//! ([`ComparisonOperator::EXISTS`], naming one of the node's inner edges)
+//! ([`ComparisonOperator::Exists`], naming one of the node's inner edges)
 //! is bound in place when the sub drives that edge, so `visibility =
 //! 'PUBLIC' OR EXISTS(...)` is one filter with the restriction inside its
 //! `OR`; an edge no leaf names is conjoined at the top. Edges bound by a
@@ -640,7 +640,7 @@ fn join_value(row: &DataFrameRow, column: &ColumnName) -> Value {
 fn leaf_condition(column: &ColumnName, set: &SharedSet) -> Condition {
     Condition::new(
         column.clone(),
-        ComparisonOperator::IN,
+        ComparisonOperator::In,
         Value::Set(set.clone()),
     )
 }
@@ -736,7 +736,7 @@ fn add_node(tree: &mut Tree, spec: &MultiTableReadQuery, part: QueryPart, parent
         let named = if join.is_inner {
             let leaf = Condition::new(
                 join.main_table_column.clone(),
-                ComparisonOperator::EXISTS,
+                ComparisonOperator::Exists,
                 Value::Int(inner_index as i64),
             );
             inner_index += 1;
@@ -940,22 +940,22 @@ fn join_columns(tree: &Tree, part: &QueryPart) -> Vec<ColumnName> {
 /// honor (a leaf naming a non-inner edge, or no edge) made false.
 fn unbound_exists_false(filter: Where) -> Where {
     leaves_false(filter, &|condition| {
-        condition.comparison_operator == ComparisonOperator::EXISTS
+        condition.comparison_operator == ComparisonOperator::Exists
     })
 }
 
 /// `filter` with every leaf `is_false` accepts made false.
 fn leaves_false(filter: Where, is_false: &dyn Fn(&Condition) -> bool) -> Where {
     match filter {
-        Where::Condition(condition) if is_false(&condition) => Where::OR(Vec::new()),
+        Where::Condition(condition) if is_false(&condition) => Where::Or(Vec::new()),
         Where::Condition(condition) => Where::Condition(condition),
-        Where::AND(children) => Where::AND(
+        Where::And(children) => Where::And(
             children
                 .into_iter()
                 .map(|child| leaves_false(child, is_false))
                 .collect(),
         ),
-        Where::OR(children) => Where::OR(
+        Where::Or(children) => Where::Or(
             children
                 .into_iter()
                 .map(|child| leaves_false(child, is_false))
@@ -1348,9 +1348,9 @@ impl MultiTableIVM {
             let node = &tree.nodes[part];
             let edge = node.parent.expect("a fanned node has a parent");
             let column = tree.edges[edge].child_column.clone();
-            let narrowed = Where::AND(vec![
+            let narrowed = Where::And(vec![
                 self.restricted_filter(tree_id, part, Some(edge)),
-                Where::condition(column, ComparisonOperator::EQ, value.clone()),
+                Where::condition(column, ComparisonOperator::Eq, value.clone()),
             ]);
             (
                 SingleTableReadQuery {
@@ -1675,7 +1675,7 @@ impl MultiTableIVM {
                     let bound = leaf_condition(edge.driven_column(), &tree.leaves[&edge.leaf]);
                     filter.replace_condition(unbound, &bound);
                 }
-                (None, true) if absent => parts.push(Where::OR(Vec::new())),
+                (None, true) if absent => parts.push(Where::Or(Vec::new())),
                 (None, true) => {}
                 (None, false) if conjoined.contains(&edge.leaf) => {}
                 (None, false) => {
@@ -1694,7 +1694,7 @@ impl MultiTableIVM {
             filter = leaves_false(filter, &|leaf| false_leaves.contains(&leaf));
         }
         parts.insert(0, unbound_exists_false(filter));
-        Where::AND(parts)
+        Where::And(parts)
     }
 
     /// Remove a subscription. Its tree lives on while other subscriptions
@@ -2459,11 +2459,11 @@ impl MultiTableIVM {
             let node = &tree.nodes[part];
             let issuer = node.inner_parts().first().copied();
             let skip = if node.fanned { node.parent } else { None };
-            let filter = Where::AND(vec![
+            let filter = Where::And(vec![
                 self.restricted_filter(tree_id, part, skip),
                 Where::condition(
                     column.clone(),
-                    ComparisonOperator::IN,
+                    ComparisonOperator::In,
                     Value::List(vec![value.clone()]),
                 ),
             ]);

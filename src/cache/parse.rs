@@ -275,7 +275,7 @@ fn filter_bytes(filter: &Where) -> usize {
         Where::Condition(condition) => {
             64 + condition.column.as_str().len() + value_bytes(&condition.value)
         }
-        Where::AND(parts) | Where::OR(parts) => 32 + parts.iter().map(filter_bytes).sum::<usize>(),
+        Where::And(parts) | Where::Or(parts) => 32 + parts.iter().map(filter_bytes).sum::<usize>(),
     }
 }
 

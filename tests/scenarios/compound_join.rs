@@ -69,7 +69,7 @@ fn query(table: &DbTable, filter: Where) -> SingleTableReadQuery {
     SingleTableReadQuery::new(
         table.name.clone(),
         filter,
-        OrderBy::new("id", Order::ASC),
+        OrderBy::new("id", Order::Asc),
         u32::MAX,
     )
 }
@@ -78,13 +78,13 @@ fn query(table: &DbTable, filter: Where) -> SingleTableReadQuery {
 fn open_tickets() -> SingleTableReadQuery {
     query(
         &tickets_table(),
-        Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+        Where::condition("status", ComparisonOperator::Eq, "OPEN"),
     )
 }
 
 /// Every comment.
 fn comments() -> MultiTableReadQuery {
-    MultiTableReadQuery::single(query(&comments_table(), Where::AND(vec![])))
+    MultiTableReadQuery::single(query(&comments_table(), Where::And(vec![])))
 }
 
 /// OPEN tickets LEFT JOIN comments on `(org, id) = (org, ticket)`.
@@ -116,7 +116,7 @@ fn full_row(id: i64, pairs: &[(&str, Value)]) -> DataFrameRow {
 
 /// An `INSERT` of row `id` with `pairs` into `table`.
 fn insert(table: &str, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
-    WriteQuery::INSERT(InsertQuery {
+    WriteQuery::Insert(InsertQuery {
         table: TableName::from(table),
         pkey_value: DataFrameKey::new(pkey(id)),
         record: full_row(id, pairs),
@@ -125,7 +125,7 @@ fn insert(table: &str, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
 
 /// An `UPDATE` of row `id` in `table` to `pairs`, a full image.
 fn update(table: &str, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
-    WriteQuery::UPDATE(UpdateQuery {
+    WriteQuery::Update(UpdateQuery {
         table: TableName::from(table),
         pkey_value: DataFrameKey::new(pkey(id)),
         record: full_row(id, pairs),
@@ -134,7 +134,7 @@ fn update(table: &str, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
 
 /// A `DELETE` of row `id` from `table`.
 fn delete(table: &str, id: i64) -> WriteQuery {
-    WriteQuery::DELETE(DeleteQuery {
+    WriteQuery::Delete(DeleteQuery {
         table: TableName::from(table),
         pkey_value: DataFrameKey::new(pkey(id)),
     })
@@ -527,7 +527,7 @@ fn a_composite_gate_from_the_main_shows_the_same_rows() {
 fn a_window_per_parent_on_a_composite_key() {
     let mut spec = tickets_comments_query();
     let sub = &mut spec.joins[0].sub.main_table;
-    sub.order_by = vec![OrderBy::new("id", Order::DESC)];
+    sub.order_by = vec![OrderBy::new("id", Order::Desc)];
     sub.limit = 1;
     let (mut ivm, storage, names) = engine();
     storage.apply(&comment(1, Value::Int(7), 42));
@@ -558,10 +558,10 @@ fn a_self_join_on_a_composite_key() {
     let spec = MultiTableReadQuery::new(
         query(
             &threads_table(),
-            Where::condition("parent", ComparisonOperator::IS, Value::Null),
+            Where::condition("parent", ComparisonOperator::Is, Value::Null),
         ),
         vec![Join::left(
-            threads(Where::AND(vec![])),
+            threads(Where::And(vec![])),
             key("org", "id"),
             key("org", "parent"),
         )],

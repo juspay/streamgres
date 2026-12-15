@@ -28,9 +28,9 @@ fn a_small_set_is_filed_per_member_and_a_large_one_probed() {
         large.insert(&Value::from(member));
     }
     let mut index = ColumnIndex::default();
-    let small_in = handle(ComparisonOperator::IN, &small);
-    let large_in = handle(ComparisonOperator::IN, &large);
-    let small_not_in = handle(ComparisonOperator::NOT_IN, &small);
+    let small_in = handle(ComparisonOperator::In, &small);
+    let large_in = handle(ComparisonOperator::In, &large);
+    let small_not_in = handle(ComparisonOperator::NotIn, &small);
     index.file(&small_in);
     index.file(&large_in);
     index.file(&small_not_in);

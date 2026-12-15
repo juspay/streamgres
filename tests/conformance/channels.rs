@@ -2,8 +2,8 @@
 //! participants and status rows, sections, bookmarks, links, and the SDLC
 //! hub queries, one test per registry entry over one workspace fixture.
 
-use streamgres::model::ComparisonOperator::{GT, NEQ};
-use streamgres::model::Order::{ASC, DESC};
+use streamgres::model::ComparisonOperator::{Gt, Neq};
+use streamgres::model::Order::{Asc, Desc};
 use streamgres::model::Value;
 
 use super::world::{ME, World, ops, with};
@@ -100,7 +100,7 @@ fn seed_workspace(w: &mut World) {
 fn user_all_channels() {
     let mut w = World::new();
     seed_workspace(&mut w);
-    let q = zql("channels").where_("updatedAt", GT, 250);
+    let q = zql("channels").where_("updatedAt", Gt, 250);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+c3", "q/main+c-mail", "q/main+c-dm"])
@@ -235,7 +235,7 @@ fn browsable_channels() {
     let q = q
         .filter(or(vec![eq("visibility", "PUBLIC"), member]))
         .related("participants", same)
-        .order_by("name", ASC);
+        .order_by("name", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops([
@@ -412,12 +412,12 @@ fn channel_participants_paginated() {
     seed_workspace(&mut w);
     let q = zql("channel_participants")
         .eq("channelId", "c1")
-        .order_by("role", ASC)
-        .order_by("userId", ASC)
+        .order_by("role", Asc)
+        .order_by("userId", Asc)
         .start(
             &[
-                ("role", ASC, "ADMIN".into()),
-                ("userId", ASC, "u-me".into()),
+                ("role", Asc, "ADMIN".into()),
+                ("userId", Asc, "u-me".into()),
             ],
             false,
         )
@@ -439,7 +439,7 @@ fn user_channel_sections() {
     seed_workspace(&mut w);
     let q = zql("channel_sections")
         .eq("isDeleted", false)
-        .order_by("position", ASC);
+        .order_by("position", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+sec1"]));
     assert_eq!(
         w.insert("channel_sections", row!["id" => "sec3", "userId" => ME, "name" => "Later", "position" => 3, "isDeleted" => false]),
@@ -454,7 +454,7 @@ fn user_bookmarks() {
     seed_workspace(&mut w);
     let q = zql("bookmarks")
         .eq("isDeleted", false)
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+bk1"]));
     assert_eq!(
         w.update("bookmarks", row!["id" => "bk1", "userId" => ME, "entityId" => "m1", "entityType" => "MESSAGE", "isDeleted" => true, "createdAt" => 1]),
@@ -485,7 +485,7 @@ fn channel_links() {
             and(vec![eq("visibility", "DEFAULT"), visible_channel]),
         ]))
         .related("sharedWith", same)
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(
         w.subscribe("q", &q),
         ops([
@@ -574,7 +574,7 @@ fn get_sdlc_channels() {
             l.eq("relationType", "MEMBER_OF")
                 .related("repo", |r| r.related("project", same))
         })
-        .order_by("name", ASC);
+        .order_by("name", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops([
@@ -648,7 +648,7 @@ fn get_sdlc_folder_children() {
         .eq("sourceType", "TRACK")
         .eq("sourceId", "tr1")
         .in_("targetType", &["FOLDER", "CONVERSATION", "CANVAS"])
-        .order_by("createdAt", ASC);
+        .order_by("createdAt", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+l-folder"]));
     assert_eq!(
         w.insert("sdlc_entity_links", row!["id" => "l-doc", "channelId" => "c-sdlc", "sourceType" => "TRACK", "sourceId" => "tr1", "targetType" => "CANVAS", "targetId" => "k1", "relationType" => "CONTAINS", "createdAt" => 6]),
@@ -685,7 +685,7 @@ fn get_sdlc_tracks() {
             l.eq("channelId", "c-sdlc")
                 .eq("relationType", "TRACK_MEMBER_OF")
         })
-        .order_by("createdAt", ASC);
+        .order_by("createdAt", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+tr1", "q/has:sdlcEntityLinks+l-track"])
@@ -740,7 +740,7 @@ fn get_sdlc_links() {
             cmp_ne("relationType", "TRACK_FLAT"),
             cmp_ne("targetType", "FOLDER"),
         ]))
-        .order_by("createdAt", ASC);
+        .order_by("createdAt", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+l-folder", "q/main+l-graph"])
@@ -753,7 +753,7 @@ fn get_sdlc_links() {
 
 /// `column != value`.
 fn cmp_ne(column: &str, value: &str) -> streamgres::model::Where {
-    super::zql::cmp(column, NEQ, value)
+    super::zql::cmp(column, Neq, value)
 }
 
 /// `getAllRepos`: every repo by name.
@@ -762,7 +762,7 @@ fn get_all_repos() {
     let mut w = World::new();
     seed_sdlc(&mut w);
     assert_eq!(
-        w.subscribe("q", &zql("repos").order_by("name", ASC)),
+        w.subscribe("q", &zql("repos").order_by("name", Asc)),
         ops(["q/main+r1", "q/main+r2"])
     );
     assert_eq!(w.delete("repos", "r2"), ops(["q/main-r2"]));
@@ -799,9 +799,9 @@ fn sdlc_discussion_conversations() {
             n.filter(or(vec![eq("userId", ME), eq("channelId", "c-sdlc")]))
         })
         .related("participants", |p| {
-            p.eq("userId", ME).order_by("joinedAt", ASC)
+            p.eq("userId", ME).order_by("joinedAt", Asc)
         })
-        .order_by("lastActivityAt", DESC)
+        .order_by("lastActivityAt", Desc)
         .limit(20);
     assert_eq!(
         w.subscribe("q", &q),
@@ -835,7 +835,7 @@ fn sdlc_discussion_conversation() {
             n.filter(or(vec![eq("userId", ME), eq("channelId", "c-sdlc")]))
         })
         .related("participants", |p| {
-            p.eq("userId", ME).order_by("joinedAt", ASC)
+            p.eq("userId", ME).order_by("joinedAt", Asc)
         })
         .one();
     assert_eq!(
@@ -859,9 +859,9 @@ fn sdlc_user_activities() {
     let q = zql("activities")
         .eq("userId", ME)
         .eq("channelId", "c-sdlc")
-        .order_by("updatedAt", DESC)
-        .order_by("id", DESC)
-        .start(&[("updatedAt", DESC, 500.into())], false)
+        .order_by("updatedAt", Desc)
+        .order_by("id", Desc)
+        .start(&[("updatedAt", Desc, 500.into())], false)
         .limit(20)
         .related("message", |m| {
             m.related("conversation", same).related("attachments", same)

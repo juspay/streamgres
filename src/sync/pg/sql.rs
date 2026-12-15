@@ -47,8 +47,8 @@ pub fn select_sql(query: &SingleTableReadQuery, table: &DbTable) -> String {
             .iter()
             .map(|clause| {
                 let direction = match clause.direction {
-                    Order::ASC => "ASC NULLS LAST",
-                    Order::DESC => "DESC NULLS FIRST",
+                    Order::Asc => "ASC NULLS LAST",
+                    Order::Desc => "DESC NULLS FIRST",
                 };
                 format!("{} {direction}", quote_ident(clause.column.as_str()))
             })
@@ -118,7 +118,7 @@ impl<'a> Scope<'a> {
             .filter
             .leaf_conditions()
             .into_iter()
-            .filter(|leaf| leaf.comparison_operator == ComparisonOperator::EXISTS)
+            .filter(|leaf| leaf.comparison_operator == ComparisonOperator::Exists)
             .filter_map(|leaf| exists_index(&leaf.value))
             .collect();
         let mut parts = vec![render_where(&node.main_table.filter, self)];
@@ -268,16 +268,16 @@ pub fn quote_ident(name: &str) -> String {
 fn render_where(filter: &Where, scope: &Scope<'_>) -> String {
     match filter {
         Where::Condition(condition) => render_condition(condition, scope),
-        Where::AND(children) if children.is_empty() => "TRUE".to_owned(),
-        Where::OR(children) if children.is_empty() => "FALSE".to_owned(),
-        Where::AND(children) => {
+        Where::And(children) if children.is_empty() => "TRUE".to_owned(),
+        Where::Or(children) if children.is_empty() => "FALSE".to_owned(),
+        Where::And(children) => {
             let parts: Vec<String> = children
                 .iter()
                 .map(|child| render_where(child, scope))
                 .collect();
             format!("({})", parts.join(" AND "))
         }
-        Where::OR(children) => {
+        Where::Or(children) => {
             let parts: Vec<String> = children
                 .iter()
                 .map(|child| render_where(child, scope))
@@ -290,14 +290,14 @@ fn render_where(filter: &Where, scope: &Scope<'_>) -> String {
 /// One leaf, with the engine's `NULL` and list semantics made explicit.
 fn render_condition(condition: &Condition, scope: &Scope<'_>) -> String {
     use ComparisonOperator::*;
-    if condition.column.is_composite() && condition.comparison_operator != EXISTS {
+    if condition.column.is_composite() && condition.comparison_operator != Exists {
         return render_composite(condition, scope);
     }
     let column = scope.qualified(condition.column.as_str());
     match condition.comparison_operator {
-        IN | NOT_IN => {
+        In | NotIn => {
             let members = members_of(&condition.value);
-            let negated = condition.comparison_operator == NOT_IN;
+            let negated = condition.comparison_operator == NotIn;
             if negated && members.iter().any(Value::is_null) {
                 return "FALSE".to_owned();
             }
@@ -312,17 +312,17 @@ fn render_condition(condition: &Condition, scope: &Scope<'_>) -> String {
             let keyword = if negated { "NOT IN" } else { "IN" };
             format!("{column} {keyword} ({})", literals.join(", "))
         }
-        EXISTS => scope.exists(condition),
-        IS if condition.value.is_null() => format!("{column} IS NULL"),
-        IS_NOT if condition.value.is_null() => format!("{column} IS NOT NULL"),
+        Exists => scope.exists(condition),
+        Is if condition.value.is_null() => format!("{column} IS NULL"),
+        IsNot if condition.value.is_null() => format!("{column} IS NOT NULL"),
         _ if condition.value.is_null() => "FALSE".to_owned(),
-        IS | IS_NOT => "FALSE".to_owned(),
-        EQ => format!("{column} = {}", literal(&condition.value)),
-        NEQ => format!("{column} <> {}", literal(&condition.value)),
-        GT => format!("{column} > {}", literal(&condition.value)),
-        GTE => format!("{column} >= {}", literal(&condition.value)),
-        LT => format!("{column} < {}", literal(&condition.value)),
-        LTE => format!("{column} <= {}", literal(&condition.value)),
+        Is | IsNot => "FALSE".to_owned(),
+        Eq => format!("{column} = {}", literal(&condition.value)),
+        Neq => format!("{column} <> {}", literal(&condition.value)),
+        Gt => format!("{column} > {}", literal(&condition.value)),
+        Gte => format!("{column} >= {}", literal(&condition.value)),
+        Lt => format!("{column} < {}", literal(&condition.value)),
+        Lte => format!("{column} <= {}", literal(&condition.value)),
     }
 }
 
@@ -360,17 +360,17 @@ fn render_composite(condition: &Condition, scope: &Scope<'_>) -> String {
         Some(format!("({})", literals.join(", ")))
     };
     match condition.comparison_operator {
-        EQ => tuple(&condition.value).map_or_else(
+        Eq => tuple(&condition.value).map_or_else(
             || "FALSE".to_owned(),
             |literal| format!("{row} = {literal}"),
         ),
-        NEQ => tuple(&condition.value).map_or_else(
+        Neq => tuple(&condition.value).map_or_else(
             || "FALSE".to_owned(),
             |literal| format!("({row} <> {literal} AND {present})"),
         ),
-        IN | NOT_IN => {
+        In | NotIn => {
             let members = members_of(&condition.value);
-            let negated = condition.comparison_operator == NOT_IN;
+            let negated = condition.comparison_operator == NotIn;
             let tuples: Vec<String> = members.iter().filter_map(tuple).collect();
             if negated && tuples.len() != members.len() {
                 return "FALSE".to_owned();

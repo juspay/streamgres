@@ -2,8 +2,8 @@
 //! their shares, summary templates and recurring series, one test per
 //! registry entry over one calls fixture.
 
-use streamgres::model::ComparisonOperator::NEQ;
-use streamgres::model::Order::{ASC, DESC};
+use streamgres::model::ComparisonOperator::Neq;
+use streamgres::model::Order::{Asc, Desc};
 use streamgres::model::Value;
 
 use super::world::{ME, WS, World, ops, with};
@@ -82,7 +82,7 @@ fn user_active_calls() {
     let q = zql("calls")
         .not_in("callType", &["HEADLESS"])
         .eq("status", "ACTIVE")
-        .order_by("startedAt", DESC)
+        .order_by("startedAt", Desc)
         .related("participants", same);
     assert_eq!(
         w.subscribe("q", &q),
@@ -111,7 +111,7 @@ fn active_calls_in_channel() {
     let q = zql("calls")
         .eq("channelId", "c1")
         .eq("status", "ACTIVE")
-        .order_by("startedAt", DESC)
+        .order_by("startedAt", Desc)
         .related("participants", same);
     assert_eq!(
         w.subscribe("q", &q),
@@ -137,7 +137,7 @@ fn user_scheduled_calls() {
     seed_calls(&mut w);
     let q = zql("calls")
         .eq("status", "SCHEDULED")
-        .order_by("startsAt", ASC)
+        .order_by("startsAt", Asc)
         .related("participants", same);
     assert_eq!(
         w.subscribe("q", &q),
@@ -156,7 +156,7 @@ fn user_scheduled_calls_v2() {
     seed_calls(&mut w);
     let q = zql("calls")
         .eq("status", "SCHEDULED")
-        .order_by("startsAt", ASC)
+        .order_by("startsAt", Asc)
         .related("participants", |p| p.eq("userId", ME));
     assert_eq!(
         w.subscribe("q", &q),
@@ -177,9 +177,9 @@ fn user_call_history() {
     let q = zql("calls")
         .not_in("callType", &["HEADLESS"])
         .not_in("status", &["SCHEDULED", "CANCELLED"])
-        .order_by("startedAt", DESC)
-        .order_by("id", DESC)
-        .start(&[("startedAt", DESC, 500.into())], false)
+        .order_by("startedAt", Desc)
+        .order_by("id", Desc)
+        .start(&[("startedAt", Desc, 500.into())], false)
         .limit(10)
         .related("participants", same);
     assert_eq!(
@@ -203,9 +203,9 @@ fn user_call_history_v2() {
     let q = zql("calls")
         .not_in("callType", &["HEADLESS"])
         .not_in("status", &["ACTIVE", "SCHEDULED", "CANCELLED"])
-        .order_by("startedAt", DESC)
-        .order_by("id", DESC)
-        .start(&[("startedAt", DESC, 500.into())], false)
+        .order_by("startedAt", Desc)
+        .order_by("id", Desc)
+        .start(&[("startedAt", Desc, 500.into())], false)
         .limit(10)
         .related("participants", |p| p.eq("userId", ME));
     assert_eq!(w.subscribe("q", &q), ops(["q/main+k3"]));
@@ -222,7 +222,7 @@ fn call_participants_by_call_id() {
     seed_calls(&mut w);
     let q = zql("call_participants")
         .eq("callId", "k1")
-        .order_by("invitedAt", ASC);
+        .order_by("invitedAt", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+cp-k1-me", "q/main+cp-k1-2"])
@@ -241,9 +241,9 @@ fn user_recordings() {
     let q = zql("calls")
         .eq("callType", "HEADLESS")
         .eq("createdByUserId", ME)
-        .order_by("startedAt", DESC)
-        .order_by("id", DESC)
-        .start(&[("startedAt", DESC, 500.into())], false)
+        .order_by("startedAt", Desc)
+        .order_by("id", Desc)
+        .start(&[("startedAt", Desc, 500.into())], false)
         .limit(10);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+rec1"]));
 }
@@ -259,8 +259,8 @@ fn created_oats_recordings() {
         .eq("workspaceId", WS)
         .eq("callType", "HEADLESS")
         .eq("createdByUserId", ME)
-        .order_by("startedAt", DESC)
-        .order_by("id", DESC)
+        .order_by("startedAt", Desc)
+        .order_by("id", Desc)
         .limit(10);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+rec1"]));
     assert_eq!(
@@ -280,12 +280,12 @@ fn shared_oats_recordings() {
     seed_calls(&mut w);
     let live = |s: Q| {
         s.eq("shareableEntityType", "NOTE_TAKER")
-            .where_("entityUserAccess", NEQ, "REVOKED")
+            .where_("entityUserAccess", Neq, "REVOKED")
     };
     let mut q = zql("calls")
         .eq("workspaceId", WS)
         .eq("callType", "HEADLESS")
-        .where_("createdByUserId", NEQ, ME);
+        .where_("createdByUserId", Neq, ME);
     let direct = q.exists("shares", |s| live(s).eq("userId", ME));
     let via_group = q.exists("shares", |s| {
         live(s).where_exists("userGroupMemberships", |m| m.eq("userId", ME))
@@ -295,8 +295,8 @@ fn shared_oats_recordings() {
     });
     let q = q
         .filter(or(vec![direct, via_group, via_channel]))
-        .order_by("startedAt", DESC)
-        .order_by("id", DESC)
+        .order_by("startedAt", Desc)
+        .order_by("id", Desc)
         .limit(10);
     assert_eq!(
         w.subscribe("q", &q),
@@ -318,10 +318,10 @@ fn call_by_id() {
     let mut w = World::new();
     seed_calls(&mut w);
     let q = zql("calls")
-        .where_("callType", NEQ, "HEADLESS")
+        .where_("callType", Neq, "HEADLESS")
         .eq("id", "k1")
         .related("participants", |p| p.eq("userId", ME))
-        .related("shares", |s| s.where_("entityUserAccess", NEQ, "REVOKED"))
+        .related("shares", |s| s.where_("entityUserAccess", Neq, "REVOKED"))
         .one();
     assert_eq!(
         w.subscribe("q", &q),
@@ -345,7 +345,7 @@ fn oats_recording_by_external_id() {
         .eq("externalId", "ext-2")
         .related("shares", |s| {
             s.eq("shareableEntityType", "NOTE_TAKER")
-                .where_("entityUserAccess", NEQ, "REVOKED")
+                .where_("entityUserAccess", Neq, "REVOKED")
                 .related("user", same)
                 .related("userGroup", same)
                 .related("channel", same)
@@ -371,8 +371,8 @@ fn summary_templates() {
     let q = zql("summary_templates")
         .eq("workspaceId", WS)
         .filter(or(vec![eq("createdBy", ME), eq("visibility", "PUBLIC")]))
-        .order_by("name", ASC)
-        .order_by("version", DESC);
+        .order_by("name", Asc)
+        .order_by("version", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+st1", "q/main+st2"]));
     assert_eq!(
         w.update(

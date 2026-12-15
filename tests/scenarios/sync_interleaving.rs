@@ -55,7 +55,7 @@ fn full_row(id: i64, pairs: &[(&str, Value)]) -> DataFrameRow {
 }
 
 fn insert(table: &str, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
-    WriteQuery::INSERT(InsertQuery {
+    WriteQuery::Insert(InsertQuery {
         table: TableName::from(table),
         pkey_value: DataFrameKey::new(pkey(id)),
         record: full_row(id, pairs),
@@ -63,7 +63,7 @@ fn insert(table: &str, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
 }
 
 fn update(table: &str, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
-    WriteQuery::UPDATE(UpdateQuery {
+    WriteQuery::Update(UpdateQuery {
         table: TableName::from(table),
         pkey_value: DataFrameKey::new(pkey(id)),
         record: full_row(id, pairs),
@@ -71,7 +71,7 @@ fn update(table: &str, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
 }
 
 fn delete(table: &str, id: i64) -> WriteQuery {
-    WriteQuery::DELETE(DeleteQuery {
+    WriteQuery::Delete(DeleteQuery {
         table: TableName::from(table),
         pkey_value: DataFrameKey::new(pkey(id)),
     })
@@ -112,7 +112,7 @@ fn query(table: &DbTable, filter: Where) -> SingleTableReadQuery {
     SingleTableReadQuery::new(
         table.name.clone(),
         filter,
-        OrderBy::new("id", Order::ASC),
+        OrderBy::new("id", Order::Asc),
         u32::MAX,
     )
 }
@@ -121,7 +121,7 @@ fn query(table: &DbTable, filter: Where) -> SingleTableReadQuery {
 fn open_tickets() -> SingleTableReadQuery {
     query(
         &tickets_table(),
-        Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+        Where::condition("status", ComparisonOperator::Eq, "OPEN"),
     )
 }
 
@@ -410,7 +410,7 @@ fn narrowed_join_fetch_defers_to_later_writes() {
     let spec = MultiTableReadQuery::new(
         open_tickets(),
         vec![Join::left(
-            MultiTableReadQuery::single(query(&users_table(), Where::AND(vec![]))),
+            MultiTableReadQuery::single(query(&users_table(), Where::And(vec![]))),
             "assigned_to",
             "id",
         )],
@@ -476,8 +476,8 @@ fn refill_in_flight_keeps_the_window_exact() {
     runtime.progress(db.head());
     let windowed = SingleTableReadQuery::new(
         tickets_table().name.clone(),
-        Where::AND(vec![]),
-        OrderBy::new("points", Order::ASC),
+        Where::And(vec![]),
+        OrderBy::new("points", Order::Asc),
         2,
     );
     let (sub, step) = runtime.register(windowed);
@@ -658,8 +658,8 @@ fn late_writes_respect_a_full_window() {
     runtime.progress(db.head());
     let windowed = SingleTableReadQuery::new(
         tickets_table().name.clone(),
-        Where::AND(vec![]),
-        OrderBy::new("points", Order::ASC),
+        Where::And(vec![]),
+        OrderBy::new("points", Order::Asc),
         2,
     );
     let storage_query = SingleTableReadQuery {
@@ -719,7 +719,7 @@ fn post_order_registration_follows_landings() {
     let right = MultiTableReadQuery::new(
         open_tickets(),
         vec![Join::right(
-            MultiTableReadQuery::single(query(&users_table(), Where::AND(vec![]))),
+            MultiTableReadQuery::single(query(&users_table(), Where::And(vec![]))),
             "assigned_to",
             "id",
         )],
@@ -747,10 +747,10 @@ fn post_order_registration_follows_landings() {
     let left = MultiTableReadQuery::new(
         query(
             &tickets_table(),
-            Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+            Where::condition("status", ComparisonOperator::Eq, "OPEN"),
         ),
         vec![Join::left(
-            MultiTableReadQuery::single(query(&users_table(), Where::AND(vec![]))),
+            MultiTableReadQuery::single(query(&users_table(), Where::And(vec![]))),
             "assigned_to",
             "id",
         )],
@@ -802,7 +802,7 @@ fn parked_reads_unregistration_and_pending_twins() {
 
     let (doomed, step) = runtime.register(query(
         &tickets_table(),
-        Where::condition("points", ComparisonOperator::GTE, 0),
+        Where::condition("points", ComparisonOperator::Gte, 0),
     ));
     let read = only(&step);
     runtime.unregister(doomed);
@@ -813,12 +813,12 @@ fn parked_reads_unregistration_and_pending_twins() {
 
     let (first, step) = runtime.register(query(
         &tickets_table(),
-        Where::condition("assigned_to", ComparisonOperator::EQ, 7),
+        Where::condition("assigned_to", ComparisonOperator::Eq, 7),
     ));
     let first_read = only(&step);
     let (second, step) = runtime.register(query(
         &tickets_table(),
-        Where::condition("assigned_to", ComparisonOperator::EQ, 7),
+        Where::condition("assigned_to", ComparisonOperator::Eq, 7),
     ));
     assert!(
         step.selects.is_empty(),
@@ -843,7 +843,7 @@ fn parked_reads_unregistration_and_pending_twins() {
 
     let (third, step) = runtime.register(query(
         &tickets_table(),
-        Where::condition("assigned_to", ComparisonOperator::EQ, 7),
+        Where::condition("assigned_to", ComparisonOperator::Eq, 7),
     ));
     assert!(
         step.selects.is_empty(),
@@ -871,7 +871,7 @@ fn twin_joining_a_landing_tree_receives_the_rest() {
         MultiTableReadQuery::new(
             open_tickets(),
             vec![Join::left(
-                MultiTableReadQuery::single(query(&users_table(), Where::AND(vec![]))),
+                MultiTableReadQuery::single(query(&users_table(), Where::And(vec![]))),
                 "assigned_to",
                 "id",
             )],
@@ -934,7 +934,7 @@ fn conversation(id: i64, channel: &str, author: i64, replies: i64, md: &str) -> 
 /// An update of conversation `id` that leaves `md` alone, as the feed
 /// delivers it: every other column, `md` left out, the image partial.
 fn reply(id: i64, channel: &str, author: i64, replies: i64) -> WriteQuery {
-    WriteQuery::UPDATE(UpdateQuery {
+    WriteQuery::Update(UpdateQuery {
         table: TableName::from("conversations"),
         pkey_value: DataFrameKey::new(pkey(id)),
         record: DataFrameRow::partial([
@@ -964,8 +964,8 @@ fn edit(id: i64, channel: &str, author: i64, replies: i64, md: &str) -> WriteQue
 fn in_channel(channel: &str) -> SingleTableReadQuery {
     SingleTableReadQuery::new(
         "conversations",
-        Where::condition("channel", ComparisonOperator::EQ, channel),
-        OrderBy::new("id", Order::ASC),
+        Where::condition("channel", ComparisonOperator::Eq, channel),
+        OrderBy::new("id", Order::Asc),
         u32::MAX,
     )
 }
@@ -975,11 +975,11 @@ fn in_channel(channel: &str) -> SingleTableReadQuery {
 fn busy_in_channel(channel: &str, replies: i64) -> SingleTableReadQuery {
     SingleTableReadQuery::new(
         "conversations",
-        Where::AND(vec![
-            Where::condition("channel", ComparisonOperator::EQ, channel),
-            Where::condition("replies", ComparisonOperator::GT, Value::Int(replies)),
+        Where::And(vec![
+            Where::condition("channel", ComparisonOperator::Eq, channel),
+            Where::condition("replies", ComparisonOperator::Gt, Value::Int(replies)),
         ]),
-        OrderBy::new("id", Order::ASC),
+        OrderBy::new("id", Order::Asc),
         u32::MAX,
     )
 }
@@ -1383,8 +1383,8 @@ fn a_row_read_lands_through_the_window() {
     runtime.progress(db.head());
     let first_of_b = SingleTableReadQuery::new(
         "conversations",
-        Where::condition("channel", ComparisonOperator::EQ, "b"),
-        OrderBy::new("id", Order::ASC),
+        Where::condition("channel", ComparisonOperator::Eq, "b"),
+        OrderBy::new("id", Order::Asc),
         1,
     );
     let (sub, step) = runtime.register(first_of_b);
@@ -1413,7 +1413,7 @@ fn a_row_read_cascades_through_a_join() {
     let spec = MultiTableReadQuery::new(
         in_channel("b"),
         vec![Join::left(
-            MultiTableReadQuery::single(query(&users_table(), Where::AND(vec![]))),
+            MultiTableReadQuery::single(query(&users_table(), Where::And(vec![]))),
             "author",
             "id",
         )],

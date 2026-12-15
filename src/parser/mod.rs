@@ -556,15 +556,15 @@ impl Parser {
         if declared.r#type == ValueType::Bool && ends_condition {
             return Ok(tag(Predicate::new(
                 column,
-                ComparisonOperator::EQ,
+                ComparisonOperator::Eq,
                 Value::Bool(true),
             )));
         }
         if self.eat_word("IS") {
             let comparison_operator = if self.eat_word("NOT") {
-                ComparisonOperator::IS_NOT
+                ComparisonOperator::IsNot
             } else {
-                ComparisonOperator::IS
+                ComparisonOperator::Is
             };
             if !self.eat_word("NULL") {
                 return self.err(format!(
@@ -584,8 +584,8 @@ impl Parser {
             self.expect_word("AND")?;
             let high = self.operand(declared)?;
             let within = Tagged::And(vec![
-                tag(Predicate::new(column.clone(), ComparisonOperator::GTE, low)),
-                tag(Predicate::new(column, ComparisonOperator::LTE, high)),
+                tag(Predicate::new(column.clone(), ComparisonOperator::Gte, low)),
+                tag(Predicate::new(column, ComparisonOperator::Lte, high)),
             ]);
             return match (negated, within.clone().negated()) {
                 (false, _) => Ok(within),
@@ -595,9 +595,9 @@ impl Parser {
         }
         if self.eat_word("IN") {
             let comparison_operator = if negated {
-                ComparisonOperator::NOT_IN
+                ComparisonOperator::NotIn
             } else {
-                ComparisonOperator::IN
+                ComparisonOperator::In
             };
             return Ok(tag(Predicate {
                 column,
@@ -612,17 +612,17 @@ impl Parser {
             ));
         }
         let comparison_operator = if self.eat_sym("=") {
-            ComparisonOperator::EQ
+            ComparisonOperator::Eq
         } else if self.eat_sym("!=") {
-            ComparisonOperator::NEQ
+            ComparisonOperator::Neq
         } else if self.eat_sym(">=") {
-            ComparisonOperator::GTE
+            ComparisonOperator::Gte
         } else if self.eat_sym(">") {
-            ComparisonOperator::GT
+            ComparisonOperator::Gt
         } else if self.eat_sym("<=") {
-            ComparisonOperator::LTE
+            ComparisonOperator::Lte
         } else if self.eat_sym("<") {
-            ComparisonOperator::LT
+            ComparisonOperator::Lt
         } else {
             return self.err(format!(
                 "expected a comparison operator, [NOT] IN, BETWEEN or IS [NOT] NULL after a column, found {}",
@@ -630,8 +630,8 @@ impl Parser {
             ));
         };
         let quantified = match comparison_operator {
-            ComparisonOperator::EQ if self.eat_word("ANY") => Some(ComparisonOperator::IN),
-            ComparisonOperator::NEQ if self.eat_word("ALL") => Some(ComparisonOperator::NOT_IN),
+            ComparisonOperator::Eq if self.eat_word("ANY") => Some(ComparisonOperator::In),
+            ComparisonOperator::Neq if self.eat_word("ALL") => Some(ComparisonOperator::NotIn),
             _ if self.is_word("ANY") || self.is_word("ALL") => {
                 return self.err("only `= ANY` and `!= ALL` are supported");
             }
@@ -897,17 +897,17 @@ impl Tagged {
         Some(match self {
             Tagged::Condition(node, condition) => {
                 let comparison_operator = match condition.comparison_operator {
-                    EQ => NEQ,
-                    NEQ => EQ,
-                    GT => LTE,
-                    GTE => LT,
-                    LT => GTE,
-                    LTE => GT,
-                    IN => NOT_IN,
-                    NOT_IN => IN,
-                    IS => IS_NOT,
-                    IS_NOT => IS,
-                    EXISTS => return None,
+                    Eq => Neq,
+                    Neq => Eq,
+                    Gt => Lte,
+                    Gte => Lt,
+                    Lt => Gte,
+                    Lte => Gt,
+                    In => NotIn,
+                    NotIn => In,
+                    Is => IsNot,
+                    IsNot => Is,
+                    Exists => return None,
                 };
                 Tagged::Condition(
                     node,
@@ -936,13 +936,13 @@ impl Tagged {
     fn bind(&self, binds: &[Bind]) -> Result<Where, ParseError> {
         Ok(match self {
             Tagged::Condition(_, condition) => Where::Condition(condition.bind(binds)?),
-            Tagged::And(parts) => Where::AND(
+            Tagged::And(parts) => Where::And(
                 parts
                     .iter()
                     .map(|part| part.bind(binds))
                     .collect::<Result<_, _>>()?,
             ),
-            Tagged::Or(parts) => Where::OR(
+            Tagged::Or(parts) => Where::Or(
                 parts
                     .iter()
                     .map(|part| part.bind(binds))
@@ -959,8 +959,8 @@ impl Tagged {
                 comparison_operator: condition.comparison_operator,
                 value: condition.value.validation(),
             }),
-            Tagged::And(parts) => Where::AND(parts.iter().map(Tagged::validation).collect()),
-            Tagged::Or(parts) => Where::OR(parts.iter().map(Tagged::validation).collect()),
+            Tagged::And(parts) => Where::And(parts.iter().map(Tagged::validation).collect()),
+            Tagged::Or(parts) => Where::Or(parts.iter().map(Tagged::validation).collect()),
         }
     }
 
@@ -1020,7 +1020,7 @@ fn default_order(table: &DbTable, at: usize) -> Result<OrderBy, ParseError> {
             ),
             position: at,
         })?;
-    Ok(OrderBy::new(column.name.clone(), Order::ASC))
+    Ok(OrderBy::new(column.name.clone(), Order::Asc))
 }
 
 /// A value compared with a column of `declared`, brought to the column's

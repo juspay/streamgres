@@ -793,8 +793,8 @@ impl Window {
             &self.order,
             frontier,
             |direction, _| match direction {
-                Order::ASC => ComparisonOperator::LT,
-                Order::DESC => ComparisonOperator::GT,
+                Order::Asc => ComparisonOperator::Lt,
+                Order::Desc => ComparisonOperator::Gt,
             },
         ))
     }
@@ -828,10 +828,10 @@ impl Window {
         let limit = (wanted as usize + held_beyond) as u32;
         let threshold = lexicographic(&self.order, frontier, |direction, last| {
             match (direction, last && !strict) {
-                (Order::ASC, false) => ComparisonOperator::GT,
-                (Order::ASC, true) => ComparisonOperator::GTE,
-                (Order::DESC, false) => ComparisonOperator::LT,
-                (Order::DESC, true) => ComparisonOperator::LTE,
+                (Order::Asc, false) => ComparisonOperator::Gt,
+                (Order::Asc, true) => ComparisonOperator::Gte,
+                (Order::Desc, false) => ComparisonOperator::Lt,
+                (Order::Desc, true) => ComparisonOperator::Lte,
             }
         });
         Some((limit, Some(threshold)))
@@ -1088,8 +1088,8 @@ fn is_worse(existing: &[Value], candidate: &[Value], order: &[OrderBy]) -> bool 
             continue;
         }
         return match clause.direction {
-            Order::ASC => ordering == Ordering::Greater,
-            Order::DESC => ordering == Ordering::Less,
+            Order::Asc => ordering == Ordering::Greater,
+            Order::Desc => ordering == Ordering::Less,
         };
     }
     false
@@ -1127,7 +1127,7 @@ fn lexicographic(
                 .map(|(tied, value)| {
                     Where::Condition(Condition::new(
                         tied.column.clone(),
-                        ComparisonOperator::EQ,
+                        ComparisonOperator::Eq,
                         value.clone(),
                     ))
                 })
@@ -1140,14 +1140,14 @@ fn lexicographic(
             if conjuncts.len() == 1 {
                 conjuncts.pop().expect("one conjunct")
             } else {
-                Where::AND(conjuncts)
+                Where::And(conjuncts)
             }
         })
         .collect();
     if branches.len() == 1 {
         branches.into_iter().next().expect("one branch")
     } else {
-        Where::OR(branches)
+        Where::Or(branches)
     }
 }
 
@@ -1164,8 +1164,8 @@ pub fn order_rows(order: &[OrderBy], a: &DataFrameRow, b: &DataFrameRow) -> Orde
             continue;
         }
         return match clause.direction {
-            Order::ASC => ordering,
-            Order::DESC => ordering.reverse(),
+            Order::Asc => ordering,
+            Order::Desc => ordering.reverse(),
         };
     }
     Ordering::Equal
@@ -1222,7 +1222,7 @@ impl SingleTableIVM {
         };
         let table = query.table.clone();
         let boundary = if query.limit == 0 {
-            Some(Where::OR(Vec::new()))
+            Some(Where::Or(Vec::new()))
         } else if self.is_pending(sub) {
             None
         } else {
@@ -1469,7 +1469,7 @@ impl SingleTableIVM {
         parts.extend(threshold);
         let refill_query = SingleTableReadQuery {
             table: query.table.clone(),
-            filter: Where::AND(parts),
+            filter: Where::And(parts),
             order_by: query.order_by.clone(),
             limit,
         };

@@ -13,11 +13,11 @@ fn catalog(tables: &[(&str, &[&str])]) -> Catalog {
 }
 
 fn node(table: &str, filter: Where) -> SingleTableReadQuery {
-    SingleTableReadQuery::new(table, filter, OrderBy::new("id", Order::ASC), u32::MAX)
+    SingleTableReadQuery::new(table, filter, OrderBy::new("id", Order::Asc), u32::MAX)
 }
 
 fn eq(column: &str, value: &str) -> Where {
-    Where::condition(column, ComparisonOperator::EQ, value)
+    Where::condition(column, ComparisonOperator::Eq, value)
 }
 
 fn stats(entries: &[(&str, &str, f64, f64)]) -> Statistics {
@@ -41,7 +41,7 @@ fn participants_by_channel() -> MultiTableReadQuery {
     MultiTableReadQuery::new(
         node(
             "participants",
-            Where::OR(vec![eq("userId", "me"), Where::exists("channelId", 0)]),
+            Where::Or(vec![eq("userId", "me"), Where::exists("channelId", 0)]),
         ),
         vec![Join::inner(
             MultiTableReadQuery::single(node("channel_members", eq("userId", "me"))),
@@ -114,7 +114,7 @@ fn an_unnamed_edge_is_required() {
 #[test]
 fn an_exists_naming_no_edge_is_false() {
     let mut query = participants_by_channel();
-    query.main_table.filter = Where::OR(vec![eq("userId", "me"), Where::exists("channelId", 3)]);
+    query.main_table.filter = Where::Or(vec![eq("userId", "me"), Where::exists("channelId", 3)]);
     let estimation = Estimation::new(&query, &probe_catalog()).expect("estimation");
     // edge 0 unnamed (required); `EXISTS 3` false whatever edge 0 is.
     assert_eq!(estimation.root.terms, vec![Term::False, Term::Rows(1)]);
@@ -123,7 +123,7 @@ fn an_exists_naming_no_edge_is_false() {
             .1
             .ends_with(r#"WHERE "userId" = 'me'"#)
     );
-    let required = Where::AND(vec![eq("userId", "me"), Where::exists("channelId", 70)]);
+    let required = Where::And(vec![eq("userId", "me"), Where::exists("channelId", 70)]);
     assert_eq!(substitute(&required, &|index| index < 1), Truth::False);
 }
 

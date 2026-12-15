@@ -6,8 +6,8 @@
 //! messages (`m1`, `m5`) arrive beside the caller's own wherever it
 //! applies.
 
-use streamgres::model::ComparisonOperator::{GT, LTE};
-use streamgres::model::Order::{ASC, DESC};
+use streamgres::model::ComparisonOperator::{Gt, Lte};
+use streamgres::model::Order::{Asc, Desc};
 use streamgres::model::Value;
 
 use super::world::{ME, WS, World, ops, with};
@@ -181,7 +181,7 @@ fn channel_conversations() {
     seed_channel(&mut w);
     let q = zql("conversations")
         .eq("channelId", "c1")
-        .order_by("createdAt", ASC)
+        .order_by("createdAt", Asc)
         .related("initialMessage", |m| {
             visible_to_me(m)
                 .related("reactions", same)
@@ -192,7 +192,7 @@ fn channel_conversations() {
         .related("parentMessage", visible_to_me)
         .related("participants", |p| {
             p.eq("participationType", "AUTHOR")
-                .order_by("joinedAt", ASC)
+                .order_by("joinedAt", Asc)
         })
         .related("ticket", same);
     assert_eq!(
@@ -226,14 +226,14 @@ fn channel_conversations_v2() {
     seed_channel(&mut w);
     let q = zql("conversations")
         .eq("channelId", "c1")
-        .order_by("createdAt", ASC)
+        .order_by("createdAt", Asc)
         .related("initialMessage", |m| {
             visible_to_me(m).related("attachments", same)
         })
         .related("parentMessage", visible_to_me)
         .related("participants", |p| {
             p.eq("participationType", "AUTHOR")
-                .order_by("joinedAt", ASC)
+                .order_by("joinedAt", Asc)
         })
         .related("ticket", same);
     assert_eq!(
@@ -266,7 +266,7 @@ fn conversation_messages() {
     let mut w = World::new();
     seed_channel(&mut w);
     let q = visible_to_me(zql("messages").eq("conversationId", "cv1"))
-        .order_by("createdAt", ASC)
+        .order_by("createdAt", Asc)
         .related("attachments", same)
         .related("reactionCounts", same)
         .related("reactions", same)
@@ -287,7 +287,7 @@ fn conversation_messages_v2() {
     let mut w = World::new();
     seed_channel(&mut w);
     let q = visible_to_me(zql("messages").eq("conversationId", "cv1"))
-        .order_by("createdAt", ASC)
+        .order_by("createdAt", Asc)
         .related("attachments", same)
         .related("nudgeCounts", nudge_counts_mine_or_channel);
     assert_eq!(
@@ -385,7 +385,7 @@ fn thread_conversation() {
         .related("participants", |p| p.eq("userId", ME).one())
         .related("messages", |m| {
             visible_to_me(m)
-                .order_by("createdAt", ASC)
+                .order_by("createdAt", Asc)
                 .related("attachments", same)
                 .related("nudgeCounts", nudge_counts_mine_or_channel)
         })
@@ -417,7 +417,7 @@ fn thread_conversation_v2() {
         .related("participants", |p| p.eq("userId", ME).one())
         .related("messages", |m| {
             visible_to_me(m)
-                .order_by("createdAt", ASC)
+                .order_by("createdAt", Asc)
                 .related("attachments", same)
                 .related("nudgeCounts", nudge_counts_mine_or_channel)
         })
@@ -486,9 +486,9 @@ fn get_conversation_by_timestamp() {
     seed_channel(&mut w);
     let q = zql("conversations")
         .eq("channelId", "c1")
-        .where_("createdAt", LTE, 250)
-        .order_by("createdAt", DESC)
-        .order_by("conversationId", DESC)
+        .where_("createdAt", Lte, 250)
+        .order_by("createdAt", Desc)
+        .order_by("conversationId", Desc)
         .limit(1)
         .one();
     assert_eq!(w.subscribe("q", &q), ops(["q/main+cv2"]));
@@ -508,10 +508,10 @@ fn user_conversations_paginated() {
     let mut w = World::new();
     seed_channel(&mut w);
     let q = zql("conversations")
-        .where_("replyCount", GT, 0)
+        .where_("replyCount", Gt, 0)
         .where_exists("participants", |p| p.eq("userId", ME))
-        .order_by("lastActivityAt", DESC)
-        .start(&[("lastActivityAt", DESC, 500.into())], false)
+        .order_by("lastActivityAt", Desc)
+        .start(&[("lastActivityAt", Desc, 500.into())], false)
         .limit(10);
     assert_eq!(
         w.subscribe("q", &q),
@@ -533,9 +533,9 @@ fn user_conversations_paginated_v2() {
         .eq("userId", ME)
         .eq("isSubscribed", true)
         .where_is_not_null("lastReplyAt")
-        .order_by("lastReplyAt", DESC)
-        .order_by("id", DESC)
-        .start(&[("lastReplyAt", DESC, 500.into())], false)
+        .order_by("lastReplyAt", Desc)
+        .order_by("id", Desc)
+        .start(&[("lastReplyAt", Desc, 500.into())], false)
         .limit(10);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+pp1"]));
     assert_eq!(
@@ -557,7 +557,7 @@ fn channel_and_thread_messages() {
     let q = zql("messages")
         .eq("showInChannel", true)
         .where_exists("conversation", |c| c.eq("channelId", "c1"))
-        .order_by("createdAt", ASC)
+        .order_by("createdAt", Asc)
         .related("conversation", |c| {
             c.related("initialMessage", visible_to_me)
         })
@@ -598,7 +598,7 @@ fn channel_and_thread_messages_v2() {
     let q = zql("messages")
         .eq("showInChannel", true)
         .where_exists("conversation", |c| c.eq("channelId", "c1"))
-        .order_by("createdAt", ASC)
+        .order_by("createdAt", Asc)
         .related("conversation", |c| {
             c.related("initialMessage", visible_to_me)
         })
@@ -632,7 +632,7 @@ fn attachments_by_initial_message() {
     let q = zql("message_attachments")
         .eq("entityId", "m2")
         .eq("entityType", "CHAT")
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+ma1"]));
     assert_eq!(
         w.insert(
@@ -651,7 +651,7 @@ fn attachments_by_ticket() {
     let q = zql("message_attachments")
         .eq("entityId", "t1")
         .eq("entityType", "TICKET")
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+ma-t"]));
     assert_eq!(
         w.delete("message_attachments", "ma-t"),
@@ -667,7 +667,7 @@ fn attachments_by_impact() {
     let q = zql("message_attachments")
         .eq("entityId", "imp1")
         .eq("entityType", "IMPACT")
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+ma-i"]));
 }
 
@@ -680,7 +680,7 @@ fn attachments_by_impact_ids() {
     let q = zql("message_attachments")
         .eq("entityType", "IMPACT")
         .filter(or(vec![eq("entityId", "imp1"), eq("entityId", "imp2")]))
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+ma-i"]));
     assert_eq!(
         w.subscribe("none", &zql("message_attachments").eq("id", "__none__")),
@@ -735,11 +735,11 @@ fn channel_conversations_paginated() {
                 eq("participationType", "AUTHOR"),
                 eq("userId", ME),
             ]))
-            .order_by("joinedAt", ASC)
+            .order_by("joinedAt", Asc)
         })
         .related("ticket", same)
-        .order_by("createdAt", DESC)
-        .start(&[("createdAt", DESC, 250.into())], true)
+        .order_by("createdAt", Desc)
+        .start(&[("createdAt", Desc, 250.into())], true)
         .limit(10);
     assert_eq!(
         w.subscribe("q", &q),
@@ -789,8 +789,8 @@ fn channel_conversations_paginated_v2() {
                 .related("nudgeCounts", nudge_counts_for("c1"))
         })
         .related("parentMessage", visible_to_me)
-        .order_by("createdAt", DESC)
-        .start(&[("createdAt", DESC, 250.into())], true)
+        .order_by("createdAt", Desc)
+        .start(&[("createdAt", Desc, 250.into())], true)
         .limit(10);
     assert_eq!(
         w.subscribe("q", &q),
@@ -825,8 +825,8 @@ fn channel_conversations_paginated_v3() {
         .related("initialMessageAttachments", same)
         .related("initialMessageNudgeCounts", nudge_counts_for("c1"))
         .in_("conversationId", &["cv2"])
-        .order_by("createdAt", DESC)
-        .start(&[("createdAt", DESC, 250.into())], true)
+        .order_by("createdAt", Desc)
+        .start(&[("createdAt", Desc, 250.into())], true)
         .limit(10);
     assert_eq!(
         w.subscribe("q", &q),
@@ -860,7 +860,7 @@ fn channel_latest_multiple_conversations() {
         })
         .related("parentMessage", visible_to_me)
         .related("ticket", same)
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .limit(5);
     assert_eq!(
         w.subscribe("q", &q),
@@ -902,7 +902,7 @@ fn channel_latest_multiple_conversations_v2() {
         })
         .related("parentMessage", visible_to_me)
         .related("ticket", same)
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .limit(5);
     assert_eq!(
         w.subscribe("q", &q),
@@ -935,7 +935,7 @@ fn channel_latest_multiple_conversations_v3() {
         .in_("conversationId", &["cv1", "cv2"])
         .related("initialMessageAttachments", same)
         .related("initialMessageNudgeCounts", nudge_counts_for("c1"))
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .limit(5);
     assert_eq!(
         w.subscribe("q", &q),
@@ -960,8 +960,8 @@ fn channel_latest_conversation() {
     seed_channel(&mut w);
     let q = zql("conversations")
         .eq("channelId", "c1")
-        .order_by("createdAt", DESC)
-        .order_by("conversationId", DESC)
+        .order_by("createdAt", Desc)
+        .order_by("conversationId", Desc)
         .limit(1)
         .one();
     assert_eq!(w.subscribe("q", &q), ops(["q/main+cv2"]));
@@ -979,8 +979,8 @@ fn get_conversation_attachements() {
             c.eq("channelId", "c1")
                 .where_exists("channel", channel_public_or_mine)
         })
-        .start(&[("createdAt", DESC, 500.into())], true)
-        .order_by("createdAt", DESC)
+        .start(&[("createdAt", Desc, 500.into())], true)
+        .order_by("createdAt", Desc)
         .limit(20);
     assert_eq!(
         w.subscribe("q", &q),
@@ -1001,8 +1001,8 @@ fn get_conversation_attachements_v2() {
     seed_channel(&mut w);
     let q = zql("message_attachments")
         .where_exists("conversation", |c| c.eq("channelId", "c1"))
-        .start(&[("createdAt", DESC, 500.into())], true)
-        .order_by("createdAt", DESC)
+        .start(&[("createdAt", Desc, 500.into())], true)
+        .order_by("createdAt", Desc)
         .limit(20);
     assert_eq!(
         w.subscribe("q", &q),
@@ -1034,7 +1034,7 @@ fn get_pinned_messeges() {
         .related("ticket", same)
         .related("participants", |p| {
             p.eq("participationType", "AUTHOR")
-                .order_by("joinedAt", ASC)
+                .order_by("joinedAt", Asc)
         });
     assert_eq!(
         w.subscribe("q", &q),
@@ -1074,7 +1074,7 @@ fn get_pinned_messeges_v2() {
         .related("ticket", same)
         .related("participants", |p| {
             p.eq("participationType", "AUTHOR")
-                .order_by("joinedAt", ASC)
+                .order_by("joinedAt", Asc)
         });
     assert_eq!(
         w.subscribe("q", &q),
@@ -1110,7 +1110,7 @@ fn channel_latest_message() {
                 .related("reactionCounts", same)
                 .related("attachments", same)
         })
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .one();
     assert_eq!(
         w.subscribe("q", &q),
@@ -1134,7 +1134,7 @@ fn channel_latest_message_v2() {
         .related("initialMessage", |m| {
             visible_to_me(m).related("attachments", same)
         })
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .one();
     assert_eq!(
         w.subscribe("q", &q),
@@ -1161,14 +1161,14 @@ fn dm_channels_latest_messages_paginated() {
         .where_exists("channel", |ch| {
             ch.filter(or(vec![eq("scopeType", "DM"), eq("scopeType", "GROUP_DM")]))
         })
-        .order_by("lastActivityAt", DESC)
-        .order_by("channelId", DESC)
-        .start(&[("lastActivityAt", DESC, 500.into())], true)
+        .order_by("lastActivityAt", Desc)
+        .order_by("channelId", Desc)
+        .start(&[("lastActivityAt", Desc, 500.into())], true)
         .limit(10)
         .related("channel", |ch| {
             ch.related("conversations", |c| {
                 c.where_exists("initialMessage", visible_to_me)
-                    .order_by("createdAt", DESC)
+                    .order_by("createdAt", Desc)
                     .limit(1)
             })
         });
@@ -1207,7 +1207,7 @@ fn conversation_of_user_channels() {
                 .eq("isDeleted", false)
                 .eq("userId", ME)
         })
-        .related("conversations", |c| c.order_by("createdAt", DESC).limit(10));
+        .related("conversations", |c| c.order_by("createdAt", Desc).limit(10));
     assert_eq!(
         w.subscribe("q", &q),
         ops([
@@ -1284,9 +1284,9 @@ fn user_sent_messages_paginated() {
     let q = zql("messages")
         .eq("senderId", ME)
         .eq("isDeleted", false)
-        .order_by("createdAt", DESC)
-        .order_by("messageId", DESC)
-        .start(&[("createdAt", DESC, 500.into())], false)
+        .order_by("createdAt", Desc)
+        .order_by("messageId", Desc)
+        .start(&[("createdAt", Desc, 500.into())], false)
         .limit(10)
         .related("attachments", same)
         .related("conversation", same);
@@ -1333,7 +1333,7 @@ fn user_delayed_messages() {
     let q = zql("delayed_messages")
         .eq("senderId", ME)
         .eq("status", "PENDING")
-        .order_by("scheduledFor", ASC)
+        .order_by("scheduledFor", Asc)
         .related("attachments", same);
     assert_eq!(
         w.subscribe("q", &q),
@@ -1353,10 +1353,10 @@ fn user_delayed_messages_paginated() {
     seed_scheduled(&mut w);
     let q = zql("delayed_messages")
         .eq("senderId", ME)
-        .order_by("scheduledFor", ASC)
-        .order_by("id", ASC)
+        .order_by("scheduledFor", Asc)
+        .order_by("id", Asc)
         .filter(or(vec![eq("status", "PENDING"), eq("status", "SENT")]))
-        .start(&[("scheduledFor", ASC, 5.into())], false)
+        .start(&[("scheduledFor", Asc, 5.into())], false)
         .limit(10)
         .related("attachments", same);
     assert_eq!(
@@ -1413,7 +1413,7 @@ fn message_nudges() {
             c.where_exists("channel", channel_public_or_mine)
         })
     })
-    .order_by("createdAt", ASC);
+    .order_by("createdAt", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops([
@@ -1443,7 +1443,7 @@ fn surface_nudges_by_count_row_ids() {
             .filter(or(vec![eq("surfaceNudgeCountId", "nc1")]))
             .eq("state", "ACTIVE"),
     )
-    .order_by("createdAt", ASC);
+    .order_by("createdAt", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+sn1", "q/main+sn3"]));
     assert_eq!(w.delete("surface_nudges", "sn1"), ops(["q/main-sn1"]));
 }
@@ -1456,7 +1456,7 @@ fn entity_nudges() {
     seed_nudges(&mut w);
     let q = visible_to_me(zql("surface_nudges").eq("sourceId", "m2"))
         .filter(or(vec![eq("state", "ACTIVE"), eq("state", "DISMISSED")]))
-        .order_by("createdAt", ASC);
+        .order_by("createdAt", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+sn1", "q/main+sn2", "q/main+sn3"])
@@ -1479,7 +1479,7 @@ fn active_slash_command_artifacts() {
         .eq("workspaceId", WS)
         .eq("status", "ACTIVE")
         .where_exists("channelParticipants", |p| p.eq("userId", ME))
-        .order_by("messageCreatedAt", DESC);
+        .order_by("messageCreatedAt", Desc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+ar1", "q/has:channelParticipants+cp1"])

@@ -174,7 +174,7 @@ fn reads_a_diesel_select_with_binds() {
     assert_eq!(select.query.main_table.limit, 25);
     assert_eq!(
         select.query.main_table.order_by,
-        vec![OrderBy::new("id", Order::DESC)]
+        vec![OrderBy::new("id", Order::Desc)]
     );
     let unbounded = parse(
         r#"SELECT "orders"."id" FROM "orders" LIMIT $1 OFFSET $2"#,
@@ -197,9 +197,9 @@ fn reads_a_diesel_select_with_binds() {
     );
     assert_eq!(
         select.query.main_table.filter,
-        Where::AND(vec![
-            Where::condition("merchant_id", ComparisonOperator::EQ, "m1"),
-            Where::condition("id", ComparisonOperator::GT, 10),
+        Where::And(vec![
+            Where::condition("merchant_id", ComparisonOperator::Eq, "m1"),
+            Where::condition("id", ComparisonOperator::Gt, 10),
         ])
     );
 }
@@ -233,11 +233,11 @@ fn reads_any_all_between_and_counts() {
     let list = Value::List(vec![Value::Int(1), Value::Int(2)]);
     assert_eq!(
         select.query.main_table.filter,
-        Where::AND(vec![
-            Where::condition("id", ComparisonOperator::IN, list.clone()),
-            Where::condition("id", ComparisonOperator::NOT_IN, list),
-            Where::condition("id", ComparisonOperator::GTE, Value::Int(1)),
-            Where::condition("id", ComparisonOperator::LTE, Value::Int(100)),
+        Where::And(vec![
+            Where::condition("id", ComparisonOperator::In, list.clone()),
+            Where::condition("id", ComparisonOperator::NotIn, list),
+            Where::condition("id", ComparisonOperator::Gte, Value::Int(1)),
+            Where::condition("id", ComparisonOperator::Lte, Value::Int(100)),
         ])
     );
 }
@@ -285,9 +285,9 @@ fn reads_a_join_tree_as_diesel_writes_it() {
     assert!(join.is_inner && join.main_drives());
     assert_eq!(
         join.sub.main_table.filter,
-        Where::AND(vec![Where::condition(
+        Where::And(vec![Where::condition(
             "name",
-            ComparisonOperator::EQ,
+            ComparisonOperator::Eq,
             "meera"
         )])
     );
@@ -315,7 +315,7 @@ fn a_constant_condition_is_the_roots() {
     .unwrap();
     assert_eq!(
         select.query.main_table.filter,
-        Where::AND(vec![Where::OR(Vec::new())])
+        Where::And(vec![Where::Or(Vec::new())])
     );
 }
 
@@ -330,9 +330,9 @@ fn a_left_join_takes_its_on_conditions_on_the_joined_table() {
     assert!(!join.is_inner);
     assert_eq!(
         join.sub.main_table.filter,
-        Where::AND(vec![Where::condition(
+        Where::And(vec![Where::condition(
             "name",
-            ComparisonOperator::EQ,
+            ComparisonOperator::Eq,
             "meera"
         )])
     );
@@ -354,9 +354,9 @@ fn binds_take_the_column_type() {
     .unwrap();
     assert_eq!(
         select.query.main_table.filter,
-        Where::AND(vec![
-            Where::condition("id", ComparisonOperator::GTE, 7),
-            Where::condition("status", ComparisonOperator::EQ, "paid"),
+        Where::And(vec![
+            Where::condition("id", ComparisonOperator::Gte, 7),
+            Where::condition("status", ComparisonOperator::Eq, "paid"),
         ])
     );
     let at = Bind {
@@ -366,9 +366,9 @@ fn binds_take_the_column_type() {
     let select = parse(r#"SELECT * FROM "orders" WHERE "orders"."created_at" >= $1"#, &[at]).unwrap();
     assert_eq!(
         select.query.main_table.filter,
-        Where::AND(vec![Where::condition(
+        Where::And(vec![Where::condition(
             "created_at",
-            ComparisonOperator::GTE,
+            ComparisonOperator::Gte,
             Value::Timestamp(crate::model::Timestamp(1_000_000)),
         )]),
         "a time is held as Postgres's own microseconds"

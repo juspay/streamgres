@@ -125,12 +125,12 @@ impl ColumnIndex {
         use ComparisonOperator::*;
         let value = &condition.0.value;
         match condition.0.comparison_operator {
-            EQ => {
+            Eq => {
                 if let Some(key) = value.equality_key() {
                     self.equal.entry(key).or_default().insert(condition.clone());
                 }
             }
-            IS => {
+            Is => {
                 if value.is_null() {
                     self.equal
                         .entry(Value::Null)
@@ -138,7 +138,7 @@ impl ColumnIndex {
                         .insert(condition.clone());
                 }
             }
-            IS_NOT => {
+            IsNot => {
                 if value.is_null() {
                     self.unequal
                         .entry(Value::Null)
@@ -147,8 +147,8 @@ impl ColumnIndex {
                     self.unequal_all.insert(condition.clone());
                 }
             }
-            EXISTS => {}
-            IN => {
+            Exists => {}
+            In => {
                 if probed(value) {
                     self.sets.insert(condition.clone());
                 } else {
@@ -157,7 +157,7 @@ impl ColumnIndex {
                     }
                 }
             }
-            NEQ => {
+            Neq => {
                 if let Some(key) = value.equality_key() {
                     self.unequal
                         .entry(key)
@@ -166,7 +166,7 @@ impl ColumnIndex {
                     self.unequal_all.insert(condition.clone());
                 }
             }
-            NOT_IN => {
+            NotIn => {
                 if probed(value) {
                     self.not_sets.insert(condition.clone());
                 } else if negation_is_satisfiable(value) {
@@ -179,7 +179,7 @@ impl ColumnIndex {
                     self.unequal_all.insert(condition.clone());
                 }
             }
-            GT | GTE => {
+            Gt | Gte => {
                 if let Some(class) = class_of(value) {
                     self.above
                         .entry(class)
@@ -189,7 +189,7 @@ impl ColumnIndex {
                         .insert(condition.clone());
                 }
             }
-            LT | LTE => {
+            Lt | Lte => {
                 if let Some(class) = class_of(value) {
                     self.below
                         .entry(class)
@@ -207,25 +207,25 @@ impl ColumnIndex {
         use ComparisonOperator::*;
         let value = &condition.0.value;
         match condition.0.comparison_operator {
-            EQ => remove_under(&mut self.equal, value.equality_key(), condition),
-            IS => remove_under(&mut self.equal, Some(Value::Null), condition),
-            IS_NOT => {
+            Eq => remove_under(&mut self.equal, value.equality_key(), condition),
+            Is => remove_under(&mut self.equal, Some(Value::Null), condition),
+            IsNot => {
                 remove_under(&mut self.unequal, Some(Value::Null), condition);
                 self.unequal_all.remove(condition);
             }
-            EXISTS => {}
-            IN => {
+            Exists => {}
+            In => {
                 if !self.sets.remove(condition) {
                     for key in member_keys(value) {
                         remove_under(&mut self.equal, Some(key), condition);
                     }
                 }
             }
-            NEQ => {
+            Neq => {
                 remove_under(&mut self.unequal, value.equality_key(), condition);
                 self.unequal_all.remove(condition);
             }
-            NOT_IN => {
+            NotIn => {
                 if !self.not_sets.remove(condition) {
                     for key in member_keys(value) {
                         remove_under(&mut self.unequal, Some(key), condition);
@@ -233,8 +233,8 @@ impl ColumnIndex {
                     self.unequal_all.remove(condition);
                 }
             }
-            GT | GTE => remove_threshold(&mut self.above, value, condition),
-            LT | LTE => remove_threshold(&mut self.below, value, condition),
+            Gt | Gte => remove_threshold(&mut self.above, value, condition),
+            Lt | Lte => remove_threshold(&mut self.below, value, condition),
         }
     }
 
@@ -251,10 +251,10 @@ impl ColumnIndex {
             return;
         };
         match condition.0.comparison_operator {
-            IN => {
+            In => {
                 self.equal.entry(key).or_default().insert(condition.clone());
             }
-            NOT_IN => {
+            NotIn => {
                 self.unequal
                     .entry(key)
                     .or_default()
@@ -272,8 +272,8 @@ impl ColumnIndex {
             return;
         }
         match condition.0.comparison_operator {
-            IN => remove_under(&mut self.equal, value.equality_key(), condition),
-            NOT_IN => remove_under(&mut self.unequal, value.equality_key(), condition),
+            In => remove_under(&mut self.equal, value.equality_key(), condition),
+            NotIn => remove_under(&mut self.unequal, value.equality_key(), condition),
             _ => {}
         }
     }
@@ -344,7 +344,7 @@ impl ColumnIndex {
                 out.extend(
                     conditions
                         .iter()
-                        .filter(|condition| !(tying && condition.0.comparison_operator == GT))
+                        .filter(|condition| !(tying && condition.0.comparison_operator == Gt))
                         .cloned(),
                 );
             }
@@ -355,7 +355,7 @@ impl ColumnIndex {
                 out.extend(
                     conditions
                         .iter()
-                        .filter(|condition| !(tying && condition.0.comparison_operator == LT))
+                        .filter(|condition| !(tying && condition.0.comparison_operator == Lt))
                         .cloned(),
                 );
             }

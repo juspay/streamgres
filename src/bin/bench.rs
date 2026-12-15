@@ -73,7 +73,7 @@ use std::time::{Duration, Instant};
 use streamgres::ivm::{
     Fetch, IvmStats, MultiTableIVM, SingleTableIVM, complete_image, evaluate, order_rows,
 };
-use streamgres::model::ComparisonOperator::{EQ, GTE};
+use streamgres::model::ComparisonOperator::{Eq, Gte};
 use streamgres::model::*;
 use streamgres::sync::pg::{PgStorage, PgStream};
 use streamgres::sync::{Local, Position, Runtime, Snapshot, Storage, StorageError};
@@ -235,7 +235,7 @@ fn key(id: impl Into<Value>) -> DataFrameKey {
 
 /// A DELETE of one row of `table`.
 fn delete(table: &DbTable, key: DataFrameKey) -> WriteQuery {
-    WriteQuery::DELETE(DeleteQuery {
+    WriteQuery::Delete(DeleteQuery {
         table: table.name.clone(),
         pkey_value: key,
     })
@@ -247,7 +247,7 @@ fn unbounded(table: &DbTable, filter: Where) -> SingleTableReadQuery {
     SingleTableReadQuery::new(
         table.name.clone(),
         filter,
-        OrderBy::new("id", Order::ASC),
+        OrderBy::new("id", Order::Asc),
         u32::MAX,
     )
 }
@@ -291,7 +291,7 @@ impl Ticket {
 
     /// An INSERT of this ticket.
     fn insert(&self) -> WriteQuery {
-        WriteQuery::INSERT(InsertQuery {
+        WriteQuery::Insert(InsertQuery {
             table: tickets_table().name,
             pkey_value: key(self.id),
             record: self.row(),
@@ -300,7 +300,7 @@ impl Ticket {
 
     /// An UPDATE carrying this ticket's full current image.
     fn update(&self) -> WriteQuery {
-        WriteQuery::UPDATE(UpdateQuery {
+        WriteQuery::Update(UpdateQuery {
             table: tickets_table().name,
             pkey_value: key(self.id),
             record: self.row(),
@@ -319,7 +319,7 @@ fn user_row(n: u64, version: u64) -> DataFrameRow {
 
 /// An INSERT of user `n`.
 fn user_insert(n: u64, version: u64) -> WriteQuery {
-    WriteQuery::INSERT(InsertQuery {
+    WriteQuery::Insert(InsertQuery {
         table: users_table().name,
         pkey_value: key(user_id(n)),
         record: user_row(n, version),
@@ -328,7 +328,7 @@ fn user_insert(n: u64, version: u64) -> WriteQuery {
 
 /// An UPDATE renaming user `n` to name version `version`.
 fn user_update(n: u64, version: u64) -> WriteQuery {
-    WriteQuery::UPDATE(UpdateQuery {
+    WriteQuery::Update(UpdateQuery {
         table: users_table().name,
         pkey_value: key(user_id(n)),
         record: user_row(n, version),
@@ -337,24 +337,24 @@ fn user_update(n: u64, version: u64) -> WriteQuery {
 
 /// `status = <one of 10>`.
 fn status_atom(rng: &mut XorShift64) -> Where {
-    Where::condition("status", EQ, STATUSES[rng.index(STATUSES.len())])
+    Where::condition("status", Eq, STATUSES[rng.index(STATUSES.len())])
 }
 
 /// `priority = <one of 5>`.
 fn priority_atom(rng: &mut XorShift64) -> Where {
-    Where::condition("priority", EQ, PRIORITIES[rng.index(PRIORITIES.len())])
+    Where::condition("priority", Eq, PRIORITIES[rng.index(PRIORITIES.len())])
 }
 
 /// `team = <one of 50>`.
 fn team_atom(rng: &mut XorShift64) -> Where {
-    Where::condition("team", EQ, rng.below(TEAMS) as i64)
+    Where::condition("team", Eq, rng.below(TEAMS) as i64)
 }
 
 /// `points >= <one of 20 thresholds in 900..=995>` — a "big tickets"
 /// filter matching 0.5–10% of rows.
 fn points_atom(rng: &mut XorShift64) -> Where {
     let threshold = THRESHOLD_BASE + THRESHOLD_STEP * rng.below(THRESHOLDS) as i64;
-    Where::condition("points", GTE, threshold)
+    Where::condition("points", Gte, threshold)
 }
 
 /// One subscription filter from the shared vocabulary. The mix leans
@@ -364,13 +364,13 @@ fn points_atom(rng: &mut XorShift64) -> Where {
 /// how many subscriptions are drawn.
 fn random_filter(rng: &mut XorShift64) -> Where {
     match rng.below(100) {
-        0..=44 => Where::AND(vec![team_atom(rng), status_atom(rng)]),
-        45..=64 => Where::AND(vec![team_atom(rng), priority_atom(rng)]),
+        0..=44 => Where::And(vec![team_atom(rng), status_atom(rng)]),
+        45..=64 => Where::And(vec![team_atom(rng), priority_atom(rng)]),
         65..=74 => team_atom(rng),
-        75..=81 => Where::AND(vec![status_atom(rng), priority_atom(rng)]),
-        82..=91 => Where::AND(vec![status_atom(rng), points_atom(rng)]),
+        75..=81 => Where::And(vec![status_atom(rng), priority_atom(rng)]),
+        82..=91 => Where::And(vec![status_atom(rng), points_atom(rng)]),
         92..=94 => points_atom(rng),
-        _ => Where::OR(vec![team_atom(rng), team_atom(rng)]),
+        _ => Where::Or(vec![team_atom(rng), team_atom(rng)]),
     }
 }
 
@@ -378,12 +378,12 @@ fn random_filter(rng: &mut XorShift64) -> Where {
 /// 50 `status = S AND priority = P` combinations.
 fn distinct_join_filter(index: usize) -> Where {
     if index < TEAMS as usize {
-        Where::condition("team", EQ, index as i64)
+        Where::condition("team", Eq, index as i64)
     } else {
         let combination = index - TEAMS as usize;
-        Where::AND(vec![
-            Where::condition("status", EQ, STATUSES[combination % STATUSES.len()]),
-            Where::condition("priority", EQ, PRIORITIES[combination / STATUSES.len()]),
+        Where::And(vec![
+            Where::condition("status", Eq, STATUSES[combination % STATUSES.len()]),
+            Where::condition("priority", Eq, PRIORITIES[combination / STATUSES.len()]),
         ])
     }
 }
@@ -529,19 +529,19 @@ impl BenchStorage {
 fn equality_restrictions(filter: &Where, out: &mut Vec<(ColumnName, Vec<Value>)>) {
     match filter {
         Where::Condition(condition) => match (&condition.comparison_operator, &condition.value) {
-            (ComparisonOperator::IN, Value::List(values)) => {
+            (ComparisonOperator::In, Value::List(values)) => {
                 out.push((condition.column.clone(), values.clone()));
             }
-            (ComparisonOperator::IN, Value::Set(set)) => {
+            (ComparisonOperator::In, Value::Set(set)) => {
                 out.push((condition.column.clone(), set.members()));
             }
-            (ComparisonOperator::EQ, value) => {
+            (ComparisonOperator::Eq, value) => {
                 out.push((condition.column.clone(), vec![value.clone()]));
             }
             _ => {}
         },
-        Where::OR(_) => {}
-        Where::AND(children) => {
+        Where::Or(_) => {}
+        Where::And(children) => {
             for child in children {
                 equality_restrictions(child, out);
             }
@@ -891,7 +891,7 @@ fn twin_sharing() {
     for id in 0..TWIN_ROWS {
         storage.apply(&Ticket::random(&mut rng, id as i64).insert());
     }
-    let query = unbounded(&tickets_table, Where::condition("team", EQ, 7));
+    let query = unbounded(&tickets_table, Where::condition("team", Eq, 7));
 
     let mut storage_path = Duration::ZERO;
     let mut snapshot_rows = 0;
@@ -1093,8 +1093,8 @@ fn window() {
     let mut ivm: Single = Local::new(SingleTableIVM::new(), storage.clone());
     let query = SingleTableReadQuery::new(
         tickets_table.name.clone(),
-        Where::AND(vec![]),
-        OrderBy::new("points", Order::ASC),
+        Where::And(vec![]),
+        OrderBy::new("points", Order::Asc),
         WINDOW_LIMIT,
     );
     let started = Instant::now();
@@ -1105,8 +1105,8 @@ fn window() {
     mirror.apply(&snapshot);
     let buffer = SingleTableReadQuery::new(
         tickets_table.name.clone(),
-        Where::AND(vec![]),
-        OrderBy::new("points", Order::ASC),
+        Where::And(vec![]),
+        OrderBy::new("points", Order::Asc),
         WINDOW_LIMIT * 2,
     );
     let initial_boundary = storage
@@ -1258,7 +1258,7 @@ fn join_spec(main: Where) -> MultiTableReadQuery {
     MultiTableReadQuery::new(
         unbounded(&tickets_table(), main),
         vec![Join::left(
-            MultiTableReadQuery::single(unbounded(&users_table(), Where::AND(vec![]))),
+            MultiTableReadQuery::single(unbounded(&users_table(), Where::And(vec![]))),
             "assigned_to",
             "id",
         )],
@@ -1289,7 +1289,7 @@ fn left_join() {
     let mut twin_ops = 0;
     for _ in 0..JOIN_TWINS {
         twin_ops += ivm
-            .register_query(join_spec(Where::condition("status", EQ, "OPEN")))
+            .register_query(join_spec(Where::condition("status", Eq, "OPEN")))
             .1
             .len();
     }
@@ -1536,7 +1536,7 @@ fn memory_per_row() {
     let with_images = rss_kb();
     let storage = Rc::new(BenchStorage::default());
     for (key, row) in &images {
-        storage.apply(&WriteQuery::INSERT(InsertQuery {
+        storage.apply(&WriteQuery::Insert(InsertQuery {
             table: TableName::from("messages"),
             pkey_value: key.clone(),
             record: row.clone(),
@@ -1546,8 +1546,8 @@ fn memory_per_row() {
     let mut ivm: Single = Local::new(SingleTableIVM::new(), storage.clone());
     let query = SingleTableReadQuery::new(
         TableName::from("messages"),
-        Where::AND(vec![]),
-        OrderBy::new("messageId", Order::ASC),
+        Where::And(vec![]),
+        OrderBy::new("messageId", Order::Asc),
         u32::MAX,
     );
     let (sub, ops) = ivm.register_query(query);
@@ -1607,9 +1607,9 @@ fn release_cost() {
         let points = ((i / TEAMS as usize) % POINTS_RANGE as usize) as i64;
         let query = unbounded(
             &tickets_table,
-            Where::AND(vec![
-                Where::condition("team", EQ, team),
-                Where::condition("points", GTE, points),
+            Where::And(vec![
+                Where::condition("team", Eq, team),
+                Where::condition("points", Gte, points),
             ]),
         );
         let (sub, ops) = ivm.register_query(query);
@@ -1830,12 +1830,12 @@ async fn pg_run(dsn: &str) -> PgRow {
     moved(&mut runtime, &storage);
 
     let started = Instant::now();
-    let (_, step) = runtime.register(join_spec(Where::condition("status", EQ, "OPEN")));
+    let (_, step) = runtime.register(join_spec(Where::condition("status", Eq, "OPEN")));
     let registration_cost = pg_drain(&mut runtime, &storage, &mut stream, step.selects, 0).await;
     let registration = started.elapsed();
     let started = Instant::now();
     for _ in 0..JOIN_TWINS {
-        runtime.register(join_spec(Where::condition("status", EQ, "OPEN")));
+        runtime.register(join_spec(Where::condition("status", Eq, "OPEN")));
     }
     let twin = started.elapsed() / JOIN_TWINS as u32;
 
@@ -1876,7 +1876,7 @@ async fn pg_run(dsn: &str) -> PgRow {
     );
     let before = runtime.stats().clone();
     let started = Instant::now();
-    let (_, step) = runtime.register(join_spec(Where::condition("team", EQ, 7i64)));
+    let (_, step) = runtime.register(join_spec(Where::condition("team", Eq, 7i64)));
     let main = step
         .selects
         .into_iter()
@@ -2064,7 +2064,7 @@ fn xy_row(table: &str, pairs: &[(&str, Value)]) -> (DataFrameKey, DataFrameRow) 
 /// An INSERT of one xyne row.
 fn xy_insert(table: &str, pairs: &[(&str, Value)]) -> WriteQuery {
     let (pkey_value, record) = xy_row(table, pairs);
-    WriteQuery::INSERT(InsertQuery {
+    WriteQuery::Insert(InsertQuery {
         table: table.into(),
         pkey_value,
         record,
@@ -2074,7 +2074,7 @@ fn xy_insert(table: &str, pairs: &[(&str, Value)]) -> WriteQuery {
 /// An UPDATE carrying one xyne row's full image.
 fn xy_update(table: &str, pairs: &[(&str, Value)]) -> WriteQuery {
     let (pkey_value, record) = xy_row(table, pairs);
-    WriteQuery::UPDATE(UpdateQuery {
+    WriteQuery::Update(UpdateQuery {
         table: table.into(),
         pkey_value,
         record,
@@ -2083,7 +2083,7 @@ fn xy_update(table: &str, pairs: &[(&str, Value)]) -> WriteQuery {
 
 /// A DELETE of one xyne row by its string id.
 fn xy_delete(table: &str, id: &str) -> WriteQuery {
-    WriteQuery::DELETE(DeleteQuery {
+    WriteQuery::Delete(DeleteQuery {
         table: table.into(),
         pkey_value: DataFrameKey::new([(workload::pkey(table), Value::from(id))]),
     })
@@ -2094,7 +2094,7 @@ fn xy_query(table: &str, filter: Where) -> SingleTableReadQuery {
     SingleTableReadQuery::new(
         table,
         filter,
-        OrderBy::new(workload::pkey(table), Order::ASC),
+        OrderBy::new(workload::pkey(table), Order::Asc),
         u32::MAX,
     )
 }
@@ -2118,8 +2118,8 @@ fn xy_channel_access(user: &str) -> MultiTableReadQuery {
     MultiTableReadQuery::new(
         xy_query(
             "channels",
-            Where::OR(vec![
-                Where::condition("visibility", EQ, "PUBLIC"),
+            Where::Or(vec![
+                Where::condition("visibility", Eq, "PUBLIC"),
                 Where::exists(workload::rel("channels", "participants").source, 0),
             ]),
         ),
@@ -2128,7 +2128,7 @@ fn xy_channel_access(user: &str) -> MultiTableReadQuery {
             "participants",
             MultiTableReadQuery::single(xy_query(
                 "channel_participants",
-                Where::condition("userId", EQ, user),
+                Where::condition("userId", Eq, user),
             )),
         )],
     )
@@ -2138,14 +2138,14 @@ fn xy_channel_access(user: &str) -> MultiTableReadQuery {
 /// their participants.
 fn xy_browsable(user: &str) -> MultiTableReadQuery {
     let mut spec = xy_channel_access(user);
-    spec.main_table.filter = Where::AND(vec![
-        Where::condition("scopeType", EQ, "DEFAULT"),
+    spec.main_table.filter = Where::And(vec![
+        Where::condition("scopeType", Eq, "DEFAULT"),
         spec.main_table.filter,
     ]);
     spec.joins.push(xy_left(
         "channels",
         "participants",
-        MultiTableReadQuery::single(xy_query("channel_participants", Where::AND(vec![]))),
+        MultiTableReadQuery::single(xy_query("channel_participants", Where::And(vec![]))),
     ));
     spec
 }
@@ -2157,11 +2157,11 @@ fn xy_thread(user: &str, conversation: &str) -> MultiTableReadQuery {
     MultiTableReadQuery::new(
         xy_query(
             "messages",
-            Where::AND(vec![
-                Where::condition("conversationId", EQ, conversation),
-                Where::OR(vec![
+            Where::And(vec![
+                Where::condition("conversationId", Eq, conversation),
+                Where::Or(vec![
                     Where::is_null("visibleTo"),
-                    Where::condition("visibleTo", EQ, user),
+                    Where::condition("visibleTo", Eq, user),
                 ]),
             ]),
         ),
@@ -2171,7 +2171,7 @@ fn xy_thread(user: &str, conversation: &str) -> MultiTableReadQuery {
             MultiTableReadQuery::new(
                 xy_query(
                     "conversations",
-                    Where::condition("conversationId", EQ, conversation),
+                    Where::condition("conversationId", Eq, conversation),
                 ),
                 vec![xy_inner(
                     "conversations",
@@ -2190,17 +2190,17 @@ fn xy_board(board: &str) -> MultiTableReadQuery {
     MultiTableReadQuery::new(
         SingleTableReadQuery::new(
             "tickets",
-            Where::AND(vec![
-                Where::condition("boardId", EQ, board),
+            Where::And(vec![
+                Where::condition("boardId", Eq, board),
                 Where::is_null("rootId"),
-                Where::OR(vec![
-                    Where::condition("ticketType", ComparisonOperator::NEQ, "Support"),
+                Where::Or(vec![
+                    Where::condition("ticketType", ComparisonOperator::Neq, "Support"),
                     Where::is_null("ticketType"),
                 ]),
             ]),
             vec![
-                OrderBy::new("createdAt", Order::DESC),
-                OrderBy::new("id", Order::ASC),
+                OrderBy::new("createdAt", Order::Desc),
+                OrderBy::new("id", Order::Asc),
             ],
             XY_BOARD_PAGE,
         ),
@@ -2208,12 +2208,12 @@ fn xy_board(board: &str) -> MultiTableReadQuery {
             xy_left(
                 "tickets",
                 "assignments",
-                MultiTableReadQuery::single(xy_query("ticket_assignments", Where::AND(vec![]))),
+                MultiTableReadQuery::single(xy_query("ticket_assignments", Where::And(vec![]))),
             ),
             xy_left(
                 "tickets",
                 "stageEtaEntries",
-                MultiTableReadQuery::single(xy_query("ticket_stage_eta", Where::AND(vec![]))),
+                MultiTableReadQuery::single(xy_query("ticket_stage_eta", Where::And(vec![]))),
             ),
         ],
     )
@@ -2644,7 +2644,7 @@ fn conversation_write(
                 .collect(),
         )),
     };
-    WriteQuery::UPDATE(UpdateQuery {
+    WriteQuery::Update(UpdateQuery {
         table: table.name.clone(),
         pkey_value: key,
         record,
@@ -2673,7 +2673,7 @@ fn partial_images() {
     let mut ivm: Single = Local::new(SingleTableIVM::new(), storage.clone());
     let mut subs = Vec::new();
     for channel in (0..TOAST_CHANNELS).step_by(2) {
-        let query = unbounded(&table, Where::condition("channel", EQ, channel));
+        let query = unbounded(&table, Where::condition("channel", Eq, channel));
         subs.push(ivm.register_query(query).0);
     }
 
@@ -2837,8 +2837,8 @@ async fn pg_partial(dsn: &str) -> Vec<Vec<String>> {
     moved(&mut runtime, &storage);
     let (_, step) = runtime.register(MultiTableReadQuery::single(SingleTableReadQuery::new(
         table,
-        Where::condition("channel", EQ, "b"),
-        OrderBy::new("id", Order::ASC),
+        Where::condition("channel", Eq, "b"),
+        OrderBy::new("id", Order::Asc),
         u32::MAX,
     )));
     pg_drain(&mut runtime, &storage, &mut stream, step.selects, 0).await;

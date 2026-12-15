@@ -107,7 +107,7 @@ impl World {
     /// and route it.
     pub fn update(&mut self, table: &str, pairs: &[(&str, Value)]) -> Vec<String> {
         let (pkey_value, record) = row(table, pairs);
-        self.write(WriteQuery::UPDATE(UpdateQuery {
+        self.write(WriteQuery::Update(UpdateQuery {
             table: table.into(),
             pkey_value,
             record,
@@ -116,7 +116,7 @@ impl World {
 
     /// Commit a delete of the row keyed `id` and route it.
     pub fn delete(&mut self, table: &str, id: &str) -> Vec<String> {
-        self.write(WriteQuery::DELETE(DeleteQuery {
+        self.write(WriteQuery::Delete(DeleteQuery {
             table: table.into(),
             pkey_value: key(table, Value::from(id)),
         }))
@@ -190,7 +190,7 @@ fn scope(query: Q) -> Q {
 /// An INSERT of the full image built from `pairs`.
 fn insert(table: &str, pairs: &[(&str, Value)]) -> WriteQuery {
     let (pkey_value, record) = row(table, pairs);
-    WriteQuery::INSERT(InsertQuery {
+    WriteQuery::Insert(InsertQuery {
         table: table.into(),
         pkey_value,
         record,

@@ -43,7 +43,7 @@ fn ticket(id: i64, status: &str) -> DataFrameRow {
 
 /// An insert of `ticket(id, status)`.
 fn insert(id: i64, status: &str) -> WriteQuery {
-    WriteQuery::INSERT(InsertQuery {
+    WriteQuery::Insert(InsertQuery {
         table: TableName::from("tickets"),
         pkey_value: DataFrameKey::new(pkey(id)),
         record: ticket(id, status),
@@ -54,8 +54,8 @@ fn insert(id: i64, status: &str) -> WriteQuery {
 fn open_tickets() -> MultiTableReadQuery {
     MultiTableReadQuery::single(SingleTableReadQuery::new(
         "tickets",
-        Where::condition("status", ComparisonOperator::EQ, "OPEN"),
-        OrderBy::new("id", Order::ASC),
+        Where::condition("status", ComparisonOperator::Eq, "OPEN"),
+        OrderBy::new("id", Order::Asc),
         u32::MAX,
     ))
 }

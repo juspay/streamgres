@@ -93,15 +93,15 @@ impl Names {
         MultiTableReadQuery::new(
             SingleTableReadQuery::new(
                 self.tickets.as_str(),
-                Where::condition("status", ComparisonOperator::EQ, "OPEN"),
-                OrderBy::new("id", Order::ASC),
+                Where::condition("status", ComparisonOperator::Eq, "OPEN"),
+                OrderBy::new("id", Order::Asc),
                 u32::MAX,
             ),
             vec![Join::left(
                 MultiTableReadQuery::single(SingleTableReadQuery::new(
                     self.users.as_str(),
-                    Where::AND(vec![]),
-                    OrderBy::new("id", Order::ASC),
+                    Where::And(vec![]),
+                    OrderBy::new("id", Order::Asc),
                     u32::MAX,
                 )),
                 "assigned_to",
@@ -594,7 +594,7 @@ fn mutation_results_travel_the_feed() {
             Some(Value::String(text)) => text.clone(),
             other => panic!("{column}: {other:?}"),
         };
-        let WriteQuery::INSERT(recorded) = &seen[0] else {
+        let WriteQuery::Insert(recorded) = &seen[0] else {
             panic!("the result is inserted first: {seen:?}");
         };
         let image = &recorded.record.data;
@@ -607,7 +607,7 @@ fn mutation_results_travel_the_feed() {
             result,
             serde_json::json!({"error": "app", "message": "Conversation not found"})
         );
-        let WriteQuery::DELETE(cleaned) = &seen[1] else {
+        let WriteQuery::Delete(cleaned) = &seen[1] else {
             panic!("then cleaned up: {seen:?}");
         };
         let key = &cleaned.pkey_value.pkey_value;
@@ -699,8 +699,8 @@ fn a_read_past_the_row_budget_is_refused() {
         catch_up(&mut runtime, &mut stream, &[&storage]).await;
         let whole = SingleTableReadQuery::new(
             names.tickets.as_str(),
-            Where::AND(vec![]),
-            OrderBy::new("id", Order::ASC),
+            Where::And(vec![]),
+            OrderBy::new("id", Order::Asc),
             u32::MAX,
         );
         let refused = storage.select(&whole).await;
@@ -710,8 +710,8 @@ fn a_read_past_the_row_budget_is_refused() {
         );
         let page = SingleTableReadQuery::new(
             names.tickets.as_str(),
-            Where::AND(vec![]),
-            OrderBy::new("id", Order::ASC),
+            Where::And(vec![]),
+            OrderBy::new("id", Order::Asc),
             5,
         );
         let served = storage.select(&page).await.expect("a page is served");
@@ -783,7 +783,7 @@ fn a_compound_key_is_served_by_postgres() {
         let key = ColumnName::composite(["org", "ticket"]);
         let pair = |id: i64| Value::List(vec![Value::from(org(id).as_str()), Value::Int(id)]);
         let select = |filter: Where| {
-            SingleTableReadQuery::new(parents, filter, OrderBy::new("id", Order::ASC), u32::MAX)
+            SingleTableReadQuery::new(parents, filter, OrderBy::new("id", Order::Asc), u32::MAX)
         };
         let ids = |snapshot: &streamgres::model::Snapshot| -> Vec<i64> {
             snapshot
@@ -803,7 +803,7 @@ fn a_compound_key_is_served_by_postgres() {
         let read = storage
             .select(&select(Where::Condition(Condition::new(
                 key.clone(),
-                ComparisonOperator::IN,
+                ComparisonOperator::In,
                 members,
             ))))
             .await
@@ -813,7 +813,7 @@ fn a_compound_key_is_served_by_postgres() {
         let read = storage
             .select(&select(Where::Condition(Condition::new(
                 key.clone(),
-                ComparisonOperator::NEQ,
+                ComparisonOperator::Neq,
                 pair(3),
             ))))
             .await
@@ -872,8 +872,8 @@ fn a_read_past_its_time_is_refused() {
         catch_up(&mut runtime, &mut stream, &[&slow, &quick]).await;
         let whole = SingleTableReadQuery::new(
             names.tickets.as_str(),
-            Where::AND(vec![]),
-            OrderBy::new("id", Order::ASC),
+            Where::And(vec![]),
+            OrderBy::new("id", Order::Asc),
             u32::MAX,
         );
         let started = Instant::now();
@@ -1003,8 +1003,8 @@ fn unchanged_out_of_line_values_are_never_lost() {
 
         let (sub, step) = runtime.register(MultiTableReadQuery::single(SingleTableReadQuery::new(
             table.as_str(),
-            Where::condition("channel", ComparisonOperator::EQ, "a"),
-            OrderBy::new("id", Order::ASC),
+            Where::condition("channel", ComparisonOperator::Eq, "a"),
+            OrderBy::new("id", Order::Asc),
             u32::MAX,
         )));
         assert_eq!(step.selects.len(), 1);

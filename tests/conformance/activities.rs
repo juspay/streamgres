@@ -3,8 +3,8 @@
 //! `userId = ctx.userID`, which these tests include because without it
 //! the set is plainly wrong.
 
-use streamgres::model::ComparisonOperator::GT;
-use streamgres::model::Order::DESC;
+use streamgres::model::ComparisonOperator::Gt;
+use streamgres::model::Order::Desc;
 use streamgres::model::Value;
 
 use super::world::{ME, World, ops, with};
@@ -100,7 +100,7 @@ fn user_activities() {
     seed_feed(&mut w);
     let q = zql("activities")
         .eq("userId", ME)
-        .order_by("updatedAt", DESC)
+        .order_by("updatedAt", Desc)
         .related("message", |m| {
             m.related("conversation", same)
                 .related("reactions", same)
@@ -143,7 +143,7 @@ fn user_activities_v2() {
     seed_feed(&mut w);
     let q = zql("activities")
         .eq("userId", ME)
-        .order_by("updatedAt", DESC)
+        .order_by("updatedAt", Desc)
         .related("message", |m| {
             m.related("conversation", same).related("attachments", same)
         })
@@ -199,7 +199,7 @@ fn user_unread_activities() {
     let q = zql("activities")
         .eq("userId", ME)
         .eq("isRead", false)
-        .order_by("updatedAt", DESC)
+        .order_by("updatedAt", Desc)
         .related("channel", same);
     assert_eq!(
         w.subscribe("q", &q),
@@ -230,9 +230,9 @@ fn user_activities_paginated() {
             eq("actorAction", "reaction"),
         ]))
         .filter(or(vec![eq("classification", "IMPORTANT")]))
-        .order_by("updatedAt", DESC)
-        .order_by("id", DESC)
-        .start(&[("updatedAt", DESC, 450.into())], false)
+        .order_by("updatedAt", Desc)
+        .order_by("id", Desc)
+        .start(&[("updatedAt", Desc, 450.into())], false)
         .limit(10)
         .related("message", |m| {
             m.related("conversation", same)
@@ -267,9 +267,9 @@ fn user_activities_paginated_v2() {
         .eq("userId", ME)
         .eq("isRead", false)
         .where_exists("actor", |a| a.in_("userType", &["HUMAN"]))
-        .order_by("updatedAt", DESC)
-        .order_by("id", DESC)
-        .start(&[("updatedAt", DESC, 450.into())], false)
+        .order_by("updatedAt", Desc)
+        .order_by("id", Desc)
+        .start(&[("updatedAt", Desc, 450.into())], false)
         .limit(10)
         .related("message", |m| {
             m.related("conversation", same).related("attachments", same)
@@ -308,7 +308,7 @@ fn user_unread_thread_activities() {
         .eq("isRead", false)
         .eq("actionSource", "message")
         .where_exists("message", |m| {
-            m.where_exists("conversation", |c| c.where_("replyCount", GT, 0))
+            m.where_exists("conversation", |c| c.where_("replyCount", Gt, 0))
         });
     assert_eq!(
         w.subscribe("q", &q),

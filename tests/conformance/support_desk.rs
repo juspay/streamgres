@@ -2,8 +2,8 @@
 //! tickets, ticket rows and detail, emails, drafts, labels, mailboxes and
 //! desk settings, one test per registry entry over one desk fixture.
 
-use streamgres::model::ComparisonOperator::{GTE, LTE};
-use streamgres::model::Order::{ASC, DESC};
+use streamgres::model::ComparisonOperator::{Gte, Lte};
+use streamgres::model::Order::{Asc, Desc};
 use streamgres::model::Value;
 
 use super::world::{ME, World, ops, with};
@@ -146,7 +146,7 @@ fn tickets_for_email_channels() {
         .where_exists("conversation", |c| {
             c.where_exists("channel", |ch| ch.eq("type", "EMAIL"))
         })
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .related("project", same)
         .related("tags", same)
         .related("entity", same)
@@ -186,7 +186,7 @@ fn tickets_for_email_channels_v2() {
         .where_exists("conversation", |c| {
             c.where_exists("channel", |ch| ch.eq("type", "EMAIL"))
         })
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .related("project", same)
         .related("tagMappings", same)
         .related("entity", same)
@@ -223,7 +223,7 @@ fn support_tickets_filtered() {
     let q = zql("tickets")
         .eq("channelId", "c-desk")
         .eq("merchantId", "m-1")
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .related("project", same)
         .related("tags", same)
         .related("entity", same)
@@ -260,7 +260,7 @@ fn support_tickets_filtered_v2() {
         .eq("stageName", "New")
         .eq("aiCategory", "billing")
         .where_exists("emailDrafts", |d| d.where_is_null("userId"))
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .related("project", same)
         .related("tags", same)
         .related("entity", same)
@@ -304,16 +304,16 @@ fn support_tickets_filtered_v3() {
         .where_exists("subTicketMappings", same)
         .in_("userGroupId", &["g1"])
         .where_exists("conversationLabelMappings", |m| m.eq("labelId", "lb1"))
-        .where_("lastEmailAt", GTE, 50)
-        .where_("lastEmailAt", LTE, 150)
-        .where_("createdAt", GTE, 50)
-        .where_("createdAt", LTE, 150)
+        .where_("lastEmailAt", Gte, 50)
+        .where_("lastEmailAt", Lte, 150)
+        .where_("createdAt", Gte, 50)
+        .where_("createdAt", Lte, 150)
         .where_exists("formEntityValues", |f| {
             f.eq("entityType", "TICKET")
                 .eq("fieldId", "ff-d")
                 .filter(or(vec![eq("actualFieldValue", "\"gold\"")]))
         })
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .related("project", same)
         .related("tagMappings", same)
         .related("entity", same)
@@ -366,8 +366,8 @@ fn support_tickets_filtered_v4() {
         .in_("priority", &["HIGH"])
         .in_("aiCategory", &["billing"])
         .where_exists("emailDrafts", |d| d.where_is_null("userId"))
-        .where_("lastEmailAt", GTE, 50)
-        .order_by("createdAt", DESC)
+        .where_("lastEmailAt", Gte, 50)
+        .order_by("createdAt", Desc)
         .related("project", same)
         .related("tagMappings", same)
         .related("entity", same)
@@ -410,9 +410,9 @@ fn topics_explorer_tickets() {
     let q = zql("tickets")
         .eq("channelId", "c-desk")
         .eq("isArchived", false)
-        .where_("createdAt", GTE, 150)
-        .where_("createdAt", LTE, 350)
-        .order_by("createdAt", DESC);
+        .where_("createdAt", Gte, 150)
+        .where_("createdAt", Lte, 350)
+        .order_by("createdAt", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+d2"]));
     assert_eq!(
         w.insert(
@@ -735,8 +735,8 @@ fn support_tickets_page() {
     let q = zql("tickets")
         .eq("channelId", "c-desk")
         .eq("assignedTo", ME)
-        .order_by("createdAt", DESC)
-        .start(&[("createdAt", DESC, 500.into())], false)
+        .order_by("createdAt", Desc)
+        .start(&[("createdAt", Desc, 500.into())], false)
         .limit(10)
         .related("project", same)
         .related("tags", same)
@@ -771,8 +771,8 @@ fn support_tickets_page_v2() {
             .eq("channelId", "c-desk")
             .filter(or(vec![eq("assignedTo", ME)]))
             .filter(or(vec![eq("priority", "HIGH")]))
-            .order_by("lastEmailAt", DESC)
-            .start(&[("lastEmailAt", DESC, 500.into())], false)
+            .order_by("lastEmailAt", Desc)
+            .start(&[("lastEmailAt", Desc, 500.into())], false)
             .limit(10)
             .related("project", same)
             .related("tags", same)
@@ -816,8 +816,8 @@ fn support_tickets_page_v3() {
                 .eq("starred", true)
                 .filter(or(vec![eq("state", "INBOX"), eq("state", "ARCHIVED")]))
         })
-        .order_by("lastEmailAt", DESC)
-        .order_by("id", DESC)
+        .order_by("lastEmailAt", Desc)
+        .order_by("id", Desc)
         .limit(10)
         .related("emailDrafts", |d| d.eq("userId", ME))
         .related("emailReads", |r| r.eq("userId", ME))
@@ -858,8 +858,8 @@ fn support_tickets_page_v4() {
             e.in_("type", &["REPLY", "REPLY_ALL", "COMPOSE"])
                 .eq("sentByUserId", ME)
         })
-        .order_by("lastEmailAt", DESC)
-        .order_by("id", DESC)
+        .order_by("lastEmailAt", Desc)
+        .order_by("id", Desc)
         .limit(10)
         .related("emailDrafts", |d| d.eq("userId", ME))
         .related("emailReads", |r| r.eq("userId", ME))
@@ -895,7 +895,7 @@ fn get_all_merchants() {
     let mut w = World::new();
     seed_desk(&mut w);
     assert_eq!(
-        w.subscribe("q", &zql("merchants").order_by("mid", ASC)),
+        w.subscribe("q", &zql("merchants").order_by("mid", Asc)),
         ops(["q/main+m-1", "q/main+m-2"])
     );
     assert_eq!(
@@ -975,7 +975,7 @@ fn get_draft_for_conversation() {
     let q = zql("email_drafts")
         .eq("conversationId", "cvd1")
         .filter(or(vec![eq("userId", ME), is_null("userId")]))
-        .order_by("updatedAt", DESC);
+        .order_by("updatedAt", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+dr1", "q/main+dr2"]));
     assert_eq!(
         w.insert("email_drafts", row!["id" => "dr5", "conversationId" => "cvd1", "channelId" => "c-desk", "updatedAt" => 50]),
@@ -991,7 +991,7 @@ fn get_draft_for_conversation_v2() {
     let q = zql("email_drafts")
         .eq("conversationId", "cvd1")
         .filter(or(vec![eq("userId", ME), is_null("userId")]))
-        .order_by("updatedAt", DESC);
+        .order_by("updatedAt", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+dr1", "q/main+dr2"]));
     assert_eq!(
         w.insert("email_drafts", row!["id" => "dr6", "conversationId" => "cvd1", "userId" => ME, "channelId" => "c-desk", "updatedAt" => 60]),
@@ -1009,7 +1009,7 @@ fn compose_drafts_by_channel() {
         .eq("channelId", "c-desk")
         .eq("userId", ME)
         .where_is_null("conversationId")
-        .order_by("updatedAt", DESC);
+        .order_by("updatedAt", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+dr3"]));
     assert_eq!(w.delete("email_drafts", "dr3"), ops(["q/main-dr3"]));
 }
@@ -1024,9 +1024,9 @@ fn user_email_drafts() {
         .eq("channelId", "c-desk")
         .eq("userId", ME)
         .where_is_not_null("conversationId")
-        .order_by("updatedAt", DESC)
-        .order_by("id", DESC)
-        .start(&[("updatedAt", DESC, 100.into())], false)
+        .order_by("updatedAt", Desc)
+        .order_by("id", Desc)
+        .start(&[("updatedAt", Desc, 100.into())], false)
         .limit(10)
         .related("ticket", same);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+dr2", "q/ticket+d1"]));
@@ -1052,8 +1052,8 @@ fn user_emails_sent() {
             let member = ch.exists("participants", |p| p.eq("userId", ME));
             ch.filter(or(vec![eq("visibility", "PUBLIC"), member]))
         })
-        .order_by("createdAt", DESC)
-        .order_by("id", DESC)
+        .order_by("createdAt", Desc)
+        .order_by("id", Desc)
         .limit(10)
         .related("ticket", same);
     assert_eq!(
@@ -1073,7 +1073,7 @@ fn conversation_labels_by_channel_id() {
     seed_desk(&mut w);
     let q = zql("conversation_labels")
         .eq("channelId", "c-desk")
-        .order_by("name", ASC);
+        .order_by("name", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+lb1"]));
     assert_eq!(
         w.insert(
@@ -1091,7 +1091,7 @@ fn conversation_labels_by_channel_id_v2() {
     seed_desk(&mut w);
     let q = zql("conversation_labels")
         .eq("channelId", "c-desk")
-        .order_by("name", ASC);
+        .order_by("name", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+lb1"]));
     assert_eq!(w.delete("conversation_labels", "lb1"), ops(["q/main-lb1"]));
 }
@@ -1103,7 +1103,7 @@ fn conversation_label_mappings_by_conversation_id() {
     seed_desk(&mut w);
     let q = zql("conversation_label_mappings")
         .eq("conversationId", "cvd1")
-        .order_by("labelName", ASC);
+        .order_by("labelName", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+lm1"]));
     assert_eq!(
         w.delete("conversation_label_mappings", "lm1"),
@@ -1119,7 +1119,7 @@ fn conversation_label_mappings_by_conversation_id_v2() {
     seed_desk(&mut w);
     let q = zql("conversation_label_mappings")
         .eq("conversationId", "cvd1")
-        .order_by("labelName", ASC);
+        .order_by("labelName", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+lm1"]));
     assert_eq!(
         w.insert("conversation_label_mappings", row!["id" => "lm2", "conversationId" => "cvd1", "labelId" => "lb2", "labelName" => "billing", "channelId" => "c-desk", "createdAt" => 2]),
@@ -1136,7 +1136,7 @@ fn conversation_label_mappings_by_label_id() {
     let q = zql("conversation_label_mappings")
         .eq("labelId", "lb1")
         .related("conversation", |c| c.related("ticket", same))
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(
         w.subscribe("q", &q),
         ops([
@@ -1214,7 +1214,7 @@ fn get_classification_mappings() {
     w.seed("classification_mappings", row!["id" => "cm1", "channelId" => "c-desk", "category" => "billing", "userGroupId" => "g1", "createdAt" => 1]);
     let q = zql("classification_mappings")
         .eq("channelId", "c-desk")
-        .order_by("createdAt", ASC);
+        .order_by("createdAt", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+cm1"]));
     assert_eq!(
         w.insert("classification_mappings", row!["id" => "cm2", "channelId" => "c-desk", "category" => "login", "userGroupId" => "g2", "createdAt" => 2]),
@@ -1236,7 +1236,7 @@ fn user_email_signatures() {
     );
     let q = zql("email_signatures")
         .eq("userId", ME)
-        .order_by("name", ASC);
+        .order_by("name", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+sg1"]));
     assert_eq!(
         w.insert(

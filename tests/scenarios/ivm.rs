@@ -36,7 +36,7 @@ fn query(table: &DbTable, filter: Where) -> SingleTableReadQuery {
     SingleTableReadQuery::new(
         table.name.clone(),
         filter,
-        OrderBy::new("id", Order::ASC),
+        OrderBy::new("id", Order::Asc),
         100,
     )
 }
@@ -59,7 +59,7 @@ fn full_row(id: i64, pairs: &[(&str, Value)]) -> DataFrameRow {
 
 /// Builds an INSERT [`WriteQuery`] for row `id` with the given column data.
 fn insert(table: &DbTable, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
-    WriteQuery::INSERT(InsertQuery {
+    WriteQuery::Insert(InsertQuery {
         table: table.name.clone(),
         pkey_value: DataFrameKey::new(pkey(id)),
         record: full_row(id, pairs),
@@ -68,7 +68,7 @@ fn insert(table: &DbTable, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
 
 /// Builds an UPDATE [`WriteQuery`] carrying the full new row image for `id`.
 fn update(table: &DbTable, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
-    WriteQuery::UPDATE(UpdateQuery {
+    WriteQuery::Update(UpdateQuery {
         table: table.name.clone(),
         pkey_value: DataFrameKey::new(pkey(id)),
         record: full_row(id, pairs),
@@ -77,7 +77,7 @@ fn update(table: &DbTable, id: i64, pairs: &[(&str, Value)]) -> WriteQuery {
 
 /// Builds a DELETE [`WriteQuery`] for row `id`.
 fn delete(table: &DbTable, id: i64) -> WriteQuery {
-    WriteQuery::DELETE(DeleteQuery {
+    WriteQuery::Delete(DeleteQuery {
         table: table.name.clone(),
         pkey_value: DataFrameKey::new(pkey(id)),
     })
@@ -93,7 +93,7 @@ fn standard_ivm(tickets: &DbTable) -> (Ivm, Names) {
         "q-open",
         query(
             tickets,
-            Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+            Where::condition("status", ComparisonOperator::Eq, "OPEN"),
         ),
     );
     names.register(
@@ -101,9 +101,9 @@ fn standard_ivm(tickets: &DbTable) -> (Ivm, Names) {
         "q-mine-active",
         query(
             tickets,
-            Where::AND(vec![
-                Where::condition("assigned_to", ComparisonOperator::EQ, "aniket"),
-                Where::condition("status", ComparisonOperator::NEQ, "DONE"),
+            Where::And(vec![
+                Where::condition("assigned_to", ComparisonOperator::Eq, "aniket"),
+                Where::condition("status", ComparisonOperator::Neq, "DONE"),
             ]),
         ),
     );
@@ -114,7 +114,7 @@ fn standard_ivm(tickets: &DbTable) -> (Ivm, Names) {
             tickets,
             Where::condition(
                 "priority",
-                ComparisonOperator::IN,
+                ComparisonOperator::In,
                 Value::List(vec!["HIGH".into(), "URGENT".into()]),
             ),
         ),
@@ -124,10 +124,10 @@ fn standard_ivm(tickets: &DbTable) -> (Ivm, Names) {
         "q-big",
         query(
             tickets,
-            Where::condition("points", ComparisonOperator::GTE, 8),
+            Where::condition("points", ComparisonOperator::Gte, 8),
         ),
     );
-    names.register(&mut ivm, "q-all", query(tickets, Where::AND(vec![])));
+    names.register(&mut ivm, "q-all", query(tickets, Where::And(vec![])));
     (ivm, names)
 }
 
@@ -235,7 +235,7 @@ fn null_tests_route_through_the_index() {
         "q-not-bob",
         query(
             &tickets,
-            Where::condition("assigned_to", ComparisonOperator::NEQ, "bob"),
+            Where::condition("assigned_to", ComparisonOperator::Neq, "bob"),
         ),
     );
 
@@ -441,9 +441,9 @@ fn vacuously_true_filter_is_found_even_when_its_leaf_fails() {
         "q-weird",
         query(
             &tickets,
-            Where::OR(vec![
-                Where::condition("status", ComparisonOperator::EQ, "NOPE"),
-                Where::AND(vec![]),
+            Where::Or(vec![
+                Where::condition("status", ComparisonOperator::Eq, "NOPE"),
+                Where::And(vec![]),
             ]),
         ),
     );
@@ -465,7 +465,7 @@ fn writes_on_other_tables_are_isolated() {
         "q-calls-active",
         query(
             &calls,
-            Where::condition("status", ComparisonOperator::EQ, "ACTIVE"),
+            Where::condition("status", ComparisonOperator::Eq, "ACTIVE"),
         ),
     );
 
@@ -508,7 +508,7 @@ fn duplicate_condition_routes_to_every_subscriber() {
         "q-open-dup",
         query(
             &tickets,
-            Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+            Where::condition("status", ComparisonOperator::Eq, "OPEN"),
         ),
     );
 
@@ -540,12 +540,12 @@ fn or_of_ands_routes_by_either_disjunct() {
         "q-either",
         query(
             &tickets,
-            Where::OR(vec![
-                Where::AND(vec![
-                    Where::condition("status", ComparisonOperator::EQ, "OPEN"),
-                    Where::condition("priority", ComparisonOperator::EQ, "LOW"),
+            Where::Or(vec![
+                Where::And(vec![
+                    Where::condition("status", ComparisonOperator::Eq, "OPEN"),
+                    Where::condition("priority", ComparisonOperator::Eq, "LOW"),
                 ]),
-                Where::condition("points", ComparisonOperator::GTE, 8),
+                Where::condition("points", ComparisonOperator::Gte, 8),
             ]),
         ),
     );
@@ -590,7 +590,7 @@ fn where_false_never_matches() {
     let tickets = table("tickets");
     let mut ivm = Local::new(SingleTableIVM::new(), Rc::new(MemoryStorage::new()));
     let names = Names::default();
-    names.register(&mut ivm, "q-never", query(&tickets, Where::OR(vec![])));
+    names.register(&mut ivm, "q-never", query(&tickets, Where::Or(vec![])));
 
     let ops = ivm.incremental_update(&insert(&tickets, 1, &open_ticket_row()));
     assert!(ops.is_empty());
@@ -619,7 +619,7 @@ fn reregistration_replaces_routing_and_unregister_removes_it() {
         "q",
         query(
             &tickets,
-            Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+            Where::condition("status", ComparisonOperator::Eq, "OPEN"),
         ),
     );
     ivm.incremental_update(&insert(&tickets, 1, &open_ticket_row()));
@@ -631,7 +631,7 @@ fn reregistration_replaces_routing_and_unregister_removes_it() {
         "q",
         query(
             &tickets,
-            Where::condition("points", ComparisonOperator::GTE, 8),
+            Where::condition("points", ComparisonOperator::Gte, 8),
         ),
     );
     assert!(ivm.engine().rows_for(names.id("q")).unwrap().is_empty());
@@ -661,9 +661,9 @@ fn interleaved_writes_across_tables_keep_counters_independent() {
     let tickets = table("tickets");
     let calls = table("calls");
     let filter = || {
-        Where::AND(vec![
-            Where::condition("status", ComparisonOperator::EQ, "OPEN"),
-            Where::condition("points", ComparisonOperator::GTE, 5),
+        Where::And(vec![
+            Where::condition("status", ComparisonOperator::Eq, "OPEN"),
+            Where::condition("points", ComparisonOperator::Gte, 5),
         ])
     };
     let mut ivm = Local::new(SingleTableIVM::new(), Rc::new(MemoryStorage::new()));
@@ -711,7 +711,7 @@ fn shared_counter_survives_partial_unregistration() {
     let tickets = table("tickets");
     let mut ivm = Local::new(SingleTableIVM::new(), Rc::new(MemoryStorage::new()));
     let names = Names::default();
-    let filter = Where::condition("status", ComparisonOperator::EQ, "OPEN");
+    let filter = Where::condition("status", ComparisonOperator::Eq, "OPEN");
     names.register(&mut ivm, "q-a", query(&tickets, filter.clone()));
     names.register(&mut ivm, "q-b", query(&tickets, filter));
 
@@ -738,38 +738,38 @@ fn counting_agrees_with_tree_evaluation() {
 
     let tickets = table("tickets");
     let filters: Vec<Where> = vec![
-        Where::condition("status", EQ, "OPEN"),
-        Where::AND(vec![
-            Where::condition("status", EQ, "OPEN"),
-            Where::condition("points", GTE, 5),
+        Where::condition("status", Eq, "OPEN"),
+        Where::And(vec![
+            Where::condition("status", Eq, "OPEN"),
+            Where::condition("points", Gte, 5),
         ]),
-        Where::OR(vec![
-            Where::condition("status", EQ, "OPEN"),
-            Where::condition("points", GTE, 5),
+        Where::Or(vec![
+            Where::condition("status", Eq, "OPEN"),
+            Where::condition("points", Gte, 5),
         ]),
-        Where::AND(vec![
-            Where::OR(vec![
-                Where::condition("status", EQ, "OPEN"),
-                Where::condition("status", EQ, "TODO"),
+        Where::And(vec![
+            Where::Or(vec![
+                Where::condition("status", Eq, "OPEN"),
+                Where::condition("status", Eq, "TODO"),
             ]),
-            Where::OR(vec![
-                Where::condition("priority", EQ, "HIGH"),
-                Where::condition("points", GTE, 5),
+            Where::Or(vec![
+                Where::condition("priority", Eq, "HIGH"),
+                Where::condition("points", Gte, 5),
             ]),
         ]),
-        Where::AND(vec![]),
-        Where::OR(vec![]),
-        Where::OR(vec![
-            Where::condition("status", EQ, "NOPE"),
-            Where::AND(vec![]),
+        Where::And(vec![]),
+        Where::Or(vec![]),
+        Where::Or(vec![
+            Where::condition("status", Eq, "NOPE"),
+            Where::And(vec![]),
         ]),
-        Where::AND(vec![
-            Where::condition("status", NEQ, "DONE"),
-            Where::condition("priority", NOT_IN, Value::List(vec!["LOW".into()])),
+        Where::And(vec![
+            Where::condition("status", Neq, "DONE"),
+            Where::condition("priority", NotIn, Value::List(vec!["LOW".into()])),
         ]),
-        Where::AND(vec![
-            Where::condition("status", EQ, "OPEN"),
-            Where::condition("status", EQ, "OPEN"),
+        Where::And(vec![
+            Where::condition("status", Eq, "OPEN"),
+            Where::condition("status", Eq, "OPEN"),
         ]),
     ];
     let rows: Vec<Vec<(&str, Value)>> = vec![
@@ -829,7 +829,7 @@ fn identical_queries_maintain_independent_frames() {
     let tickets = table("tickets");
     let mut ivm = Local::new(SingleTableIVM::new(), Rc::new(MemoryStorage::new()));
     let names = Names::default();
-    let filter = Where::condition("status", ComparisonOperator::EQ, "OPEN");
+    let filter = Where::condition("status", ComparisonOperator::Eq, "OPEN");
     let snapshot = names.register(&mut ivm, "q-a", query(&tickets, filter.clone()));
     assert!(snapshot.is_empty());
     names.register(&mut ivm, "q-b", query(&tickets, filter));
@@ -854,12 +854,12 @@ fn late_identical_registration_inherits_the_twins_rows() {
     let tickets = table("tickets");
     let mut ivm = Local::new(SingleTableIVM::new(), Rc::new(MemoryStorage::new()));
     let names = Names::default();
-    names.register(&mut ivm, "early", query(&tickets, Where::AND(vec![])));
+    names.register(&mut ivm, "early", query(&tickets, Where::And(vec![])));
     for id in 1..=3 {
         ivm.incremental_update(&insert(&tickets, id, &open_ticket_row()));
     }
 
-    let snapshot = names.register(&mut ivm, "late", query(&tickets, Where::AND(vec![])));
+    let snapshot = names.register(&mut ivm, "late", query(&tickets, Where::And(vec![])));
     assert_eq!(snapshot.len(), 3, "the twin's three rows arrive as Adds");
     assert!(
         snapshot
@@ -895,8 +895,8 @@ fn limit_window_admits_evicts_and_refills() {
     }
     let windowed = SingleTableReadQuery::new(
         tickets.name.clone(),
-        Where::AND(vec![]),
-        OrderBy::new("points", Order::ASC),
+        Where::And(vec![]),
+        OrderBy::new("points", Order::Asc),
         2,
     );
     let snapshot = names.register(&mut ivm, "w", windowed);
@@ -998,8 +998,8 @@ fn window_refills_when_held_rows_worsen_past_the_frontier() {
     }
     let windowed = SingleTableReadQuery::new(
         tickets.name.clone(),
-        Where::AND(vec![]),
-        OrderBy::new("points", Order::ASC),
+        Where::And(vec![]),
+        OrderBy::new("points", Order::Asc),
         2,
     );
     names.register(&mut ivm, "w", windowed);
@@ -1039,7 +1039,7 @@ fn replaced_query_shares_its_fetch_with_a_twin() {
         &tickets,
         Where::condition(
             "points",
-            ComparisonOperator::IN,
+            ComparisonOperator::In,
             Value::List(vec![Value::Int(10)]),
         ),
     );
@@ -1047,7 +1047,7 @@ fn replaced_query_shares_its_fetch_with_a_twin() {
         &tickets,
         Where::condition(
             "points",
-            ComparisonOperator::IN,
+            ComparisonOperator::In,
             Value::List(vec![Value::Int(10), Value::Int(20)]),
         ),
     );
@@ -1093,7 +1093,7 @@ fn replaced_condition_shares_its_fetch_with_a_twin() {
     let in_points = |points: i64| {
         Condition::new(
             "points",
-            ComparisonOperator::IN,
+            ComparisonOperator::In,
             Value::List(vec![Value::Int(points)]),
         )
     };
@@ -1147,8 +1147,8 @@ fn identical_registrations_share_the_read_that_is_out() {
     let mut engine = SingleTableIVM::new();
     let windowed = SingleTableReadQuery::new(
         tickets.name.clone(),
-        Where::AND(vec![]),
-        OrderBy::new("points", Order::ASC),
+        Where::And(vec![]),
+        OrderBy::new("points", Order::Asc),
         2,
     );
     let (a, first) = engine.register_query(windowed.clone());
@@ -1193,8 +1193,8 @@ fn limit_zero_subscription_stays_empty() {
     storage.apply(&insert(&tickets, 1, &[("points", 10.into())]));
     let zero = SingleTableReadQuery::new(
         tickets.name.clone(),
-        Where::AND(vec![]),
-        OrderBy::new("points", Order::ASC),
+        Where::And(vec![]),
+        OrderBy::new("points", Order::Asc),
         0,
     );
     assert!(names.register(&mut ivm, "z", zero).is_empty());
@@ -1219,8 +1219,8 @@ fn desc_window_admits_evicts_and_refills() {
     }
     let windowed = SingleTableReadQuery::new(
         tickets.name.clone(),
-        Where::AND(vec![]),
-        OrderBy::new("points", Order::DESC),
+        Where::And(vec![]),
+        OrderBy::new("points", Order::Desc),
         2,
     );
     let snapshot = names.register(&mut ivm, "w", windowed);
@@ -1292,8 +1292,8 @@ fn fetch_respects_the_window() {
     }
     let windowed = SingleTableReadQuery::new(
         tickets.name.clone(),
-        Where::AND(vec![]),
-        OrderBy::new("points", Order::ASC),
+        Where::And(vec![]),
+        OrderBy::new("points", Order::Asc),
         2,
     );
     assert_eq!(names.register(&mut ivm, "w", windowed).len(), 2);
@@ -1331,7 +1331,7 @@ fn identical_registration_skips_storage() {
     let storage = Rc::new(MemoryStorage::new());
     let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
     let names = Names::default();
-    let open = Where::condition("status", ComparisonOperator::EQ, "OPEN");
+    let open = Where::condition("status", ComparisonOperator::Eq, "OPEN");
     names.register(&mut ivm, "q-a", query(&tickets, open.clone()));
 
     let routed = insert(&tickets, 1, &open_ticket_row());
@@ -1343,7 +1343,7 @@ fn identical_registration_skips_storage() {
     assert_eq!(snapshot.len(), 1, "served from q-a's rows, not storage");
     assert_eq!(snapshot[0].key(), &DataFrameKey::new(pkey(1)));
 
-    let snapshot = names.register(&mut ivm, "q-c", query(&tickets, Where::AND(vec![])));
+    let snapshot = names.register(&mut ivm, "q-c", query(&tickets, Where::And(vec![])));
     assert_eq!(snapshot.len(), 2, "no twin — storage is consulted");
 }
 
@@ -1364,8 +1364,8 @@ fn window_boundary_survives_a_deletion() {
     }
     let windowed = SingleTableReadQuery::new(
         tickets.name.clone(),
-        Where::AND(vec![]),
-        OrderBy::new("points", Order::ASC),
+        Where::And(vec![]),
+        OrderBy::new("points", Order::Asc),
         2,
     );
     assert_eq!(names.register(&mut ivm, "w", windowed.clone()).len(), 2);
@@ -1451,8 +1451,8 @@ fn window_refill_reaches_rows_tying_the_frontier() {
     }
     let windowed = SingleTableReadQuery::new(
         tickets.name.clone(),
-        Where::AND(vec![]),
-        OrderBy::new("points", Order::ASC),
+        Where::And(vec![]),
+        OrderBy::new("points", Order::Asc),
         2,
     );
     assert_eq!(names.register(&mut ivm, "w", windowed).len(), 2);
@@ -1531,16 +1531,16 @@ fn disjuncts_are_canonical_regardless_of_condition_order() {
     let tickets = table("tickets");
     let mut ivm = Local::new(SingleTableIVM::new(), Rc::new(MemoryStorage::new()));
     let names = Names::default();
-    let open = Where::condition("status", ComparisonOperator::EQ, "OPEN");
+    let open = Where::condition("status", ComparisonOperator::Eq, "OPEN");
     let mine = Where::condition(
         "assigned_to",
-        ComparisonOperator::IN,
+        ComparisonOperator::In,
         Value::List(vec!["a".into()]),
     );
     names.register(
         &mut ivm,
         "ab",
-        query(&tickets, Where::AND(vec![open.clone(), mine.clone()])),
+        query(&tickets, Where::And(vec![open.clone(), mine.clone()])),
     );
     let links = ivm.engine().stats().conditions_indexed;
     assert_eq!(links, 2, "two conditions linked to one counter");
@@ -1548,7 +1548,7 @@ fn disjuncts_are_canonical_regardless_of_condition_order() {
     names.register(
         &mut ivm,
         "ba",
-        query(&tickets, Where::AND(vec![mine.clone(), open.clone()])),
+        query(&tickets, Where::And(vec![mine.clone(), open.clone()])),
     );
     assert_eq!(
         ivm.engine().stats().conditions_indexed,
@@ -1558,7 +1558,7 @@ fn disjuncts_are_canonical_regardless_of_condition_order() {
 
     let widened = Condition::new(
         "assigned_to",
-        ComparisonOperator::IN,
+        ComparisonOperator::In,
         Value::List(vec!["a".into(), "b".into()]),
     );
     let Where::Condition(narrow) = mine.clone() else {
@@ -1572,7 +1572,7 @@ fn disjuncts_are_canonical_regardless_of_condition_order() {
         "fresh",
         query(
             &tickets,
-            Where::AND(vec![Where::Condition(widened), open.clone()]),
+            Where::And(vec![Where::Condition(widened), open.clone()]),
         ),
     );
     assert_eq!(
@@ -1594,26 +1594,26 @@ fn column_index_matches_every_operator_family() {
     let mut ivm = Local::new(SingleTableIVM::new(), Rc::new(MemoryStorage::new()));
     let names = Names::default();
     let subscriptions: Vec<(&str, Where)> = vec![
-        ("eq", Where::condition("points", EQ, 5)),
-        ("eq-float", Where::condition("points", EQ, 5.0)),
+        ("eq", Where::condition("points", Eq, 5)),
+        ("eq-float", Where::condition("points", Eq, 5.0)),
         (
             "in",
-            Where::condition("points", IN, Value::List(vec![1.into(), 2.into()])),
+            Where::condition("points", In, Value::List(vec![1.into(), 2.into()])),
         ),
-        ("neq", Where::condition("points", NEQ, 5)),
+        ("neq", Where::condition("points", Neq, 5)),
         (
             "not-in",
-            Where::condition("points", NOT_IN, Value::List(vec![1.into(), 2.into()])),
+            Where::condition("points", NotIn, Value::List(vec![1.into(), 2.into()])),
         ),
         (
             "not-in-null",
-            Where::condition("points", NOT_IN, Value::List(vec![1.into(), Value::Null])),
+            Where::condition("points", NotIn, Value::List(vec![1.into(), Value::Null])),
         ),
-        ("gt", Where::condition("points", GT, 5)),
-        ("gte", Where::condition("points", GTE, 5)),
-        ("lt", Where::condition("points", LT, 5)),
-        ("lte", Where::condition("points", LTE, 5)),
-        ("str", Where::condition("points", EQ, "5")),
+        ("gt", Where::condition("points", Gt, 5)),
+        ("gte", Where::condition("points", Gte, 5)),
+        ("lt", Where::condition("points", Lt, 5)),
+        ("lte", Where::condition("points", Lte, 5)),
+        ("str", Where::condition("points", Eq, "5")),
     ];
     for (uuid, filter) in &subscriptions {
         names.register(&mut ivm, *uuid, query(&tickets, filter.clone()));
@@ -1651,7 +1651,7 @@ fn routing_probes_columns_instead_of_evaluating_every_condition() {
         names.register(
             &mut ivm,
             uuid.as_str(),
-            query(&tickets, Where::condition("points", EQ, points)),
+            query(&tickets, Where::condition("points", Eq, points)),
         );
     }
     let before = ivm.engine().stats().clone();
@@ -1682,11 +1682,11 @@ fn updates_are_folded_per_row() {
         "open",
         query(
             &tickets,
-            Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+            Where::condition("status", ComparisonOperator::Eq, "OPEN"),
         ),
     );
-    names.register(&mut ivm, "all", query(&tickets, Where::AND(vec![])));
-    names.register(&mut ivm, "also-all", query(&tickets, Where::AND(vec![])));
+    names.register(&mut ivm, "all", query(&tickets, Where::And(vec![])));
+    names.register(&mut ivm, "also-all", query(&tickets, Where::And(vec![])));
 
     let ops = ivm.incremental_update(&insert(&tickets, 1, &open_ticket_row()));
     assert_eq!(ops.len(), 1, "one delta for the row, got {ops:?}");
@@ -1731,7 +1731,7 @@ fn an_update_missing_a_column_keeps_the_held_value() {
         "q-open",
         query(
             &tickets,
-            Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+            Where::condition("status", ComparisonOperator::Eq, "OPEN"),
         ),
     );
     ivm.incremental_update(&insert(&tickets, 1, &open_ticket_row()));
@@ -1742,7 +1742,7 @@ fn an_update_missing_a_column_keeps_the_held_value() {
         ("priority".into(), "HIGH".into()),
         ("points".into(), 3.into()),
     ]);
-    let write = WriteQuery::UPDATE(UpdateQuery {
+    let write = WriteQuery::Update(UpdateQuery {
         table: tickets.name.clone(),
         pkey_value: DataFrameKey::new(pkey(1)),
         record: DataFrameRow::from(partial),

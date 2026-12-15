@@ -3,8 +3,8 @@
 //! workspaces and organisations, roles, saved views, lookups, emojis and
 //! dashboards, one test per registry entry.
 
-use streamgres::model::ComparisonOperator::GT;
-use streamgres::model::Order::{ASC, DESC};
+use streamgres::model::ComparisonOperator::Gt;
+use streamgres::model::Order::{Asc, Desc};
 use streamgres::model::Value;
 
 use super::world::{ME, WS, World, ops, with};
@@ -91,9 +91,9 @@ fn get_users() {
     let mut w = World::new();
     seed_directory(&mut w);
     let mut q = zql("users");
-    let presence_changed = q.exists("presenceStatus", |p| p.where_("updatedAt", GT, 150));
+    let presence_changed = q.exists("presenceStatus", |p| p.where_("updatedAt", Gt, 150));
     let q = q
-        .filter(or(vec![cmp("updatedAt", GT, 150), presence_changed]))
+        .filter(or(vec![cmp("updatedAt", Gt, 150), presence_changed]))
         .related("presenceStatus", same);
     assert_eq!(
         w.subscribe("q", &q),
@@ -120,7 +120,7 @@ fn get_users_v2() {
     let mut w = World::new();
     seed_directory(&mut w);
     assert_eq!(
-        w.subscribe("q", &zql("users").where_("updatedAt", GT, 150)),
+        w.subscribe("q", &zql("users").where_("updatedAt", Gt, 150)),
         ops(["q/main+u-2", "q/main+u-bot"])
     );
     assert_eq!(
@@ -197,7 +197,7 @@ fn search_user_groups() {
     seed_directory(&mut w);
     let q = zql("user_groups")
         .limit(15)
-        .order_by("name", ASC)
+        .order_by("name", Asc)
         .related("userGroupMappings", same);
     assert_eq!(
         w.subscribe("q", &q),
@@ -216,7 +216,7 @@ fn get_all_user_groups() {
     let mut w = World::new();
     seed_directory(&mut w);
     assert_eq!(
-        w.subscribe("q", &zql("user_groups").order_by("createdAt", DESC)),
+        w.subscribe("q", &zql("user_groups").order_by("createdAt", Desc)),
         ops(["q/main+g1", "q/main+g2"])
     );
     assert_eq!(
@@ -243,7 +243,7 @@ fn get_user_group_members() {
     seed_directory(&mut w);
     let q = zql("user_group_mappings")
         .eq("userGroupId", "g1")
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .related("role", same);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+gm1", "q/role+r1"]));
     assert_eq!(
@@ -291,7 +291,7 @@ fn get_all_resources() {
     w.seed("resources", row!["id" => "rs1", "name" => "SCRIBE"]);
     w.seed("resources", row!["id" => "rs2", "name" => "ADMIN"]);
     assert_eq!(
-        w.subscribe("q", &zql("resources").order_by("name", ASC)),
+        w.subscribe("q", &zql("resources").order_by("name", Asc)),
         ops(["q/main+rs1", "q/main+rs2"])
     );
     assert_eq!(
@@ -309,7 +309,7 @@ fn get_all_invitations() {
         row!["id" => "in1", "email" => "a@x", "role" => "MEMBER", "createdAt" => 1],
     );
     assert_eq!(
-        w.subscribe("q", &zql("invitations").order_by("createdAt", DESC)),
+        w.subscribe("q", &zql("invitations").order_by("createdAt", Desc)),
         ops(["q/main+in1"])
     );
     assert_eq!(
@@ -460,8 +460,8 @@ fn get_workspace_installed_apps() {
     seed_apps(&mut w);
     let q = zql("installed_apps")
         .where_exists("user", |u| u.eq("workspaceId", WS))
-        .order_by("createdAt", DESC)
-        .order_by("id", DESC)
+        .order_by("createdAt", Desc)
+        .order_by("id", Desc)
         .limit(20)
         .related("app", same);
     assert_eq!(
@@ -485,8 +485,8 @@ fn get_org_apps() {
     seed_apps(&mut w);
     let q = zql("apps")
         .filter(and(vec![eq("scope", "ORG"), eq("orgId", "org1")]))
-        .order_by("createdAt", DESC)
-        .order_by("id", DESC)
+        .order_by("createdAt", Desc)
+        .order_by("id", Desc)
         .limit(20);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+ap-org"]));
     assert_eq!(
@@ -502,8 +502,8 @@ fn get_marketplace_apps() {
     seed_apps(&mut w);
     let q = zql("apps")
         .eq("scope", "GLOBAL")
-        .order_by("createdAt", DESC)
-        .order_by("id", DESC)
+        .order_by("createdAt", Desc)
+        .order_by("id", Desc)
         .limit(20);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+ap-global"]));
     assert_eq!(
@@ -570,7 +570,7 @@ fn workspace_organizations() {
         .eq("workspaceId", WS)
         .where_is_null("leftAt")
         .related("organization", same)
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+wo1", "q/organization+org1"])
@@ -588,7 +588,7 @@ fn available_organizations() {
     seed_orgs(&mut w);
     let q = zql("organizations")
         .eq("status", "ACTIVE")
-        .order_by("name", ASC);
+        .order_by("name", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+org1", "q/main+org2"]));
     assert_eq!(
         w.update(
@@ -608,7 +608,7 @@ fn get_org_members() {
     let q = zql("org_members")
         .eq("orgId", "org1")
         .where_is_null("leftAt")
-        .order_by("joinedAt", ASC);
+        .order_by("joinedAt", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+om1"]));
     assert_eq!(
         w.update("org_members", row!["memberId" => "om2", "orgId" => "org1", "userId" => "u-2", "email" => "m@j", "role" => "MEMBER", "joinedAt" => 2]),
@@ -661,8 +661,8 @@ fn roles() {
     let q = zql("roles")
         .eq("workspaceId", WS)
         .eq("isActive", true)
-        .order_by("createdAt", DESC)
-        .start(&[("createdAt", DESC, 100.into())], false)
+        .order_by("createdAt", Desc)
+        .start(&[("createdAt", Desc, 100.into())], false)
         .limit(20);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+r1"]));
     assert_eq!(
@@ -718,7 +718,7 @@ fn saved_configs_by_board() {
         .eq("contextType", "BOARD")
         .eq("contextId", "b1")
         .related("values", same)
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(
         w.subscribe("q", &q),
         ops([
@@ -743,7 +743,7 @@ fn saved_configs_by_user() {
     let q = zql("saved_user_configurations")
         .eq("userId", ME)
         .related("values", same)
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+sv1", "q/values+svv1", "q/values+svv2"])
@@ -764,7 +764,7 @@ fn saved_configs_shared_with_user() {
         .eq("entityType", "USER")
         .eq("entityId", ME)
         .related("view", |v| v.related("values", same))
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+va1", "q/view+sv2", "q/view.values+svv3"])
@@ -789,7 +789,7 @@ fn lookup_values_by_type() {
     );
     let q = zql("lookup_values")
         .eq("type", "BUG_TYPE")
-        .order_by("createdAt", ASC);
+        .order_by("createdAt", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+lv1"]));
     assert_eq!(
         w.insert(
@@ -814,7 +814,7 @@ fn get_all_custom_emojis() {
     let mut w = World::new();
     seed_emojis(&mut w);
     let q = zql("custom_emojis")
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .related("creator", same);
     assert_eq!(
         w.subscribe("q", &q),
@@ -868,7 +868,7 @@ fn get_all_dashboards() {
         row!["id" => "db1", "name" => "Ops", "updatedAt" => 1],
     );
     assert_eq!(
-        w.subscribe("q", &zql("dashboards").order_by("updatedAt", DESC)),
+        w.subscribe("q", &zql("dashboards").order_by("updatedAt", Desc)),
         ops(["q/main+db1"])
     );
     assert_eq!(

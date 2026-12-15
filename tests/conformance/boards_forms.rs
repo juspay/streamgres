@@ -1,8 +1,8 @@
 //! The project, board, stage, form and SLA queries, one test per registry
 //! entry over one project fixture.
 
-use streamgres::model::ComparisonOperator::NEQ;
-use streamgres::model::Order::{ASC, DESC};
+use streamgres::model::ComparisonOperator::Neq;
+use streamgres::model::Order::{Asc, Desc};
 
 use super::world::{World, ops};
 use super::zql::{same, zql};
@@ -118,9 +118,9 @@ fn boards_by_project() {
     seed_project(&mut w);
     let q = zql("boards")
         .eq("projectId", "p1")
-        .order_by("createdAt", ASC)
+        .order_by("createdAt", Asc)
         .related("stages", |s| {
-            s.order_by("sequenceNumber", ASC)
+            s.order_by("sequenceNumber", Asc)
                 .related("prStatusMappings", same)
                 .related("formContextMappings", same)
                 .related("approvers", same)
@@ -163,7 +163,7 @@ fn board_detail_by_id() {
     let q = zql("boards")
         .eq("id", "b1")
         .related("stages", |s| {
-            s.order_by("sequenceNumber", ASC)
+            s.order_by("sequenceNumber", Asc)
                 .related("approvers", same)
                 .related("formContextMappings", |m| m.related("form", same))
         })
@@ -200,7 +200,7 @@ fn board_full_detail_by_id() {
     let q = zql("boards")
         .eq("id", "b1")
         .related("stages", |s| {
-            s.order_by("sequenceNumber", ASC)
+            s.order_by("sequenceNumber", Asc)
                 .related("approvers", same)
                 .related("prStatusMappings", same)
                 .related("formContextMappings", |m| m.related("form", same))
@@ -242,7 +242,7 @@ fn stages_by_board() {
     seed_project(&mut w);
     let q = zql("stages")
         .eq("boardId", "b1")
-        .order_by("sequenceNumber", ASC)
+        .order_by("sequenceNumber", Asc)
         .related("approvers", same)
         .related("formContextMappings", same);
     assert_eq!(
@@ -273,8 +273,8 @@ fn stages_by_boards() {
         .where_exists("board", |b| {
             b.eq("projectId", "p1").eq("boardType", "KANBAN")
         })
-        .order_by("boardId", ASC)
-        .order_by("sequenceNumber", ASC);
+        .order_by("boardId", Asc)
+        .order_by("sequenceNumber", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+s1", "q/main+s2", "q/has:board+b1"])
@@ -291,8 +291,8 @@ fn get_all_projects() {
     let mut w = World::new();
     seed_project(&mut w);
     let q = zql("projects")
-        .where_("type", NEQ, "DM")
-        .order_by("createdAt", DESC)
+        .where_("type", Neq, "DM")
+        .order_by("createdAt", Desc)
         .related("boards", same);
     assert_eq!(
         w.subscribe("q", &q),
@@ -319,8 +319,8 @@ fn get_all_projects_list() {
     let mut w = World::new();
     seed_project(&mut w);
     let q = zql("projects")
-        .where_("type", NEQ, "DM")
-        .order_by("createdAt", DESC);
+        .where_("type", Neq, "DM")
+        .order_by("createdAt", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+p1", "q/main+p2"]));
 }
 
@@ -331,7 +331,7 @@ fn boards_by_ids() {
     seed_project(&mut w);
     let q = zql("boards")
         .in_("id", &["b1", "b3"])
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+b1", "q/main+b3"]));
 }
 
@@ -343,7 +343,7 @@ fn boards_by_channel() {
     let q = zql("channel_board_mappings")
         .eq("channelId", "c1")
         .related("board", same)
-        .order_by("createdAt", ASC);
+        .order_by("createdAt", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+cbm1", "q/board+b1"]));
     assert_eq!(
         w.insert(
@@ -361,7 +361,7 @@ fn boards_list_by_project() {
     seed_project(&mut w);
     let q = zql("boards")
         .eq("projectId", "p1")
-        .order_by("createdAt", ASC);
+        .order_by("createdAt", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+b1", "q/main+b2"]));
     assert_eq!(w.delete("boards", "b2"), ops(["q/main-b2"]));
 }
@@ -373,10 +373,10 @@ fn get_all_boards() {
     let mut w = World::new();
     seed_project(&mut w);
     let q = zql("boards")
-        .order_by("createdAt", DESC)
+        .order_by("createdAt", Desc)
         .related("project", same)
         .related("stages", |s| {
-            s.order_by("sequenceNumber", ASC)
+            s.order_by("sequenceNumber", Asc)
                 .related("approvers", same)
                 .related("formContextMappings", same)
         });
@@ -404,7 +404,7 @@ fn get_all_boards_list() {
     let mut w = World::new();
     seed_project(&mut w);
     assert_eq!(
-        w.subscribe("q", &zql("boards").order_by("createdAt", DESC)),
+        w.subscribe("q", &zql("boards").order_by("createdAt", Desc)),
         ops(["q/main+b1", "q/main+b2", "q/main+b3"])
     );
 }
@@ -426,7 +426,7 @@ fn get_stages_by_board_ids() {
     seed_project(&mut w);
     let q = zql("stages")
         .in_("boardId", &["b1", "b2"])
-        .order_by("sequenceNumber", ASC);
+        .order_by("sequenceNumber", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+s1", "q/main+s2", "q/main+s3"])
@@ -446,7 +446,7 @@ fn get_all_forms() {
     let q = zql("forms")
         .related("formFields", |f| f.related("globalField", same))
         .related("formContextMappings", same)
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(
         w.subscribe("q", &q),
         ops([
@@ -476,7 +476,7 @@ fn get_all_forms_list() {
     let mut w = World::new();
     seed_project(&mut w);
     assert_eq!(
-        w.subscribe("q", &zql("forms").order_by("createdAt", DESC)),
+        w.subscribe("q", &zql("forms").order_by("createdAt", Desc)),
         ops(["q/main+f1", "q/main+f2"])
     );
 }
@@ -502,8 +502,8 @@ fn get_form_fields_by_form_id() {
     let q = zql("form_fields")
         .eq("formId", "f1")
         .related("globalField", same)
-        .order_by("sequenceNumber", ASC)
-        .order_by("createdAt", ASC);
+        .order_by("sequenceNumber", Asc)
+        .order_by("createdAt", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+ff1", "q/main+ff2", "q/globalField+gf1"])
@@ -530,7 +530,7 @@ fn get_form_entity_values_by_entity_id() {
         .related("formField", |f| f.related("globalField", same))
         .related("globalField", same)
         .related("attachments", same)
-        .order_by("createdAt", ASC);
+        .order_by("createdAt", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops([
@@ -559,7 +559,7 @@ fn get_forms_by_context_type() {
         .eq("contextType", "BOARD")
         .related("formFields", |f| f.related("globalField", same))
         .related("formContextMappings", same)
-        .order_by("createdAt", DESC);
+        .order_by("createdAt", Desc);
     assert_eq!(
         w.subscribe("q", &q),
         ops([

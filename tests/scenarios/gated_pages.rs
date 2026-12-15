@@ -39,7 +39,7 @@ fn node(name: &str, filter: Where, order: &[(&str, Order)], limit: u32) -> Singl
         .iter()
         .map(|(column, direction)| OrderBy::new(*column, *direction))
         .collect();
-    order_by.push(OrderBy::new("id", Order::ASC));
+    order_by.push(OrderBy::new("id", Order::Asc));
     SingleTableReadQuery {
         table: TableName::from(name),
         filter,
@@ -50,12 +50,12 @@ fn node(name: &str, filter: Where, order: &[(&str, Order)], limit: u32) -> Singl
 
 /// Every row of `name`.
 fn all(name: &str) -> SingleTableReadQuery {
-    node(name, Where::AND(Vec::new()), &[], u32::MAX)
+    node(name, Where::And(Vec::new()), &[], u32::MAX)
 }
 
 /// `open = 1`.
 fn open() -> Where {
-    Where::condition("open", ComparisonOperator::EQ, Value::Int(1))
+    Where::condition("open", ComparisonOperator::Eq, Value::Int(1))
 }
 
 /// `spec` with its root page read whole.
@@ -150,7 +150,7 @@ fn specs() -> Vec<(&'static str, MultiTableReadQuery)> {
         (
             "a page under a chain",
             MultiTableReadQuery::new(
-                node("tickets", open(), &[("project", Order::DESC)], 3),
+                node("tickets", open(), &[("project", Order::Desc)], 3),
                 vec![Join::inner_from_main(
                     users_with_profiles(from_main),
                     "assignee",
@@ -168,7 +168,7 @@ fn specs() -> Vec<(&'static str, MultiTableReadQuery)> {
         (
             "a page under a chain, read whole",
             whole(MultiTableReadQuery::new(
-                node("tickets", open(), &[("project", Order::DESC)], 3),
+                node("tickets", open(), &[("project", Order::Desc)], 3),
                 vec![Join::inner_from_main(
                     users_with_profiles(from_main),
                     "assignee",
@@ -181,14 +181,14 @@ fn specs() -> Vec<(&'static str, MultiTableReadQuery)> {
             MultiTableReadQuery::new(
                 node(
                     "tickets",
-                    Where::AND(vec![
+                    Where::And(vec![
                         open(),
-                        Where::OR(vec![
-                            Where::condition("project", ComparisonOperator::EQ, Value::Int(0)),
+                        Where::Or(vec![
+                            Where::condition("project", ComparisonOperator::Eq, Value::Int(0)),
                             Where::exists("assignee", 0),
                         ]),
                     ]),
-                    &[("project", Order::ASC)],
+                    &[("project", Order::Asc)],
                     4,
                 ),
                 vec![Join::inner_from_main(users(), "assignee", "id")],
@@ -203,7 +203,7 @@ fn specs() -> Vec<(&'static str, MultiTableReadQuery)> {
                     Join::inner(
                         MultiTableReadQuery::single(node(
                             "teams",
-                            Where::condition("active", ComparisonOperator::EQ, Value::Int(1)),
+                            Where::condition("active", ComparisonOperator::Eq, Value::Int(1)),
                             &[],
                             u32::MAX,
                         )),
@@ -216,10 +216,10 @@ fn specs() -> Vec<(&'static str, MultiTableReadQuery)> {
         (
             "a page per parent under a gate",
             MultiTableReadQuery::new(
-                node("teams", Where::AND(Vec::new()), &[], u32::MAX),
+                node("teams", Where::And(Vec::new()), &[], u32::MAX),
                 vec![Join::left(
                     MultiTableReadQuery::new(
-                        node("tickets", open(), &[("project", Order::DESC)], 2),
+                        node("tickets", open(), &[("project", Order::Desc)], 2),
                         vec![Join::inner_from_main(users(), "assignee", "id")],
                     ),
                     "id",
@@ -232,13 +232,13 @@ fn specs() -> Vec<(&'static str, MultiTableReadQuery)> {
             MultiTableReadQuery::new(
                 node(
                     "teams",
-                    Where::AND(Vec::new()),
-                    &[("active", Order::DESC)],
+                    Where::And(Vec::new()),
+                    &[("active", Order::Desc)],
                     2,
                 ),
                 vec![Join::left(
                     MultiTableReadQuery::new(
-                        node("tickets", open(), &[("project", Order::DESC)], 2),
+                        node("tickets", open(), &[("project", Order::Desc)], 2),
                         vec![Join::inner_from_main(users(), "assignee", "id")],
                     ),
                     "id",
@@ -291,7 +291,7 @@ fn specs() -> Vec<(&'static str, MultiTableReadQuery)> {
                     Join::inner(
                         MultiTableReadQuery::single(node(
                             "teams",
-                            Where::condition("active", ComparisonOperator::EQ, Value::Int(1)),
+                            Where::condition("active", ComparisonOperator::Eq, Value::Int(1)),
                             &[],
                             u32::MAX,
                         )),
@@ -304,7 +304,7 @@ fn specs() -> Vec<(&'static str, MultiTableReadQuery)> {
         (
             "a page under a composite gate",
             MultiTableReadQuery::new(
-                node("tickets", open(), &[("project", Order::DESC)], 3),
+                node("tickets", open(), &[("project", Order::Desc)], 3),
                 vec![Join::inner_from_main(users(), org_user().0, org_user().1)],
             ),
         ),
@@ -320,14 +320,14 @@ fn specs() -> Vec<(&'static str, MultiTableReadQuery)> {
             MultiTableReadQuery::new(
                 node(
                     "tickets",
-                    Where::AND(vec![
+                    Where::And(vec![
                         open(),
-                        Where::OR(vec![
-                            Where::condition("project", ComparisonOperator::EQ, Value::Int(0)),
+                        Where::Or(vec![
+                            Where::condition("project", ComparisonOperator::Eq, Value::Int(0)),
                             Where::exists(org_user().0, 0),
                         ]),
                     ]),
-                    &[("project", Order::ASC)],
+                    &[("project", Order::Asc)],
                     4,
                 ),
                 vec![Join::inner_from_main(users(), org_user().0, org_user().1)],
@@ -336,10 +336,10 @@ fn specs() -> Vec<(&'static str, MultiTableReadQuery)> {
         (
             "a page per parent on a composite key under a composite gate",
             MultiTableReadQuery::new(
-                node("teams", Where::AND(Vec::new()), &[], u32::MAX),
+                node("teams", Where::And(Vec::new()), &[], u32::MAX),
                 vec![Join::left(
                     MultiTableReadQuery::new(
-                        node("tickets", open(), &[("project", Order::DESC)], 2),
+                        node("tickets", open(), &[("project", Order::Desc)], 2),
                         vec![Join::inner_from_main(users(), org_user().0, org_user().1)],
                     ),
                     ColumnName::composite(["org", "id"]),
@@ -392,7 +392,7 @@ fn passing(
         .map(|(index, (join, _))| {
             spec.main_table.filter.contains(&Condition::new(
                 join.main_table_column.clone(),
-                ComparisonOperator::EXISTS,
+                ComparisonOperator::Exists,
                 Value::Int(index as i64),
             ))
         })
@@ -517,7 +517,7 @@ fn a_recall_lands_after_the_window_that_issued_it_is_gone() {
             .map(|(column, value)| ((*column).into(), Value::Int(*value)))
             .collect();
         data.insert("id".into(), Value::Int(id));
-        WriteQuery::INSERT(InsertQuery {
+        WriteQuery::Insert(InsertQuery {
             table: TableName::from(table),
             pkey_value: key(id),
             record: DataFrameRow::from(data),
@@ -601,7 +601,7 @@ fn a_recall_lands_after_the_window_that_issued_it_is_gone() {
             rest.split(')').next()?.parse::<i64>().ok()
         })
         .expect("the recall was issued on behalf of one team's window");
-    let gone = WriteQuery::DELETE(DeleteQuery {
+    let gone = WriteQuery::Delete(DeleteQuery {
         table: TableName::from("teams"),
         pkey_value: key(issuer_team),
     });
@@ -659,7 +659,7 @@ fn random_write(
     let exists = present.entry(name).or_default().contains(&id);
     if exists && random.below(3) == 0 {
         present.entry(name).or_default().remove(&id);
-        return WriteQuery::DELETE(DeleteQuery {
+        return WriteQuery::Delete(DeleteQuery {
             table: TableName::from(name),
             pkey_value: key,
         });
@@ -671,14 +671,14 @@ fn random_write(
     data.insert("id".into(), Value::Int(id));
     let record = DataFrameRow::from(data);
     if exists {
-        WriteQuery::UPDATE(UpdateQuery {
+        WriteQuery::Update(UpdateQuery {
             table: TableName::from(name),
             pkey_value: key,
             record,
         })
     } else {
         present.entry(name).or_default().insert(id);
-        WriteQuery::INSERT(InsertQuery {
+        WriteQuery::Insert(InsertQuery {
             table: TableName::from(name),
             pkey_value: key,
             record,

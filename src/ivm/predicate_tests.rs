@@ -34,15 +34,15 @@ fn null_tests() {
     assert!(!check(&is_not_null, &null_row));
     assert!(!check(&is_not_null, &absent_row));
     assert!(check(&is_not_null, &owned_row));
-    let is_text = Where::condition("owner", IS, "u1");
+    let is_text = Where::condition("owner", Is, "u1");
     assert!(!check(&is_text, &owned_row));
     assert!(!check(&is_text, &null_row));
     assert!(!check(
-        &Where::condition("owner", EQ, Value::Null),
+        &Where::condition("owner", Eq, Value::Null),
         &null_row
     ));
     assert!(!check(
-        &Where::condition("owner", NEQ, Value::Null),
+        &Where::condition("owner", Neq, Value::Null),
         &owned_row
     ));
 }
@@ -52,14 +52,14 @@ fn null_tests() {
 #[test]
 fn comparison_operators() {
     let r = row(vec![("points", Value::Int(5)), ("status", "OPEN".into())]);
-    assert!(check(&Where::condition("points", EQ, 5), &r));
-    assert!(check(&Where::condition("points", NEQ, 4), &r));
-    assert!(check(&Where::condition("points", GT, 4), &r));
-    assert!(check(&Where::condition("points", GTE, 5), &r));
-    assert!(check(&Where::condition("points", LT, 6), &r));
-    assert!(check(&Where::condition("points", LTE, 5), &r));
-    assert!(!check(&Where::condition("points", GT, 5), &r));
-    assert!(check(&Where::condition("status", EQ, "OPEN"), &r));
+    assert!(check(&Where::condition("points", Eq, 5), &r));
+    assert!(check(&Where::condition("points", Neq, 4), &r));
+    assert!(check(&Where::condition("points", Gt, 4), &r));
+    assert!(check(&Where::condition("points", Gte, 5), &r));
+    assert!(check(&Where::condition("points", Lt, 6), &r));
+    assert!(check(&Where::condition("points", Lte, 5), &r));
+    assert!(!check(&Where::condition("points", Gt, 5), &r));
+    assert!(check(&Where::condition("status", Eq, "OPEN"), &r));
 }
 
 /// An `Int` column value compares against `Float` condition values via
@@ -67,8 +67,8 @@ fn comparison_operators() {
 #[test]
 fn int_float_coercion_in_comparisons() {
     let r = row(vec![("points", Value::Int(5))]);
-    assert!(check(&Where::condition("points", EQ, 5.0), &r));
-    assert!(check(&Where::condition("points", GT, 4.5), &r));
+    assert!(check(&Where::condition("points", Eq, 5.0), &r));
+    assert!(check(&Where::condition("points", Gt, 4.5), &r));
 }
 
 /// `IN` matches list membership and `NOT_IN` its complement for
@@ -78,10 +78,10 @@ fn in_and_not_in() {
     let r = row(vec![("priority", Value::String("HIGH".into()))]);
     let hot = Value::List(vec!["HIGH".into(), "URGENT".into()]);
     let cold = Value::List(vec!["LOW".into(), "MEDIUM".into()]);
-    assert!(check(&Where::condition("priority", IN, hot.clone()), &r));
-    assert!(!check(&Where::condition("priority", IN, cold.clone()), &r));
-    assert!(!check(&Where::condition("priority", NOT_IN, hot), &r));
-    assert!(check(&Where::condition("priority", NOT_IN, cold), &r));
+    assert!(check(&Where::condition("priority", In, hot.clone()), &r));
+    assert!(!check(&Where::condition("priority", In, cold.clone()), &r));
+    assert!(!check(&Where::condition("priority", NotIn, hot), &r));
+    assert!(check(&Where::condition("priority", NotIn, cold), &r));
 }
 
 /// NULL semantics: a `Null` row value is `false` for every operator
@@ -92,32 +92,32 @@ fn in_and_not_in() {
 #[test]
 fn null_and_missing_columns_never_match() {
     let r = row(vec![("status", Value::Null)]);
-    assert!(!check(&Where::condition("status", EQ, "OPEN"), &r));
-    assert!(!check(&Where::condition("status", NEQ, "OPEN"), &r));
+    assert!(!check(&Where::condition("status", Eq, "OPEN"), &r));
+    assert!(!check(&Where::condition("status", Neq, "OPEN"), &r));
     assert!(!check(
-        &Where::condition("status", NOT_IN, Value::List(vec!["OPEN".into()])),
+        &Where::condition("status", NotIn, Value::List(vec!["OPEN".into()])),
         &r
     ));
-    assert!(!check(&Where::condition("ghost", NEQ, "anything"), &r));
+    assert!(!check(&Where::condition("ghost", Neq, "anything"), &r));
     let r3 = row(vec![("status", Value::String("OPEN".into()))]);
     let with_null = Value::List(vec!["OPEN".into(), Value::Null]);
     let with_null_other = Value::List(vec!["CLOSED".into(), Value::Null]);
     assert!(check(
-        &Where::condition("status", IN, with_null.clone()),
+        &Where::condition("status", In, with_null.clone()),
         &r3
     ));
     assert!(!check(
-        &Where::condition("status", IN, with_null_other.clone()),
+        &Where::condition("status", In, with_null_other.clone()),
         &r3
     ));
-    assert!(!check(&Where::condition("status", NOT_IN, with_null), &r3));
+    assert!(!check(&Where::condition("status", NotIn, with_null), &r3));
     assert!(!check(
-        &Where::condition("status", NOT_IN, with_null_other),
+        &Where::condition("status", NotIn, with_null_other),
         &r3
     ));
     let r2 = row(vec![("status", Value::String("OPEN".into()))]);
-    assert!(!check(&Where::condition("status", EQ, Value::Null), &r2));
-    assert!(!check(&Where::condition("status", NEQ, Value::Null), &r2));
+    assert!(!check(&Where::condition("status", Eq, Value::Null), &r2));
+    assert!(!check(&Where::condition("status", Neq, Value::Null), &r2));
 }
 
 /// AND/OR trees combine leaf results, and the vacuous cases hold:
@@ -125,23 +125,23 @@ fn null_and_missing_columns_never_match() {
 #[test]
 fn and_or_trees_and_vacuous_cases() {
     let r = row(vec![("a", Value::Int(1)), ("b", Value::Int(2))]);
-    let both = Where::AND(vec![
-        Where::condition("a", EQ, 1),
-        Where::condition("b", EQ, 2),
+    let both = Where::And(vec![
+        Where::condition("a", Eq, 1),
+        Where::condition("b", Eq, 2),
     ]);
-    let either = Where::OR(vec![
-        Where::condition("a", EQ, 99),
-        Where::condition("b", EQ, 2),
+    let either = Where::Or(vec![
+        Where::condition("a", Eq, 99),
+        Where::condition("b", Eq, 2),
     ]);
-    let neither = Where::OR(vec![
-        Where::condition("a", EQ, 99),
-        Where::condition("b", EQ, 99),
+    let neither = Where::Or(vec![
+        Where::condition("a", Eq, 99),
+        Where::condition("b", Eq, 99),
     ]);
     assert!(check(&both, &r));
     assert!(check(&either, &r));
     assert!(!check(&neither, &r));
-    assert!(check(&Where::AND(vec![]), &r));
-    assert!(!check(&Where::OR(vec![]), &r));
+    assert!(check(&Where::And(vec![]), &r));
+    assert!(!check(&Where::Or(vec![]), &r));
 }
 
 /// A composite key compares as one value: equal to a list of its
@@ -156,37 +156,37 @@ fn composite_keys_compare_whole() {
     let leaf = |op: ComparisonOperator, value: Value| {
         Where::Condition(Condition::new(key.clone(), op, value))
     };
-    assert!(check(&leaf(EQ, pair(7, 42)), &image), "folded components");
-    assert!(!check(&leaf(EQ, pair(7, 43)), &image));
-    assert!(check(&leaf(NEQ, pair(7, 43)), &image));
+    assert!(check(&leaf(Eq, pair(7, 42)), &image), "folded components");
+    assert!(!check(&leaf(Eq, pair(7, 43)), &image));
+    assert!(check(&leaf(Neq, pair(7, 43)), &image));
     assert!(check(
-        &leaf(IN, Value::List(vec![pair(1, 1), pair(7, 42)])),
+        &leaf(In, Value::List(vec![pair(1, 1), pair(7, 42)])),
         &image
     ));
     assert!(!check(
-        &leaf(NOT_IN, Value::List(vec![pair(7, 42)])),
+        &leaf(NotIn, Value::List(vec![pair(7, 42)])),
         &image
     ));
-    assert!(check(&leaf(NOT_IN, Value::List(vec![pair(7, 43)])), &image));
+    assert!(check(&leaf(NotIn, Value::List(vec![pair(7, 43)])), &image));
     let set = crate::model::SharedSet::new();
     set.insert(&pair(7, 42));
-    assert!(check(&leaf(IN, Value::Set(set.clone())), &image));
+    assert!(check(&leaf(In, Value::Set(set.clone())), &image));
     set.remove(&pair(7, 42));
-    assert!(!check(&leaf(IN, Value::Set(set)), &image));
-    for op in [GT, GTE, LT, LTE] {
+    assert!(!check(&leaf(In, Value::Set(set)), &image));
+    for op in [Gt, Gte, Lt, Lte] {
         assert!(!check(&leaf(op, pair(7, 42)), &image), "{op:?}");
     }
-    assert!(!check(&leaf(IS, Value::Null), &image));
-    assert!(!check(&leaf(IS_NOT, Value::Null), &image));
+    assert!(!check(&leaf(Is, Value::Null), &image));
+    assert!(!check(&leaf(IsNot, Value::Null), &image));
 
     let null_part = row(vec![("org", Value::Int(7)), ("ticket", Value::Null)]);
-    assert!(!check(&leaf(EQ, pair(7, 42)), &null_part));
-    assert!(!check(&leaf(NEQ, pair(7, 43)), &null_part));
+    assert!(!check(&leaf(Eq, pair(7, 42)), &null_part));
+    assert!(!check(&leaf(Neq, pair(7, 43)), &null_part));
     assert!(!check(
-        &leaf(NOT_IN, Value::List(vec![pair(7, 43)])),
+        &leaf(NotIn, Value::List(vec![pair(7, 43)])),
         &null_part
     ));
-    assert!(!check(&leaf(IS, Value::Null), &null_part));
+    assert!(!check(&leaf(Is, Value::Null), &null_part));
 }
 
 /// The first AND child fails, so the second is never evaluated and the
@@ -194,9 +194,9 @@ fn composite_keys_compare_whole() {
 #[test]
 fn short_circuit_counts_only_evaluated_conditions() {
     let r = row(vec![("a", Value::Int(1)), ("b", Value::Int(2))]);
-    let tree = Where::AND(vec![
-        Where::condition("a", EQ, 99),
-        Where::condition("b", EQ, 2),
+    let tree = Where::And(vec![
+        Where::condition("a", Eq, 99),
+        Where::condition("b", Eq, 2),
     ]);
     let mut evaluated = 0;
     assert!(!evaluate(&tree, &r, &mut evaluated));

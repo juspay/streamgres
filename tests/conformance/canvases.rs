@@ -4,7 +4,7 @@
 //! inside the `OR` of one subscription (the group and channel grants of the
 //! participant branch are not modelled by the fixture).
 
-use streamgres::model::Order::{ASC, DESC};
+use streamgres::model::Order::{Asc, Desc};
 use streamgres::model::Value;
 
 use super::world::{ME, World, ops, with};
@@ -120,7 +120,7 @@ fn personal_canvas_folders() {
         .where_is_null("projectId")
         .where_is_null("channelId")
         .eq("createdBy", ME)
-        .order_by("name", ASC);
+        .order_by("name", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+cf-p"]));
     assert_eq!(
         w.insert(
@@ -147,7 +147,7 @@ fn hierarchy_canvases() {
                 .where_is_null("folderId"),
             true,
         )
-        .order_by("updatedAt", DESC),
+        .order_by("updatedAt", Desc),
     );
     assert_eq!(
         w.subscribe("q", &q),
@@ -166,7 +166,7 @@ fn channel_canvas_folders() {
     seed_canvases(&mut w);
     let q = zql("canvas_folders")
         .eq("channelId", "c1")
-        .order_by("name", ASC);
+        .order_by("name", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+cf-c", "q/main+cf-pj2"]));
     assert_eq!(w.delete("canvas_folders", "cf-c"), ops(["q/main-cf-c"]));
 }
@@ -180,7 +180,7 @@ fn project_canvas_folders() {
     let q = zql("canvas_folders")
         .eq("projectId", "p1")
         .where_is_null("channelId")
-        .order_by("name", ASC);
+        .order_by("name", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+cf-pj"]));
 }
 
@@ -200,7 +200,7 @@ fn project_folder_canvases() {
                 .eq("isArchived", false),
             true,
         )
-        .order_by("updatedAt", DESC),
+        .order_by("updatedAt", Desc),
     );
     assert_eq!(w.subscribe("q", &q), ops(["q/main+k5"]));
     assert_eq!(
@@ -224,9 +224,9 @@ fn channel_canvases_paginated() {
                 .eq("isArchived", false),
             true,
         )
-        .order_by("updatedAt", DESC)
-        .order_by("id", DESC)
-        .start(&[("updatedAt", DESC, 1000.into())], false)
+        .order_by("updatedAt", Desc)
+        .order_by("id", Desc)
+        .start(&[("updatedAt", Desc, 1000.into())], false)
         .limit(10)
         .related("participants", same)
         .related("channel", same),
@@ -257,9 +257,9 @@ fn channel_quarto_docs_paginated() {
         zql("canvases")
             .eq("channelId", "c1")
             .eq("docType", "Quarto")
-            .order_by("updatedAt", DESC)
-            .order_by("id", DESC)
-            .start(&[("updatedAt", DESC, 1000.into())], false)
+            .order_by("updatedAt", Desc)
+            .order_by("id", Desc)
+            .start(&[("updatedAt", Desc, 1000.into())], false)
             .limit(10)
             .related("participants", same)
             .related("channel", same),
@@ -289,9 +289,9 @@ fn user_canvases_paginated() {
         visible(zql("canvases"), false)
             .eq("docType", "Canvas")
             .eq("isArchived", false)
-            .order_by("updatedAt", DESC)
-            .order_by("id", DESC)
-            .start(&[("updatedAt", DESC, 1000.into())], true)
+            .order_by("updatedAt", Desc)
+            .order_by("id", Desc)
+            .start(&[("updatedAt", Desc, 1000.into())], true)
             .limit(10)
             .related("participants", same),
     );
@@ -313,8 +313,8 @@ fn user_quarto_docs_paginated() {
     seed_canvases(&mut w);
     let q = with_my_status(
         visible(zql("canvases").eq("docType", "Quarto"), false)
-            .order_by("updatedAt", DESC)
-            .order_by("id", DESC)
+            .order_by("updatedAt", Desc)
+            .order_by("id", Desc)
             .limit(10)
             .related("participants", same),
     );
@@ -358,7 +358,7 @@ fn canvas_comment_threads() {
     seed_canvases(&mut w);
     let q = zql("canvas_comment_threads")
         .eq("canvasId", "k1")
-        .order_by("createdAt", ASC)
+        .order_by("createdAt", Asc)
         .related("initialComment", same);
     assert_eq!(
         w.subscribe("q", &q),
@@ -377,7 +377,7 @@ fn canvas_thread_comments() {
     seed_canvases(&mut w);
     let q = zql("canvas_comments")
         .eq("threadId", "th1")
-        .order_by("createdAt", ASC);
+        .order_by("createdAt", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+cc1", "q/main+cc2"]));
     assert_eq!(
         w.insert("canvas_comments", row!["id" => "cc3", "threadId" => "th1", "canvasId" => "k1", "body" => "third", "isInitial" => false, "createdAt" => 3]),
@@ -426,8 +426,8 @@ fn canvas_versions() {
     let q = zql("canvas_versions")
         .eq("canvasId", "k1")
         .where_exists("canvas", |c| visible(c, true))
-        .order_by("updatedAt", DESC)
-        .order_by("id", DESC);
+        .order_by("updatedAt", Desc)
+        .order_by("id", Desc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/has:canvas+k1", "q/main+kv1", "q/main+kv2"])
@@ -481,7 +481,7 @@ fn collection_subfolders() {
         .eq("rootCollectionId", "col-root")
         .where_is_not_null("parentId")
         .where_is_null("deletedAt")
-        .order_by("createdAt", ASC);
+        .order_by("createdAt", Asc);
     assert_eq!(w.subscribe("q", &q), ops(["q/main+col-sub"]));
     assert_eq!(
         w.insert("collections", row!["id" => "col-sub2", "parentId" => "col-root", "rootCollectionId" => "col-root", "name" => "Specs", "createdAt" => 6]),
@@ -499,7 +499,7 @@ fn collection_items() {
         .eq("collectionId", "col-root")
         .eq("isLatest", true)
         .where_is_null("deletedAt")
-        .order_by("createdAt", ASC)
+        .order_by("createdAt", Asc)
         .related("attachment", |a| {
             a.eq("entityType", "COLLECTION").eq("isDeleted", false)
         });
@@ -523,7 +523,7 @@ fn collection_files_by_root() {
         .eq("rootCollectionId", "col-root")
         .eq("isLatest", true)
         .where_is_null("deletedAt")
-        .order_by("createdAt", ASC)
+        .order_by("createdAt", Asc)
         .related("attachment", |a| a.eq("isDeleted", false));
     assert_eq!(
         w.subscribe("q", &q),
@@ -575,7 +575,7 @@ fn scoped_collections() {
         .where_is_null("parentId")
         .where_is_null("deletedAt")
         .related("permissions", |p| p.eq("userId", ME))
-        .order_by("createdAt", ASC);
+        .order_by("createdAt", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops(["q/main+col-root", "q/permissions+cpm1"])
@@ -599,7 +599,7 @@ fn scoped_collections_with_items() {
         .where_is_null("deletedAt")
         .related("permissions", |p| p.eq("userId", ME))
         .related("allItems", |i| i.eq("isLatest", true))
-        .order_by("createdAt", ASC);
+        .order_by("createdAt", Asc);
     assert_eq!(
         w.subscribe("q", &q),
         ops([
