@@ -43,8 +43,6 @@ pub use row::RowData;
 pub use schema::{Catalog, Collation, ColumnName, DbColumn, DbTable, TableName};
 #[cfg(feature = "internals")]
 pub use row::RowSchema;
-#[cfg(feature = "internals")]
-pub use schema::PutPlan;
 pub use numeric::Numeric;
 pub use time::{Day, Time, Timestamp};
 pub use value::{SharedSet, Value, ValueType};

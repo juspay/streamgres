@@ -1256,7 +1256,6 @@ dependencies = [
  "diesel",
  "fallible-iterator",
  "log",
- "once_cell",
  "pgoutput",
  "pgwire-replication",
  "postgres-protocol",
