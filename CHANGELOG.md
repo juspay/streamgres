@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Removed
+
+- The `server` feature and everything behind it: the sync server, its binaries and its Docker image live on the `main` branch. The library itself is unchanged.
+
 ## 0.1.2
 
 ### Removed
