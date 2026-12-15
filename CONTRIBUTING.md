@@ -32,7 +32,7 @@ Build and test:
 cargo build
 cargo test --all-features            # unit and scenario tests
 cargo clippy --all-targets --all-features -- -D warnings
-cargo run --release --bin bench     # benchmarks
+cargo run --release --features internals --bin bench     # benchmarks
 ```
 
 The tests against a real PostgreSQL run when `STREAMGRES_PG_DSN` is set and

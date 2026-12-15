@@ -53,6 +53,9 @@
 //! The other public modules are the engine's internals, used by the bench and the tests. They are
 //! hidden from these docs and are not part of the supported API.
 
+// Temporary while the dead code the gate exposed is removed, commit by commit.
+#![cfg_attr(not(feature = "internals"), allow(dead_code, unused_imports, clippy::upper_case_acronyms))]
+
 mod cache;
 pub use cache::{
     Column, Config, Error, LoadLive, Op, Param, Row, Rows, Served, SessionError, Sql, Status,
@@ -61,19 +64,15 @@ pub use cache::{
 #[cfg(feature = "diesel")]
 pub mod diesel;
 mod compose;
-#[doc(hidden)]
-pub mod ivm;
-#[doc(hidden)]
-pub mod log;
-#[doc(hidden)]
-pub mod metric;
-#[doc(hidden)]
-pub mod model;
-#[doc(hidden)]
-pub mod parser;
-#[doc(hidden)]
-pub mod shutdown;
-#[doc(hidden)]
-pub mod stats;
-#[doc(hidden)]
-pub mod sync;
+
+// The engine's modules are private, so the compiler reports what the public API never reaches; the `internals` feature opens them to this crate's tests.
+macro_rules! internal {
+    ($($name:ident),*) => {$(
+        #[cfg(feature = "internals")]
+        #[doc(hidden)]
+        pub mod $name;
+        #[cfg(not(feature = "internals"))]
+        mod $name;
+    )*};
+}
+internal!(ivm, log, metric, model, parser, shutdown, stats, sync);

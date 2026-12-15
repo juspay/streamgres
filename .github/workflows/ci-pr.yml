@@ -135,13 +135,14 @@ jobs:
             ../base -> target
 
       - name: Build the benchmark of this branch
-        run: cargo build --release --locked --bin bench
+        run: cargo build --release --locked --features internals --bin bench
 
       - name: Build the benchmark of the base branch
-        # A base branch that still has the `server` feature builds its bench with it.
+        # A base branch builds its bench with whichever of these features it has.
         run: |
           features=""
           if grep -q '^server = ' ../base/Cargo.toml; then features="--features server"; fi
+          if grep -q '^internals = ' ../base/Cargo.toml; then features="--features internals"; fi
           cargo build --release --locked $features --bin bench --manifest-path ../base/Cargo.toml
 
       - name: Run both, alternating, five rounds

@@ -823,30 +823,7 @@ async fn oversized_binds_do_not_bypass_the_unsupported_policy() {
     clean(&dsn, "lib_budget").await;
 }
 
-/// A driver connection reports Postgres's SQLSTATE and a statement
-/// timeout as such, without its message being read.
-#[tokio::test(flavor = "multi_thread")]
-async fn session_errors_keep_their_sqlstate_and_timeouts() {
-    use streamgres::sync::pg::connections::Session;
-    let Some(dsn) = dsn() else { return };
-    let mut client = admin(&dsn).await;
-    let error = Session::query(&mut client, "SELECT 1 / 0", &[])
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(&error, SessionError::Database { code: Some(code), .. } if code == "22012"),
-        "{error:?}"
-    );
-    Session::execute(&mut client, "SET statement_timeout = 50")
-        .await
-        .unwrap();
-    let error = Session::query(&mut client, "SELECT pg_sleep(1)", &[])
-        .await
-        .unwrap_err();
-    assert!(matches!(error, SessionError::Timeout(_)), "{error:?}");
-}
-
-/// A setup check that never completes does not hold `start()` past its start timeout; Streamgres starts with reads going to Postgres.
+/// A setup check that never completes does not hold `start()` past its start timeout; Streamgres starts with reads waiting for the engine.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hung_setup_check_is_bounded_by_the_start_timeout() {
     let Some(dsn) = dsn() else { return };
@@ -862,33 +839,6 @@ async fn a_hung_setup_check_is_bounded_by_the_start_timeout() {
     let lib = started.expect("a start that does not wait for the engine");
     assert!(!lib.status().running);
     lib.shutdown().await;
-}
-
-/// A statement cancelled on request is a cancellation, not a timeout.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_cancelled_statement_is_not_a_timeout() {
-    use streamgres::sync::pg::connections::Session;
-    let Some(dsn) = dsn() else { return };
-    let mut client = admin(&dsn).await;
-    let pid = Session::query(&mut client, "SELECT pg_backend_pid()::int8", &[])
-        .await
-        .unwrap()
-        .int(0, 0)
-        .unwrap()
-        .unwrap();
-    let canceller = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        admin(&dsn)
-            .await
-            .execute("SELECT pg_cancel_backend($1::int4)", &[&(pid as i32)])
-            .await
-            .unwrap();
-    });
-    let error = Session::query(&mut client, "SELECT pg_sleep(5)", &[])
-        .await
-        .unwrap_err();
-    canceller.await.unwrap();
-    assert!(matches!(error, SessionError::Cancelled(_)), "{error:?}");
 }
 
 /// A fallback read that outlasts its timeout is a structured timeout in the public error.

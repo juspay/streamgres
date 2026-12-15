@@ -20,6 +20,8 @@ use tokio::task::{LocalSet, spawn_local};
 use tokio_postgres::{Client, NoTls};
 use streamgres::ivm::{Delta, Engine, Fetch, MultiTableIVM, QueryPart};
 use streamgres::model::*;
+use streamgres::SessionError;
+use streamgres::sync::pg::connections::Session;
 use streamgres::sync::pg::estimate_cache::EstimateCache;
 use streamgres::sync::pg::{PgStorage, PgStream};
 use streamgres::sync::{
@@ -1413,5 +1415,57 @@ fn unchanged_out_of_line_values_are_never_lost() {
             "the held-open read completed the reply"
         );
         cleanup(&dsn, &client, &names).await;
+    });
+}
+
+/// A driver connection reports Postgres's SQLSTATE and a statement
+/// timeout as such, without its message being read.
+#[test]
+fn session_errors_keep_their_sqlstate_and_timeouts() {
+    let Some(dsn) = dsn() else { return };
+    block_on(async {
+        let mut client = admin(&dsn).await;
+        let error = Session::query(&mut client, "SELECT 1 / 0", &[])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, SessionError::Database { code: Some(code), .. } if code == "22012"),
+            "{error:?}"
+        );
+        Session::execute(&mut client, "SET statement_timeout = 50")
+            .await
+            .unwrap();
+        let error = Session::query(&mut client, "SELECT pg_sleep(1)", &[])
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SessionError::Timeout(_)), "{error:?}");
+    });
+}
+
+/// A statement cancelled on request is a cancellation, not a timeout.
+#[test]
+fn a_cancelled_statement_is_not_a_timeout() {
+    let Some(dsn) = dsn() else { return };
+    block_on(async {
+        let mut client = admin(&dsn).await;
+        let pid = Session::query(&mut client, "SELECT pg_backend_pid()::int8", &[])
+            .await
+            .unwrap()
+            .int(0, 0)
+            .unwrap()
+            .unwrap();
+        let canceller = spawn_local(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            admin(&dsn)
+                .await
+                .execute("SELECT pg_cancel_backend($1::int4)", &[&(pid as i32)])
+                .await
+                .unwrap();
+        });
+        let error = Session::query(&mut client, "SELECT pg_sleep(5)", &[])
+            .await
+            .unwrap_err();
+        canceller.await.unwrap();
+        assert!(matches!(error, SessionError::Cancelled(_)), "{error:?}");
     });
 }
