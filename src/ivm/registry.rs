@@ -138,41 +138,11 @@ impl SingleTableIVM {
         (sub, ops)
     }
 
-    /// Edit one condition of a subscription's filter **in place**: the
-    /// stored filter's matching leaves are rewritten and the routing index
-    /// swaps the condition inside this subscription's disjuncts only
-    /// (splitting shared counters correctly) — no DNF re-normalization, no
-    /// unregister/re-register churn.
-    ///
-    /// As with [`SingleTableIVM::replace_query`], the caller owns
-    /// reconciling held rows with the new condition before it returns to
-    /// the runtime: a fetch for what widened in (its pending read keeps
-    /// the subscription from donating a twin snapshot until it lands), a
-    /// prune of what narrowed out in the same call. Unknown subscriptions
-    /// and identical conditions are no-ops.
-    #[cfg(feature = "internals")]
-    pub fn replace_condition(&mut self, sub: SubId, old: &Condition, new: Condition) {
-        let Some(query) = self.select_queries.get_mut(&sub) else {
-            return;
-        };
-        if *old == new {
-            return;
-        }
-        let before = query.clone();
-        query.filter.replace_condition(old, &new);
-        let after = query.clone();
-        self.move_query_key(sub, &before, after);
-        if let Some(table_index) = self.tables.get_mut(&before.table) {
-            table_index.update_condition(sub, old, &new, &mut self.stats);
-        }
-    }
-
     /// Add `value` to the set behind `condition`, a set-valued `IN` leaf of
     /// `sub`'s filter, and file the leaf under it in the index: the O(1)
     /// form of a join edge gaining a value. The stored filter needs no
     /// rewrite, since it holds the same set, and the query's identity does
-    /// not change. As with [`SingleTableIVM::replace_condition`], the
-    /// caller fetches the value's rows in the same call. Reports whether
+    /// not change. The caller fetches the value's rows in the same call. Reports whether
     /// the set changed; a member already present, an unknown
     /// subscription, or a condition that is not set-valued changes
     /// nothing.
@@ -301,49 +271,6 @@ impl SingleTableIVM {
         }
     }
 
-    /// Swap the registered query of `sub` for `select_query`, reindexing
-    /// its routing while leaving its frame tags untouched.
-    ///
-    /// The caller owns keeping held rows consistent with the new filter —
-    /// this is the general reseat seam (for a single value change of a
-    /// set-valued leaf, [`SingleTableIVM::set_insert`] is the cheap edit).
-    /// That must happen before control returns to the runtime: a widened
-    /// filter needs a fetch, whose pending read keeps the subscription
-    /// from donating a twin snapshot until it lands; a narrowed one a
-    /// prune in the same call; a swap both. A registration served from a
-    /// subscription whose filter is ahead of its rows would inherit the
-    /// gap permanently. The table must stay the same (a cross-table swap
-    /// is refused); unknown subscriptions and identical queries are
-    /// no-ops.
-    #[cfg(feature = "internals")]
-    pub fn replace_query(&mut self, sub: SubId, select_query: SingleTableReadQuery) {
-        let Some(existing) = self.select_queries.get_mut(&sub) else {
-            return;
-        };
-        if *existing == select_query || existing.table != select_query.table {
-            return;
-        }
-        let table = select_query.table.clone();
-        let before = existing.clone();
-        *existing = select_query.clone();
-        self.move_query_key(sub, &before, select_query.clone());
-        if let Some(table_index) = self.tables.get_mut(&table) {
-            table_index.unregister(sub);
-        }
-        let dnf = select_query.filter.to_dnf();
-        if !dnf.is_empty() {
-            self.tables
-                .entry(table.clone())
-                .or_default()
-                .register(sub, dnf, &mut self.stats);
-        }
-        if self.tables.get(&table).is_some_and(TableIndex::is_empty) {
-            self.tables.remove(&table);
-        }
-        self.rebuild_window(sub);
-        self.sync_boundary(sub);
-    }
-
     /// Make `sub` a reader of every read `twin` is waiting on: the rows
     /// they bring are the rows `sub` lacks too.
     fn join_reads(&mut self, sub: SubId, twin: SubId) {
@@ -357,24 +284,6 @@ impl SingleTableIVM {
         if joined > 0 {
             *self.pending.entry(sub).or_default() += joined;
         }
-    }
-
-    /// Re-key `sub` in the query-keyed index after its stored query
-    /// changed shape (a swap or a literal in-place edit).
-    #[cfg(feature = "internals")]
-    fn move_query_key(
-        &mut self,
-        sub: SubId,
-        before: &SingleTableReadQuery,
-        after: SingleTableReadQuery,
-    ) {
-        if let Some(twins) = self.by_query.get_mut(before) {
-            twins.remove(&sub);
-            if twins.is_empty() {
-                self.by_query.remove(before);
-            }
-        }
-        self.by_query.entry(after).or_default().insert(sub);
     }
 
     /// Another registered subscription with a structurally identical

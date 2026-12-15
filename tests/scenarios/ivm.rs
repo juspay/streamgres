@@ -1026,116 +1026,6 @@ fn window_refills_when_held_rows_worsen_past_the_frontier() {
     assert_eq!(shown, vec![4, 5], "40 and 50 are the best two in storage");
 }
 
-/// `replace_query` leaves the filter ahead of the held rows until the
-/// caller's fetch lands. A twin registering meanwhile is served what the
-/// subscription holds so far and joins the read, which lands into both.
-#[test]
-fn replaced_query_shares_its_fetch_with_a_twin() {
-    let tickets = table("tickets");
-    let storage = Rc::new(MemoryStorage::new());
-    let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
-    let names = Names::default();
-    let narrow = query(
-        &tickets,
-        Where::condition(
-            "points",
-            ComparisonOperator::In,
-            Value::List(vec![Value::Int(10)]),
-        ),
-    );
-    let wide = query(
-        &tickets,
-        Where::condition(
-            "points",
-            ComparisonOperator::In,
-            Value::List(vec![Value::Int(10), Value::Int(20)]),
-        ),
-    );
-    storage.apply(&insert(&tickets, 1, &[("points", 10.into())]));
-    storage.apply(&insert(&tickets, 2, &[("points", 20.into())]));
-    let snapshot = names.register(&mut ivm, "s", narrow);
-    assert_eq!(snapshot.len(), 1);
-
-    ivm.engine_mut().replace_query(names.id("s"), wide.clone());
-    ivm.engine_mut()
-        .fetch(names.id("s"), "points", &[Value::Int(20)]);
-    let reads = ivm.engine().stats().storage_reads;
-    names.register(&mut ivm, "t", wide);
-    assert_eq!(
-        ivm.engine().stats().snapshots_shared,
-        1,
-        "served from `s` though its read is out"
-    );
-    assert_eq!(
-        ivm.engine().stats().storage_reads,
-        reads,
-        "no read of its own: it joined `s`'s"
-    );
-    assert_eq!(ivm.engine().rows_for(names.id("s")).unwrap().len(), 2);
-    assert_eq!(
-        ivm.engine().rows_for(names.id("t")).unwrap().len(),
-        2,
-        "the fetch landed into both"
-    );
-}
-
-/// `replace_condition` behaves the same: the edit itself re-registers
-/// nothing (only `conditions_replaced` moves); the caller prunes what
-/// narrowed out and fetches what widened in, in the same call; a twin
-/// registering while that fetch is out shares it, and both route on the
-/// edited leaf.
-#[test]
-fn replaced_condition_shares_its_fetch_with_a_twin() {
-    let tickets = table("tickets");
-    let storage = Rc::new(MemoryStorage::new());
-    let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
-    let names = Names::default();
-    let in_points = |points: i64| {
-        Condition::new(
-            "points",
-            ComparisonOperator::In,
-            Value::List(vec![Value::Int(points)]),
-        )
-    };
-    let with = |points: i64| query(&tickets, Where::Condition(in_points(points)));
-    storage.apply(&insert(&tickets, 1, &[("points", 10.into())]));
-    storage.apply(&insert(&tickets, 2, &[("points", 20.into())]));
-    let snapshot = names.register(&mut ivm, "a", with(10));
-    assert_eq!(snapshot.len(), 1);
-
-    let before = ivm.engine().stats().clone();
-    ivm.engine_mut()
-        .replace_condition(names.id("a"), &in_points(10), in_points(20));
-    let after = ivm.engine().stats();
-    assert_eq!(after.disjuncts_registered, before.disjuncts_registered);
-    assert_eq!(after.conditions_indexed, before.conditions_indexed);
-    assert!(after.conditions_replaced > before.conditions_replaced);
-    ivm.engine_mut()
-        .delete_rows(names.id("a"), "points", &[Value::Int(10)]);
-    ivm.engine_mut()
-        .fetch(names.id("a"), "points", &[Value::Int(20)]);
-
-    let reads = ivm.engine().stats().storage_reads;
-    names.register(&mut ivm, "b", with(20));
-    assert_eq!(ivm.engine().stats().snapshots_shared, 1);
-    assert_eq!(ivm.engine().stats().storage_reads, reads);
-    let held = ivm.engine().rows_for(names.id("b")).unwrap();
-    assert_eq!(held.len(), 1, "the landed row and nothing pruned");
-    assert!(held.contains_key(&DataFrameKey::new(pkey(2))));
-    assert_eq!(ivm.engine().rows_for(names.id("a")).unwrap().len(), 1);
-
-    let admitted = insert(&tickets, 3, &[("points", 20.into())]);
-    storage.apply(&admitted);
-    assert_eq!(
-        names.impacted(&ivm.incremental_update(&admitted)),
-        vec!["a", "b"],
-        "the edited IN condition routes new writes"
-    );
-    let ignored = insert(&tickets, 4, &[("points", 10.into())]);
-    storage.apply(&ignored);
-    assert!(ivm.incremental_update(&ignored).is_empty());
-}
-
 /// A read serves the query, not the subscription: identical registrations
 /// arriving while the first one's snapshot read is out issue nothing and
 /// wait on that read, which lands into all of them — each with its own
@@ -1523,9 +1413,7 @@ fn window_refill_reaches_rows_tying_the_frontier() {
     assert_eq!(points_of(&ivm), vec![3, 4]);
 }
 
-/// Disjunct identity is canonical: the same conditions in a different
-/// order, whether written that way or reached by an in-place edit, map to
-/// one shared counter rather than a duplicate.
+/// Disjunct identity is canonical: the same conditions in a different order map to one shared counter rather than a duplicate.
 #[test]
 fn disjuncts_are_canonical_regardless_of_condition_order() {
     let tickets = table("tickets");
@@ -1554,31 +1442,6 @@ fn disjuncts_are_canonical_regardless_of_condition_order() {
         ivm.engine().stats().conditions_indexed,
         links,
         "the reversed filter shares the counter: no new links"
-    );
-
-    let widened = Condition::new(
-        "assigned_to",
-        ComparisonOperator::In,
-        Value::List(vec!["a".into(), "b".into()]),
-    );
-    let Where::Condition(narrow) = mine.clone() else {
-        unreachable!()
-    };
-    ivm.engine_mut()
-        .replace_condition(names.id("ab"), &narrow, widened.clone());
-    let links_after_edit = ivm.engine().stats().conditions_indexed;
-    names.register(
-        &mut ivm,
-        "fresh",
-        query(
-            &tickets,
-            Where::And(vec![Where::Condition(widened), open.clone()]),
-        ),
-    );
-    assert_eq!(
-        ivm.engine().stats().conditions_indexed,
-        links_after_edit,
-        "a fresh registration of the edited shape shares the edited counter"
     );
 }
 

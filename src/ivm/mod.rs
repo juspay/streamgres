@@ -51,8 +51,7 @@
 //!    changes — the join layer's `IN` gaining or losing a value — is
 //!    edited **in place**, in the stored filter and inside this
 //!    subscription's indexed disjuncts alone
-//!    ([`SingleTableIVM::replace_condition`]; shared counters split
-//!    correctly), with no DNF re-normalization. Windowed candidates not
+//!    ([`SingleTableIVM::set_insert`]), with no DNF re-normalization. Windowed candidates not
 //!    already holding the row are additionally checked against the
 //!    window's admission boundary (see the `window` module) — admission
 //!    only, never residence: a held row worsening in place keeps its slot

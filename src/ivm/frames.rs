@@ -443,19 +443,6 @@ impl SingleTableIVM {
         Some(DataFrameOperation::Delete(key.clone(), removed))
     }
 
-    /// Untag every row `sub` holds whose `column` equals one of `values`.
-    /// Returns the `Delete` operations.
-    #[cfg(feature = "internals")]
-    pub fn delete_rows(
-        &mut self,
-        sub: SubId,
-        column: &str,
-        values: &[Value],
-    ) -> Vec<DataFrameOperation> {
-        let ops = self.remove_rows_where(sub, column, values, |_| true);
-        self.gate_window(sub, ops)
-    }
-
     /// Untag every row `sub` holds whose `column` equals one of `values`
     /// and that its filter no longer matches: the prune after a set-valued
     /// leaf lost those values. A row another branch of the filter still

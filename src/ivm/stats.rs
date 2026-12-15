@@ -22,8 +22,7 @@ use std::fmt;
 ///   query.
 /// - `conditions_replaced`: in-place edits of indexed conditions — one per
 ///   value added to or removed from a set-valued `IN` leaf (a join edge
-///   crossing zero), or per disjunct rewritten by `replace_condition` —
-///   the cheap alternative to re-registration.
+///   crossing zero), the cheap alternative to re-registration.
 ///
 /// Write routing:
 /// - `writes_processed`: writes processed by `incremental_update`.
