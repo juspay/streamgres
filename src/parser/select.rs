@@ -19,7 +19,9 @@
 //! not supported.
 
 use super::prepared::{Count, PreparedSelect};
-use super::{Bind, ParseError, Parser, Scope, Tagged, Tok, default_order, lex};
+#[cfg(test)]
+use super::Bind;
+use super::{ParseError, Parser, Scope, Tagged, Tok, default_order, lex};
 use crate::ivm::QueryPart;
 use crate::model::{
     Catalog, ColumnName, ComparisonOperator, Condition, DbColumn, DbTable, Join,
@@ -128,6 +130,7 @@ impl Select {
 }
 
 /// Parses `sql` with its bind parameters against `catalog`.
+#[cfg(test)]
 pub fn parse_select(sql: &str, binds: &[Bind], catalog: &Catalog) -> Result<Select, ParseError> {
     PreparedSelect::parse(sql, catalog)?.bind(binds, catalog)
 }
@@ -138,7 +141,6 @@ impl PreparedSelect {
             tokens: lex(sql)?,
             pos: 0,
             depth: 0,
-            binds: Vec::new(),
         };
         let select = parser.select(catalog)?;
         parser.eat_sym(";");

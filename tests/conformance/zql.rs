@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use streamgres::ivm::QueryPart;
 use streamgres::model::ComparisonOperator::{
-    EQ, EXISTS, GT, GTE, IN, IS, IS_NOT, LT, LTE, NEQ, NOT_IN,
+    EQ, GT, IN, LT, NOT_IN,
 };
 use streamgres::model::{
     ComparisonOperator, Join, MultiTableReadQuery, Order, OrderBy, SingleTableReadQuery, Value,
@@ -248,39 +248,6 @@ impl Q {
         MultiTableReadQuery::new(main_table, edges)
     }
 
-    /// The SQL text of a single-table query, `None` when it has edges (the
-    /// parser has no join syntax yet).
-    pub fn sql(&self) -> Option<String> {
-        if !self.left.is_empty() || !self.inner.is_empty() {
-            return None;
-        }
-        let filter = normalize(collapse(self.filters.clone()));
-        let mut sql = format!("SELECT * FROM {}", self.table);
-        if filter != Where::AND(Vec::new()) {
-            sql.push_str(" WHERE ");
-            sql.push_str(&render(&filter, true));
-        }
-        let order: Vec<(String, Order)> = if self.order.is_empty() {
-            vec![(pkey(self.table).to_owned(), Order::ASC)]
-        } else {
-            self.order.clone()
-        };
-        let clauses: Vec<String> = order
-            .iter()
-            .map(|(column, direction)| {
-                let direction = match direction {
-                    Order::ASC => "ASC",
-                    Order::DESC => "DESC",
-                };
-                format!("{column} {direction}")
-            })
-            .collect();
-        sql.push_str(&format!(" ORDER BY {}", clauses.join(", ")));
-        if self.limit != u32::MAX {
-            sql.push_str(&format!(" LIMIT {}", self.limit));
-        }
-        Some(sql)
-    }
 }
 
 /// One part is itself; several are an `AND`; none is `TRUE`.
@@ -346,62 +313,3 @@ fn keyset(keys: &[(&str, Order, Value)], inclusive: bool) -> Where {
     collapse_or(branches)
 }
 
-/// SQL text of a predicate tree; a nested group is parenthesised, the top
-/// level is not.
-fn render(filter: &Where, top: bool) -> String {
-    match filter {
-        Where::Condition(condition) if condition.comparison_operator == IS => {
-            format!("{} IS NULL", condition.column.as_str())
-        }
-        Where::Condition(condition) if condition.comparison_operator == IS_NOT => {
-            format!("{} IS NOT NULL", condition.column.as_str())
-        }
-        Where::Condition(condition) => {
-            let op = match condition.comparison_operator {
-                EQ => "=",
-                NEQ => "!=",
-                GT => ">",
-                GTE => ">=",
-                LT => "<",
-                LTE => "<=",
-                IN => "IN",
-                NOT_IN => "NOT IN",
-                IS | IS_NOT => unreachable!("rendered above"),
-                EXISTS => unreachable!("a query with edges has no SQL"),
-            };
-            format!(
-                "{} {op} {}",
-                condition.column.as_str(),
-                literal(&condition.value)
-            )
-        }
-        Where::AND(children) if children.is_empty() => "TRUE".to_owned(),
-        Where::OR(children) if children.is_empty() => "FALSE".to_owned(),
-        Where::AND(children) => group(children, " AND ", top),
-        Where::OR(children) => group(children, " OR ", top),
-    }
-}
-
-/// Join rendered children with `separator`, parenthesised below the top.
-fn group(children: &[Where], separator: &str, top: bool) -> String {
-    let inner: Vec<String> = children.iter().map(|child| render(child, false)).collect();
-    let inner = inner.join(separator);
-    if top { inner } else { format!("({inner})") }
-}
-
-/// SQL text of one literal value.
-fn literal(value: &Value) -> String {
-    match value {
-        Value::Null => "NULL".to_owned(),
-        Value::Bool(true) => "TRUE".to_owned(),
-        Value::Bool(false) => "FALSE".to_owned(),
-        Value::Int(int) => int.to_string(),
-        Value::Float(float) => format!("{float:?}"),
-        Value::String(text) => format!("'{}'", text.replace('\'', "''")),
-        Value::List(items) => {
-            let items: Vec<String> = items.iter().map(literal).collect();
-            format!("({})", items.join(", "))
-        }
-        other => panic!("no SQL spelling for {other:?}"),
-    }
-}

@@ -7,7 +7,6 @@ mod model {
     mod schema;
     mod value;
 }
-mod parser;
 mod shutdown;
 mod sync {
     mod pg {

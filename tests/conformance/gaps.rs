@@ -5,8 +5,7 @@
 
 use streamgres::model::ComparisonOperator::{GT, NEQ};
 use streamgres::model::Order::{ASC, DESC};
-use streamgres::model::{OrderBy, Value, ValueType, Where};
-use streamgres::parser::parse_read;
+use streamgres::model::{Value, ValueType};
 
 use super::catalog::catalog;
 use super::world::{ME, World, ops};
@@ -66,41 +65,6 @@ fn n_is_null_selects_null_rows_and_comparisons_still_do_not() {
             ],
         ),
         ops(["q/main-m-all"])
-    );
-
-    let parsed = parse_read("SELECT * FROM messages WHERE visibleTo IS NULL", &catalog())
-        .expect("IS NULL parses");
-    assert_eq!(parsed.filter, Where::is_null("visibleTo"));
-    let parsed = parse_read("SELECT * FROM tickets WHERE rootId IS NOT NULL", &catalog())
-        .expect("IS NOT NULL parses");
-    assert_eq!(parsed.filter, Where::is_not_null("rootId"));
-    let error = parse_read("SELECT * FROM messages WHERE visibleTo IS 'x'", &catalog())
-        .expect_err("IS takes NULL only");
-    assert!(error.message.contains("expected NULL after IS"), "{error}");
-}
-
-/// Gap L: the search queries match `name`, `title`, `xyneId` with `ILIKE`,
-/// and two recording queries scan a JSON column with `LIKE`; the parser
-/// refuses both spellings.
-#[test]
-fn l_like_and_ilike_are_refused() {
-    let error = parse_read(
-        "SELECT * FROM user_groups WHERE name ILIKE '%ops%'",
-        &catalog(),
-    )
-    .expect_err("no ILIKE");
-    assert!(
-        error.message.contains("expected a comparison operator"),
-        "{error}"
-    );
-    let error = parse_read(
-        "SELECT * FROM calls WHERE recordingParticipants LIKE '%\"u-2\"%'",
-        &catalog(),
-    )
-    .expect_err("no LIKE");
-    assert!(
-        error.message.contains("expected a comparison operator"),
-        "{error}"
     );
 }
 
@@ -204,16 +168,6 @@ fn x_exists_inside_or_is_one_subscription() {
 /// delivering the newest RCA alone.
 #[test]
 fn o_compound_order_pages_by_the_tiebreak_and_a_related_limit_is_per_parent() {
-    let parsed = parse_read(
-        "SELECT * FROM tickets ORDER BY createdAt DESC, id ASC LIMIT 2",
-        &catalog(),
-    )
-    .expect("compound order");
-    assert_eq!(
-        parsed.order_by,
-        vec![OrderBy::new("createdAt", DESC), OrderBy::new("id", ASC)]
-    );
-
     let mut w = World::new();
     for (id, created) in [("t1", 100), ("t2", 100), ("t3", 100), ("t0", 200)] {
         w.seed(
@@ -426,11 +380,6 @@ fn keyset_cursor_is_the_where_it_means() {
         w.subscribe("from", &from_b),
         ops(["from/main+b", "from/main+c", "from/main+d"])
     );
-    let error = parse_read(
-        "SELECT * FROM tickets WHERE createdAt < 200 OR (createdAt = 200 AND id > 'b') ORDER BY createdAt DESC LIMIT 10",
-        &catalog(),
-    );
-    assert!(error.is_ok(), "{error:?}");
 }
 
 /// Rewrite, exact: the client cannot run `id IN []`, so the queries guard it

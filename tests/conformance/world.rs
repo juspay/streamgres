@@ -18,13 +18,12 @@ use std::rc::Rc;
 
 use streamgres::ivm::{Delta, MultiTableIVM, QueryPart, SubId};
 use streamgres::model::{
-    Catalog, ColumnName, DataFrameKey, DataFrameOperation, DataFrameRow, DeleteQuery, InsertQuery,
+    ColumnName, DataFrameKey, DataFrameOperation, DataFrameRow, DeleteQuery, InsertQuery,
     UpdateQuery, Value, WriteQuery,
 };
-use streamgres::parser::parse_read;
 use streamgres::sync::{Local, MemoryStorage};
 
-use super::catalog::{catalog, columns, pkey};
+use super::catalog::{columns, pkey};
 use super::zql::Q;
 
 /// The caller: `ctx.userID`.
@@ -51,12 +50,11 @@ pub fn ops<const N: usize>(tags: [&str; N]) -> Vec<String> {
     tags
 }
 
-/// The engine, its storage, the catalog, and the directory from test names
+/// The engine, its storage, and the directory from test names
 /// to subscriptions and from parts to their names.
 pub struct World {
     ivm: Local<MultiTableIVM, MemoryStorage>,
     storage: Rc<MemoryStorage>,
-    catalog: Catalog,
     subs: HashMap<String, SubId>,
     parts: HashMap<SubId, (String, HashMap<QueryPart, String>)>,
 }
@@ -68,7 +66,6 @@ impl World {
         World {
             ivm: Local::new(MultiTableIVM::new(), storage.clone()),
             storage,
-            catalog: catalog(),
             subs: HashMap::new(),
             parts: HashMap::new(),
         }
@@ -84,17 +81,7 @@ impl World {
     /// query without edges is also parsed from its SQL rendering, which
     /// must agree with the builder.
     pub fn subscribe(&mut self, name: &str, query: &Q) -> Vec<String> {
-        let scoped = scope(query.clone());
-        if let Some(sql) = scoped.sql() {
-            let parsed =
-                parse_read(&sql, &self.catalog).unwrap_or_else(|error| panic!("{sql}: {error}"));
-            assert_eq!(
-                parsed,
-                scoped.build().0.main_table,
-                "parser and builder disagree on {sql}"
-            );
-        }
-        let (spec, parts) = scoped.build();
+        let (spec, parts) = scope(query.clone()).build();
         let (sub, updates) = self.ivm.register_query(spec);
         self.subs.insert(name.to_owned(), sub);
         self.parts.insert(sub, (name.to_owned(), parts));

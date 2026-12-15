@@ -466,3 +466,18 @@ fn refuses_what_postgres_would_answer_otherwise() {
         .is_ok()
     );
 }
+
+/// Deep nesting is an error, not a stack overflow, while ordinary nesting parses.
+#[test]
+fn deep_nesting_errors_instead_of_overflowing_the_stack() {
+    let nested = |depth: usize| {
+        format!(
+            "SELECT id FROM orders WHERE {}id = 1{}",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        )
+    };
+    let error = parse(&nested(10_000), &[]).unwrap_err();
+    assert!(error.message.contains("nesting deeper than"), "{error}");
+    assert!(parse(&nested(20), &[]).is_ok());
+}
