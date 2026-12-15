@@ -15,7 +15,7 @@ The library is one call, `load_live`, on SQL and, with the `diesel` feature, on 
 | The seam to the engine: `trait Engine`, `Instance`, the supervisor | `src/cache/engine.rs` | `pub(crate)` |
 | The Postgres engine behind the seam: start, feed, slot, sampling, origin reads | `src/sync/embed.rs` (`PgEngine`) | Private |
 | Diesel adapter: `q.load_live(&sg)` (`.await` it, or `.wait()`), `.with_trace()` | `src/diesel.rs`, `src/diesel/row.rs` | Public as `streamgres::diesel`, behind the `diesel` feature |
-| Ticket desk: a small showcase of the whole API | `examples/ticket-desk` | Example |
+| Ticket desk: a small showcase of the whole API | `demo` | Example |
 
 - The cache reaches the engine only through `trait Engine`. It imports nothing from the engine's threads, feed or storage.
 - The cache uses two pure Postgres helpers: the binary codec (`sync::pg::binary`, for encoding rows) and SQL quoting (`sync::pg::sql`, for the reader check).
@@ -269,7 +269,7 @@ Diesel reads continue to return `QueryResult`. Known SQLSTATE values map to the 
 ## 7. Fallback
 
 - Memory is the only source by default: every answer is a state the cache held exactly, and a query's answers never go back in time. Postgres is at another state, and no position from a Postgres read tells which (visibility order is not commit order, and the write location trails visible commits under asynchronous commit), so the two cannot be mixed safely. A read memory cannot answer waits, then fails: a loading query or an engine not ready waits up to 5 s, then `Error::NotReady`; a read over a budget, a refused query or a value that does not encode is `Error::Unavailable` at once. An engine not ready still checks the statement against the database's catalog first, so an unsupported one is `Error::Unsupported` without waiting.
-- `Config::fallback_to_postgres(true)` gives up that promise for availability: those reads go to Postgres instead of failing, and an answer may then be newer than the next one from memory. Each reason a read cannot come from memory is a defect to drive down, not a reason to fall back (`roadmap.md`).
+- `Config::fallback_to_postgres(true)` gives up that promise for availability: those reads go to Postgres instead of failing, and an answer may then be newer than the next one from memory. Each reason a read cannot come from memory is a defect to drive down, not a reason to fall back.
 - A read of a query whose rows are not exact never goes to Postgres, even with the fallback allowed. A query loading for the first time is waited for, up to `read_wait` (5 s), then the read is `Error::NotReady`. A query settling after a change (a storage read out, such as a `LIMIT` window's refill) answers with its rows as they last were exact: the cache holds its changes back and applies them, in order, once it settles. Past `max_lag` settling, or past the row limit in held-back changes, they are applied and reads wait as for a first load. So a query's answers never go back in time and never show a state that did not exist.
 - With the fallback allowed, Postgres answers every other read memory cannot answer at run time (not ready, budgets, values not yet encodable) over a checkout of Streamgres's pool. At most 8 run at once; a read waits up to 1 s for a turn (else `Error::Busy`) and takes up to 10 s (else `Error::Origin`). The rows are Postgres's own binary bytes.
 - An unsupported statement is always an error and never reaches Postgres; the trace says `Unsupported`.
@@ -291,7 +291,7 @@ Diesel reads continue to return `QueryResult`. Known SQLSTATE values map to the 
 
 - The place of a read is captured with `#[track_caller]` on `load_live`, and the adapter passes on its own caller's place; it appears in the debug log of a read that fell back.
 - A read that falls back is logged at debug level with its query id, place and reason. `Sql` debug output contains only counts.
-- `cargo run --release --example warm_reads -- <dsn> [callers] [seconds] [async|blocking]` measures warm reads through the public API: it warms every query it times until memory answers it, runs concurrent callers that each stop at their own deadline, and reports throughput, p50 and p99 with the share memory answered, so a run that was not warm throughout shows it. Each run creates and owns uniquely named fixtures. Async readers yield periodically between measured reads, and a run fails if any caller records no samples.
+- `cargo run --release --bin warm_reads -- <dsn> [callers] [seconds] [async|blocking]` measures warm reads through the public API: it warms every query it times until memory answers it, runs concurrent callers that each stop at their own deadline, and reports throughput, p50 and p99 with the share memory answered, so a run that was not warm throughout shows it. Each run creates and owns uniquely named fixtures. Async readers yield periodically between measured reads, and a run fails if any caller records no samples.
 
 - Memory hits are counted only after binary encoding. Unsupported and failed demo reads are not labeled as PostgreSQL answers or counted as successful fallbacks.
 
@@ -387,7 +387,7 @@ Left out, for separate PRs:
 
 ## 11. The ticket desk
 
-- A small showcase of the whole API: `nix run .#desk` in `examples/ticket-desk` starts Postgres with the publication through services-flake, then the desk on http://127.0.0.1:8080.
+- A small showcase of the whole API: `nix run .#desk` in `demo` starts Postgres with the publication through services-flake, then the desk on http://127.0.0.1:8080.
 - One `diesel-async` pool for writes, and one `Streamgres` with its own pool and runtime for every read. No libpq.
 - Every `Config` setting is set. The organizations are warmed at start with `.wait()` from a blocking task, and kept with `Ttl::Forever`.
 - Diesel reads: the queue (an enum bind, ordered by priority, `LIMIT`), per-status counts (`COUNT(*)`), a ticket with its agent and its comments with their authors (`LEFT JOIN`). Each is read with `.ttl(..)` and `.with_trace()`.

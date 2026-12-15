@@ -4,8 +4,7 @@
 *.pdb
 
 # Editor / IDE
-.vscode/*
-!.vscode/settings.json
+.vscode/
 .idea/
 *.iml
 *.swp
@@ -24,7 +23,4 @@ Thumbs.db
 .stublibs/
 zigcc
 
-# Paper build logs
-paper/*.log
-results/
 

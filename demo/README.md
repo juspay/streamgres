@@ -4,7 +4,7 @@ A support desk whose every read goes through an embedded Streamgres. Writes go t
 
 ## Run it
 
-From this folder, `examples/ticket-desk`:
+From this folder, `demo`:
 
 ```sh
 nix run .#desk

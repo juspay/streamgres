@@ -1,7 +1,7 @@
 //! Warm reads through the public API under concurrency.
 //!
 //! ```sh
-//! cargo run --release --example warm_reads -- <dsn> [callers] [seconds] [async|blocking]
+//! cargo run --release --bin warm_reads -- <dsn> [callers] [seconds] [async|blocking]
 //! ```
 //!
 //! Creates a schema for each run, warms every query it will time

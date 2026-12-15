@@ -1,5 +1,5 @@
 [workspace]
-members = ["examples/ticket-desk"]
+members = ["demo"]
 
 [package]
 name = "streamgres"
@@ -12,14 +12,13 @@ repository = "https://github.com/juspay/streamgres/tree/streamlib"
 readme = "README.md"
 keywords = ["postgres", "cache", "replication", "diesel", "ivm"]
 categories = ["database", "caching"]
-# What crates.io gets: the source, plus the two files outside src that src reads (the bench's catalog and the unit test's SQL copy).
+# What crates.io gets: the source, plus the file outside src that src reads (the bench's catalog).
 include = [
     "src/**/*",
     "Cargo.toml",
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
-    "scripts/sql/ddl-triggers.sql",
     "tests/conformance/catalog.rs",
 ]
 

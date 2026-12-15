@@ -28,11 +28,11 @@
         };
       in
       {
-        # The desk builds inside the whole workspace, two levels up.
+        # The desk builds inside the whole workspace, one level up.
         packages.ticket-desk = pkgs.rustPlatform.buildRustPackage {
           pname = "ticket-desk"; version = "0.1.0"; doCheck = false; meta.mainProgram = "desk";
-          src = lib.fileset.toSource { root = ../..; fileset = lib.fileset.unions (map (p: ../.. + p) [ "/Cargo.toml" "/Cargo.lock" "/src" "/tests" "/examples" "/scripts/sql" "/README.md" ]); };
-          cargoLock.lockFile = ../../Cargo.lock;
+          src = lib.fileset.toSource { root = ../.; fileset = lib.fileset.unions (map (p: ../. + p) [ "/Cargo.toml" "/Cargo.lock" "/src" "/tests" "/demo" "/README.md" ]); };
+          cargoLock.lockFile = ../Cargo.lock;
           cargoBuildFlags = [ "-p" "ticket-desk" ];
         };
 
