@@ -165,7 +165,10 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
             panic!("expected Streamgres's refusal: {read:?}");
         };
         assert!(
-            matches!(error.downcast_ref::<StreamgresError>(), Some(StreamgresError::Unsupported(_))),
+            matches!(
+                error.downcast_ref::<StreamgresError>(),
+                Some(StreamgresError::Unsupported(_))
+            ),
             "{error}"
         );
     }
@@ -178,10 +181,7 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
             .limit(10)
             .select(Ticket::as_select())
     };
-    let open: Vec<Ticket> = open_for_team(1)
-        .load_live(&lib)
-        .await
-        .expect("first read");
+    let open: Vec<Ticket> = open_for_team(1).load_live(&lib).await.expect("first read");
     assert_eq!(
         open.iter().map(|ticket| ticket.id).collect::<Vec<_>>(),
         vec![1, 4],
@@ -277,12 +277,7 @@ async fn diesel_queries_are_answered_from_memory_and_follow_writes() {
 /// reads go to Postgres while it loads.
 async fn until_memory<U, F>(read: impl Fn() -> F) -> Vec<U>
 where
-    F: std::future::IntoFuture<
-            Output = (
-                diesel::QueryResult<Vec<U>>,
-                Option<streamgres::Trace>,
-            ),
-        >,
+    F: std::future::IntoFuture<Output = (diesel::QueryResult<Vec<U>>, Option<streamgres::Trace>)>,
 {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

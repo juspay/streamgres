@@ -72,7 +72,12 @@ fn int8(rows: &Rows, row: usize, column: usize) -> Option<i64> {
 #[tokio::test(flavor = "current_thread")]
 async fn refreshing_types_works_on_a_current_thread_runtime() {
     let Some(dsn) = dsn() else { return };
-    prepare(&dsn, "lib_refresh", "CREATE TABLE lib_refresh.t (id bigint PRIMARY KEY);").await;
+    prepare(
+        &dsn,
+        "lib_refresh",
+        "CREATE TABLE lib_refresh.t (id bigint PRIMARY KEY);",
+    )
+    .await;
     let lib = Streamgres::start(Config::new(&dsn).schemas(["lib_refresh"]))
         .wait()
         .unwrap();
@@ -158,9 +163,13 @@ async fn custom_type_binds_keep_their_oid_on_the_default_pool() {
          INSERT INTO lib_oid.t VALUES (1, 'open', 'a'), (2, 'closed', 'b');",
     )
     .await;
-    let lib = Streamgres::start(Config::new(&dsn).schemas(["lib_oid"]).fallback_to_postgres(true))
-        .await
-        .expect("start");
+    let lib = Streamgres::start(
+        Config::new(&dsn)
+            .schemas(["lib_oid"])
+            .fallback_to_postgres(true),
+    )
+    .await
+    .expect("start");
     let (state, _) = lib
         .type_oids("state", Some("lib_oid"))
         .expect("the enum's OIDs");

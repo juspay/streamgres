@@ -15,17 +15,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use streamgres::SessionError;
+use streamgres::ivm::{Delta, Engine, Fetch, MultiTableIVM, QueryPart};
+use streamgres::model::*;
+use streamgres::sync::pg::connections::Session;
+use streamgres::sync::pg::{PgStorage, PgStream};
+use streamgres::sync::{Command, Event, Position, Runtime, Service, Storage, SubId, Transaction};
 use tokio::sync::mpsc;
 use tokio::task::{LocalSet, spawn_local};
 use tokio_postgres::{Client, NoTls};
-use streamgres::ivm::{Delta, Engine, Fetch, MultiTableIVM, QueryPart};
-use streamgres::model::*;
-use streamgres::SessionError;
-use streamgres::sync::pg::connections::Session;
-use streamgres::sync::pg::{PgStorage, PgStream};
-use streamgres::sync::{
-    Command, Event, Position, Runtime, Service, Storage, SubId, Transaction,
-};
 
 /// The database under test, if any.
 fn dsn() -> Option<String> {

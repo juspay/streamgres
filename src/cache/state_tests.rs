@@ -218,18 +218,34 @@ fn a_settling_entry_holds_its_changes_back_until_it_settles() {
     let sub = SubId(id);
     state.entries.get_mut(&id).unwrap().sub = Some(sub);
     state.by_sub.insert(sub, id);
-    state.apply(&[change(sub, 1, true), change(sub, 2, true)], &config, &shared.counters);
+    state.apply(
+        &[change(sub, 1, true), change(sub, 2, true)],
+        &config,
+        &shared.counters,
+    );
     state.absorb(Event::Hydrated(vec![sub]), &config, &shared.counters);
     assert_eq!(held(&state, id), vec![1, 2]);
 
     state.absorb(Event::Unsettled(vec![sub]), &config, &shared.counters);
     let generation = state.entries[&id].generation;
-    state.apply(&[change(sub, 1, false), change(sub, 3, true)], &config, &shared.counters);
-    assert_eq!(held(&state, id), vec![1, 2], "reads see the rows as they last were exact");
+    state.apply(
+        &[change(sub, 1, false), change(sub, 3, true)],
+        &config,
+        &shared.counters,
+    );
+    assert_eq!(
+        held(&state, id),
+        vec![1, 2],
+        "reads see the rows as they last were exact"
+    );
     assert_eq!(state.entries[&id].generation, generation);
 
     state.absorb(Event::Hydrated(vec![sub]), &config, &shared.counters);
-    assert_eq!(held(&state, id), vec![2, 3], "settled, the held-back changes apply in order");
+    assert_eq!(
+        held(&state, id),
+        vec![2, 3],
+        "settled, the held-back changes apply in order"
+    );
     assert!(matches!(state.entries[&id].fill, Fill::Ready));
 }
 

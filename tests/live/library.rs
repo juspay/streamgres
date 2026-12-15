@@ -64,7 +64,9 @@ fn oversized() -> String {
 async fn lock(dsn: &str, table: &str) -> tokio_postgres::Client {
     let client = admin(dsn).await;
     client
-        .batch_execute(&format!("BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;"))
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;"
+        ))
         .await
         .expect("lock");
     client
@@ -208,8 +210,16 @@ async fn a_query_is_loaded_kept_current_and_answered_from_memory() {
     let rows = rows.expect("numeric read");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows.columns()[0].type_oid(), 1700, "Postgres's own numeric");
-    assert_eq!(trace.served, Served::Memory, "a numeric column is held exactly: {trace}");
-    assert_eq!(lib.status().fallbacks, 0, "no read of this test reached Postgres");
+    assert_eq!(
+        trace.served,
+        Served::Memory,
+        "a numeric column is held exactly: {trace}"
+    );
+    assert_eq!(
+        lib.status().fallbacks,
+        0,
+        "no read of this test reached Postgres"
+    );
 
     // Other tests in this file run their own engines on the same server.
     let instance = lib.status().slot;
@@ -287,7 +297,9 @@ async fn bind_values_cannot_inject_sql_whatever_the_string_settings() {
     ] {
         server.batch_execute(&statement).await.expect(&statement);
     }
-    let (path, query) = dsn.split_once('?').map_or((dsn.as_str(), ""), |(path, query)| (path, query));
+    let (path, query) = dsn
+        .split_once('?')
+        .map_or((dsn.as_str(), ""), |(path, query)| (path, query));
     let base = path.rsplit_once('/').map_or(path, |(base, _)| base);
     let separator = if query.is_empty() { "" } else { "?" };
     let off = format!("{base}/{database}{separator}{query}");
@@ -303,7 +315,8 @@ async fn bind_values_cannot_inject_sql_whatever_the_string_settings() {
         .expect("prepare");
     let lib = Streamgres::start(Config::new(&off)).await.expect("start");
 
-    let attack = Sql::new("SELECT id FROM t WHERE name = $1").bind(r"x\')) LIMIT 1; COMMIT; DROP TABLE victim; --");
+    let attack = Sql::new("SELECT id FROM t WHERE name = $1")
+        .bind(r"x\')) LIMIT 1; COMMIT; DROP TABLE victim; --");
     let rows = until_memory(&lib, &attack).await;
     assert!(rows.is_empty(), "the payload matched no row");
     let victim: Option<String> = admin(&off)
@@ -316,7 +329,11 @@ async fn bind_values_cannot_inject_sql_whatever_the_string_settings() {
 
     // Backslashes and quotes in a value still match the rows that hold them.
     for (name, id) in [(r"a\b", 1), (r"it's \ fine", 2)] {
-        let rows = until_memory(&lib, &Sql::new("SELECT id FROM t WHERE name = $1").bind(name)).await;
+        let rows = until_memory(
+            &lib,
+            &Sql::new("SELECT id FROM t WHERE name = $1").bind(name),
+        )
+        .await;
         assert_eq!((rows.len(), int8(&rows, 0, 0)), (1, Some(id)), "{name}");
     }
 
@@ -335,9 +352,14 @@ async fn drop_database(server: &tokio_postgres::Client, database: &str) {
             )
             .await
             .expect("drop its slots");
-        match server.batch_execute(&format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)")).await {
+        match server
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"))
+            .await
+        {
             Ok(()) => return,
-            Err(_) if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(200)).await,
+            Err(_) if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(200)).await
+            }
             Err(error) => panic!("dropping {database}: {error}"),
         }
     }
@@ -357,7 +379,11 @@ async fn an_immediate_ttl_frees_the_query() {
     let flags = Sql::new(r#"SELECT "flags"."id", "flags"."name" FROM "lib_ttl"."flags""#);
     let deadline = Instant::now() + Duration::from_secs(10);
     let rows = loop {
-        let (rows, trace) = lib.load_live(flags.clone()).ttl(Ttl::Immediate).with_trace().await;
+        let (rows, trace) = lib
+            .load_live(flags.clone())
+            .ttl(Ttl::Immediate)
+            .with_trace()
+            .await;
         if trace.served == Served::Memory {
             break rows.expect("a read from memory");
         }
@@ -390,12 +416,20 @@ async fn reads_are_traced_and_counted_in_the_status() {
     );
     let (rows, trace) = lib.load_live(codes.clone()).with_trace().await;
     assert_eq!(rows.expect("read").len(), 2);
-    assert_eq!(trace.served, Served::Memory, "the first read waits for the rows: {trace}");
+    assert_eq!(
+        trace.served,
+        Served::Memory,
+        "the first read waits for the rows: {trace}"
+    );
     assert_eq!(trace.rows, 2);
-    let large = Sql::new(r#"SELECT "rates"."id" FROM "lib_inspect"."rates" WHERE "rates"."code" <> $1"#)
-        .bind(oversized());
+    let large =
+        Sql::new(r#"SELECT "rates"."id" FROM "lib_inspect"."rates" WHERE "rates"."code" <> $1"#)
+            .bind(oversized());
     let (rows, trace) = lib.load_live(large).with_trace().await;
-    assert!(matches!(rows, Err(Error::Unavailable(_))), "memory will not answer it, and Postgres is not allowed");
+    assert!(
+        matches!(rows, Err(Error::Unavailable(_))),
+        "memory will not answer it, and Postgres is not allowed"
+    );
     assert_eq!(trace.served, Served::Failed, "{trace}");
     assert!(
         trace
@@ -413,7 +447,10 @@ async fn reads_are_traced_and_counted_in_the_status() {
     assert!(status.running);
     assert!(status.slot.is_some());
     assert!(status.queries >= 1 && status.memory_bytes > 0, "{status:?}");
-    assert!(status.memory_hits >= 2 && status.fallbacks == 0, "{status:?}");
+    assert!(
+        status.memory_hits >= 2 && status.fallbacks == 0,
+        "{status:?}"
+    );
 
     lib.shutdown().await;
     clean(&dsn, "lib_inspect").await;
@@ -490,9 +527,13 @@ async fn cancelled_fallback_keeps_its_concurrency_permit() {
         "CREATE TABLE lib_cancel.t (id bigint PRIMARY KEY, name text);",
     )
     .await;
-    let lib = Streamgres::start(Config::new(&dsn).schemas(["lib_cancel"]).fallback_to_postgres(true))
-        .await
-        .expect("start");
+    let lib = Streamgres::start(
+        Config::new(&dsn)
+            .schemas(["lib_cancel"])
+            .fallback_to_postgres(true),
+    )
+    .await
+    .expect("start");
     let held = lock(&dsn, "lib_cancel.t").await;
     // A read with an oversized bind goes to Postgres, where the lock holds it; eight of them take every fallback turn.
     let fallback = |id: i64| {
@@ -626,7 +667,12 @@ async fn unsupported_policy_does_not_depend_on_engine_readiness() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_waits_no_longer_than_its_read_wait() {
     let Some(dsn) = dsn() else { return };
-    prepare(&dsn, "lib_wait", "CREATE TABLE lib_wait.t (id bigint PRIMARY KEY);").await;
+    prepare(
+        &dsn,
+        "lib_wait",
+        "CREATE TABLE lib_wait.t (id bigint PRIMARY KEY);",
+    )
+    .await;
     // A start timeout of zero keeps the engine from starting, so every read waits.
     let lib = Streamgres::start(
         Config::new(&dsn)
@@ -636,10 +682,19 @@ async fn a_read_waits_no_longer_than_its_read_wait() {
     )
     .await
     .expect("a start that does not wait for the engine");
-    let (read, trace) = lib.load_live(Sql::new("SELECT id FROM lib_wait.t")).with_trace().await;
+    let (read, trace) = lib
+        .load_live(Sql::new("SELECT id FROM lib_wait.t"))
+        .with_trace()
+        .await;
     assert!(matches!(read, Err(Error::NotReady(_))), "{read:?}");
-    assert!(trace.took >= Duration::from_millis(300), "it waited: {trace}");
-    assert!(trace.took < Duration::from_secs(3), "no longer than the read wait: {trace}");
+    assert!(
+        trace.took >= Duration::from_millis(300),
+        "it waited: {trace}"
+    );
+    assert!(
+        trace.took < Duration::from_secs(3),
+        "no longer than the read wait: {trace}"
+    );
     lib.shutdown().await;
     clean(&dsn, "lib_wait").await;
 }
@@ -667,7 +722,11 @@ async fn startup_refuses_a_partial_publication_and_does_not_wait_for_readiness()
         "{:?}",
         partial.err()
     );
-    ddl(&dsn, "ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA lib_ready;").await;
+    ddl(
+        &dsn,
+        "ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA lib_ready;",
+    )
+    .await;
     let config = Config::new(&dsn).schemas(["lib_ready"]);
     let unready = Streamgres::start(config.clone().start_timeout(Duration::ZERO))
         .await
@@ -679,7 +738,10 @@ async fn startup_refuses_a_partial_publication_and_does_not_wait_for_readiness()
     // A start timeout of zero also keeps the engine from starting, so the read waits for it and fails.
     assert!(matches!(read, Err(Error::NotReady(_))), "{read:?}");
     assert_eq!(trace.served, Served::Failed, "{trace}");
-    assert!(trace.took >= Duration::from_secs(5), "the read waited for the engine: {trace}");
+    assert!(
+        trace.took >= Duration::from_secs(5),
+        "the read waited for the engine: {trace}"
+    );
     unready.shutdown().await;
     let lib = Streamgres::start(config)
         .await
@@ -707,8 +769,10 @@ async fn cancelled_queued_fallback_never_executes() {
         .map(|id| {
             let lib = lib.clone();
             tokio::spawn(async move {
-                lib.load_live(Sql::new(format!("SELECT id FROM lib_queue.t WHERE id = {id}")))
-                    .await
+                lib.load_live(Sql::new(format!(
+                    "SELECT id FROM lib_queue.t WHERE id = {id}"
+                )))
+                .await
             })
         })
         .collect();
@@ -726,15 +790,19 @@ async fn cancelled_queued_fallback_never_executes() {
     let _ = queued.await;
     held.batch_execute("ROLLBACK").await.expect("unlock");
     for read in occupied {
-        read.await.expect("read task").expect("a read Postgres answered");
+        read.await
+            .expect("read task")
+            .expect("a read Postgres answered");
     }
     // Eight fresh fallback reads need every turn: a cancelled read that ran would hold one, waiting on its lock.
     let fresh: Vec<_> = (0..8)
         .map(|id| {
             let lib = lib.clone();
             tokio::spawn(async move {
-                lib.load_live(Sql::new(format!("SELECT id FROM lib_queue.v WHERE id = {id}")))
-                    .await
+                lib.load_live(Sql::new(format!(
+                    "SELECT id FROM lib_queue.v WHERE id = {id}"
+                )))
+                .await
             })
         })
         .collect();
@@ -743,7 +811,10 @@ async fn cancelled_queued_fallback_never_executes() {
             .await
             .expect("a fresh read finishes")
             .expect("read task");
-        assert!(read.is_ok(), "a cancelled queued read took a turn: {read:?}");
+        assert!(
+            read.is_ok(),
+            "a cancelled queued read took a turn: {read:?}"
+        );
     }
     other.batch_execute("ROLLBACK").await.expect("unlock");
     lib.shutdown().await;
@@ -767,7 +838,11 @@ async fn blocking_operations_work_on_a_current_thread_runtime() {
     let block = Sql::new("SELECT id FROM lib_block.t");
     let (first, trace) = lib.load_live(block.clone()).with_trace().wait();
     assert_eq!(first.unwrap().len(), 1);
-    assert_eq!(trace.served, Served::Memory, "the first read waits for its rows to load");
+    assert_eq!(
+        trace.served,
+        Served::Memory,
+        "the first read waits for its rows to load"
+    );
     let rows = lib.load_live(block).wait().unwrap();
     assert_eq!(rows.len(), 1);
     lib.shutdown().wait();
@@ -816,7 +891,10 @@ async fn oversized_binds_do_not_bypass_the_unsupported_policy() {
 
     let supported = Sql::new("SELECT id FROM lib_budget.t WHERE name = $1").bind(large.as_str());
     let (read, trace) = lib.load_live(supported).with_trace().await;
-    assert!(matches!(read, Err(Error::Unavailable(_))), "over the budget, and Postgres is not allowed: {read:?}");
+    assert!(
+        matches!(read, Err(Error::Unavailable(_))),
+        "over the budget, and Postgres is not allowed: {read:?}"
+    );
     assert_eq!(trace.served, Served::Failed);
 
     lib.shutdown().await;
@@ -851,9 +929,13 @@ async fn fallback_timeouts_are_structured_in_the_public_error() {
         "CREATE TABLE lib_origin.t (id bigint PRIMARY KEY, name text);",
     )
     .await;
-    let lib = Streamgres::start(Config::new(&dsn).schemas(["lib_origin"]).fallback_to_postgres(true))
-        .await
-        .expect("start");
+    let lib = Streamgres::start(
+        Config::new(&dsn)
+            .schemas(["lib_origin"])
+            .fallback_to_postgres(true),
+    )
+    .await
+    .expect("start");
     let held = lock(&dsn, "lib_origin.t").await;
     let read = lib
         .load_live(Sql::new("SELECT id FROM lib_origin.t WHERE name <> $1").bind(oversized()))

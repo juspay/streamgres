@@ -22,9 +22,9 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
+use super::CatalogVersion;
 use super::Sql;
 use super::rows::Rows;
-use super::CatalogVersion;
 use super::state::{Carried, Phase, Running, Shared};
 use crate::model::{Catalog, MultiTableReadQuery, Position, SubId};
 use crate::shutdown::Shutdown;
@@ -153,7 +153,8 @@ pub(super) fn spawn(shared: Arc<Shared>) -> Option<std::thread::JoinHandle<()>> 
     match spawned {
         Ok(handle) => Some(handle),
         Err(error) => {
-            shared.write().phase = Phase::Down(format!("the engine thread did not start: {error}").into());
+            shared.write().phase =
+                Phase::Down(format!("the engine thread did not start: {error}").into());
             shared.notify();
             None
         }
@@ -194,7 +195,10 @@ fn supervise_with(shared: &Shared, mut run: impl FnMut(&Shared) -> Result<(), En
             let error = outcome
                 .err()
                 .unwrap_or_else(|| EngineError::Retry("the engine stopped".to_owned()));
-            log::warn!("embedded engine down: {}; starting another in {backoff:?}", error.reason());
+            log::warn!(
+                "embedded engine down: {}; starting another in {backoff:?}",
+                error.reason()
+            );
             state.phase = Phase::Down(error);
         }
         shared.notify();
@@ -236,7 +240,10 @@ async fn rehydrate(
     let config = &shared.config;
     let (mut loaded, mut dropped) = (0usize, 0usize);
     for kept in carried {
-        let select = match shared.parsed.get_or_parse(&kept.sql, &kept.binds, &version, catalog) {
+        let select = match shared
+            .parsed
+            .get_or_parse(&kept.sql, &kept.binds, &version, catalog)
+        {
             Ok(select) => select,
             Err(reason) => {
                 log::warn!("a kept query is not loaded again: {reason}");

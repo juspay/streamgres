@@ -73,9 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     .await;
     let cleanup = admin
-        .batch_execute(&format!(
-            "DROP SCHEMA {schema} CASCADE;"
-        ))
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE;"))
         .await;
     if let Err(error) = &cleanup
         && result.is_err()

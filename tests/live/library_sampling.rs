@@ -59,7 +59,10 @@ async fn a_saturated_pool_leaves_warm_queries_in_memory() {
         .expect("lock");
     let holder = {
         let lib = lib.clone();
-        tokio::spawn(async move { lib.load_live(Sql::new("SELECT id FROM lib_sample.slow")).await })
+        tokio::spawn(async move {
+            lib.load_live(Sql::new("SELECT id FROM lib_sample.slow"))
+                .await
+        })
     };
     let unlock = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(4)).await;
@@ -78,9 +81,7 @@ async fn a_saturated_pool_leaves_warm_queries_in_memory() {
 
     lib.shutdown().await;
     client
-        .batch_execute(
-            "DROP SCHEMA lib_sample CASCADE;",
-        )
+        .batch_execute("DROP SCHEMA lib_sample CASCADE;")
         .await
         .expect("clean up");
 }

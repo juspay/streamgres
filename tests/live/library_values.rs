@@ -13,7 +13,9 @@ static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const PUBLICATION: &str = "DO $$ BEGIN CREATE PUBLICATION streamgres; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;";
 
 async fn admin(dsn: &str) -> tokio_postgres::Client {
-    let (client, connection) = tokio_postgres::connect(dsn, tokio_postgres::NoTls).await.expect("connect");
+    let (client, connection) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
+        .await
+        .expect("connect");
     tokio::spawn(connection);
     client
 }
@@ -24,14 +26,20 @@ async fn prepare(dsn: &str, schema: &str, tables: &str) -> Streamgres {
          ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA {schema};"
     );
     admin(dsn).await.batch_execute(&sql).await.expect("prepare");
-    let config = Config::new(dsn).schemas([schema]).start_timeout(Duration::from_secs(10));
+    let config = Config::new(dsn)
+        .schemas([schema])
+        .start_timeout(Duration::from_secs(10));
     Streamgres::start(config).await.expect("start")
 }
 
 async fn clean(lib: Streamgres, dsn: &str, schema: &str) {
     lib.shutdown().await;
     let sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE;");
-    admin(dsn).await.batch_execute(&sql).await.expect("clean up");
+    admin(dsn)
+        .await
+        .batch_execute(&sql)
+        .await
+        .expect("clean up");
 }
 
 // Postgres's binary form of a value, whatever its type: the oracle memory must match.
@@ -50,15 +58,27 @@ type Table = Vec<Vec<Option<Vec<u8>>>>;
 
 // What Postgres itself returns for `sql`, every column in binary.
 async fn postgres(dsn: &str, sql: &str) -> Table {
-    let rows = admin(dsn).await.query(sql, &[]).await.expect("postgres read");
+    let rows = admin(dsn)
+        .await
+        .query(sql, &[])
+        .await
+        .expect("postgres read");
     rows.iter()
-        .map(|row| (0..row.len()).map(|c| row.get::<_, Option<Wire>>(c).map(|wire| wire.0)).collect())
+        .map(|row| {
+            (0..row.len())
+                .map(|c| row.get::<_, Option<Wire>>(c).map(|wire| wire.0))
+                .collect()
+        })
         .collect()
 }
 
 fn table(rows: &Rows) -> Table {
     rows.iter()
-        .map(|row| (0..rows.columns().len()).map(|c| row.bytes(c).map(<[u8]>::to_vec)).collect())
+        .map(|row| {
+            (0..rows.columns().len())
+                .map(|c| row.bytes(c).map(<[u8]>::to_vec))
+                .collect()
+        })
         .collect()
 }
 
@@ -71,7 +91,10 @@ async fn until_memory(lib: &Streamgres, sql: Sql, expected: &Table) {
         if trace.served == Served::Memory && rows == *expected {
             return;
         }
-        assert!(Instant::now() < deadline, "memory never answered as Postgres does: {trace}\n memory  {rows:?}\n postgres {expected:?}");
+        assert!(
+            Instant::now() < deadline,
+            "memory never answered as Postgres does: {trace}\n memory  {rows:?}\n postgres {expected:?}"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -85,7 +108,8 @@ impl Param for Raw {
     }
 }
 
-const NUMERICS: &str = "CREATE TABLE {s}.amounts (id int8 PRIMARY KEY, n numeric(12,2), big numeric);
+const NUMERICS: &str =
+    "CREATE TABLE {s}.amounts (id int8 PRIMARY KEY, n numeric(12,2), big numeric);
      INSERT INTO {s}.amounts VALUES
        (1, 1.10, 123456789012345678901234567890.123456789),
        (2, -0.50, 0.00001000),
@@ -102,7 +126,9 @@ fn numerics(schema: &str) -> String {
 // Scale, NaN and the infinities survive the load and the feed byte for byte.
 #[tokio::test(flavor = "multi_thread")]
 async fn numerics_are_served_as_postgres_sends_them() {
-    let Some(dsn) = support::pg_dsn("values scenario") else { return };
+    let Some(dsn) = support::pg_dsn("values scenario") else {
+        return;
+    };
     let _serial = SERIAL.lock().await;
     let lib = prepare(&dsn, "val_num", &numerics("val_num")).await;
     let sql = "SELECT id, n, big FROM val_num.amounts ORDER BY id";
@@ -116,7 +142,9 @@ async fn numerics_are_served_as_postgres_sends_them() {
 // 0.3 and 0.30000000000000001 are one float but two numerics.
 #[tokio::test(flavor = "multi_thread")]
 async fn numeric_equality_tells_apart_what_a_float_cannot() {
-    let Some(dsn) = support::pg_dsn("values scenario") else { return };
+    let Some(dsn) = support::pg_dsn("values scenario") else {
+        return;
+    };
     let _serial = SERIAL.lock().await;
     let lib = prepare(&dsn, "val_eq", &numerics("val_eq")).await;
     let sql = "SELECT id FROM val_eq.amounts WHERE big = 0.3";
@@ -129,7 +157,9 @@ async fn numeric_equality_tells_apart_what_a_float_cannot() {
 // NaN sorts above every number and the infinities at the ends, as in Postgres.
 #[tokio::test(flavor = "multi_thread")]
 async fn numeric_ranges_and_order_follow_postgres() {
-    let Some(dsn) = support::pg_dsn("values scenario") else { return };
+    let Some(dsn) = support::pg_dsn("values scenario") else {
+        return;
+    };
     let _serial = SERIAL.lock().await;
     let lib = prepare(&dsn, "val_ord", &numerics("val_ord")).await;
     for sql in [
@@ -146,7 +176,9 @@ async fn numeric_ranges_and_order_follow_postgres() {
 // A numeric bind is compared by its value, whatever its scale.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_numeric_bind_compares_by_value() {
-    let Some(dsn) = support::pg_dsn("values scenario") else { return };
+    let Some(dsn) = support::pg_dsn("values scenario") else {
+        return;
+    };
     let _serial = SERIAL.lock().await;
     let lib = prepare(&dsn, "val_bind", &numerics("val_bind")).await;
     let bound = postgres(&dsn, "SELECT 1.1000::numeric").await;
@@ -174,7 +206,8 @@ fn times(schema: &str) -> String {
 
 const FOREIGN_DATES: &str = "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET datestyle = %L', current_database(), 'SQL, DMY');
     EXECUTE format('ALTER DATABASE %I SET timezone = %L', current_database(), 'Asia/Kolkata'); END $$;";
-const OWN_DATES: &str = "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I RESET datestyle', current_database());
+const OWN_DATES: &str =
+    "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I RESET datestyle', current_database());
     EXECUTE format('ALTER DATABASE %I RESET timezone', current_database()); END $$;";
 
 // Every new session of the database writes dates its own way while this lives; the reset runs even when the test fails.
@@ -182,7 +215,11 @@ struct ForeignDates(String);
 
 impl ForeignDates {
     async fn set(dsn: &str) -> Self {
-        admin(dsn).await.batch_execute(FOREIGN_DATES).await.expect("date settings");
+        admin(dsn)
+            .await
+            .batch_execute(FOREIGN_DATES)
+            .await
+            .expect("date settings");
         ForeignDates(dsn.to_owned())
     }
 }
@@ -191,8 +228,17 @@ impl Drop for ForeignDates {
     fn drop(&mut self) {
         let dsn = self.0.clone();
         let reset = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-            runtime.block_on(async { admin(&dsn).await.batch_execute(OWN_DATES).await.expect("reset date settings") });
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            runtime.block_on(async {
+                admin(&dsn)
+                    .await
+                    .batch_execute(OWN_DATES)
+                    .await
+                    .expect("reset date settings")
+            });
         });
         reset.join().expect("reset thread");
     }
@@ -201,7 +247,9 @@ impl Drop for ForeignDates {
 // The infinities, BC, the far future, microseconds and 24:00:00 survive the load and the feed byte for byte, whatever the server's date settings.
 #[tokio::test(flavor = "multi_thread")]
 async fn times_are_served_as_postgres_sends_them() {
-    let Some(dsn) = support::pg_dsn("values scenario") else { return };
+    let Some(dsn) = support::pg_dsn("values scenario") else {
+        return;
+    };
     let _serial = SERIAL.lock().await;
     let _dates = ForeignDates::set(&dsn).await;
     let lib = prepare(&dsn, "val_time", &times("val_time")).await;
@@ -218,7 +266,9 @@ async fn times_are_served_as_postgres_sends_them() {
 // The infinities sort at the ends and 24:00:00 after every other time of day.
 #[tokio::test(flavor = "multi_thread")]
 async fn time_ranges_and_order_follow_postgres() {
-    let Some(dsn) = support::pg_dsn("values scenario") else { return };
+    let Some(dsn) = support::pg_dsn("values scenario") else {
+        return;
+    };
     let _serial = SERIAL.lock().await;
     let lib = prepare(&dsn, "val_tord", &times("val_tord")).await;
     for sql in [
@@ -236,7 +286,9 @@ async fn time_ranges_and_order_follow_postgres() {
 // A bound time compares with a column of its own type, by Postgres's own value.
 #[tokio::test(flavor = "multi_thread")]
 async fn time_binds_compare_by_value() {
-    let Some(dsn) = support::pg_dsn("values scenario") else { return };
+    let Some(dsn) = support::pg_dsn("values scenario") else {
+        return;
+    };
     let _serial = SERIAL.lock().await;
     let lib = prepare(&dsn, "val_tbind", &times("val_tbind")).await;
     let cases = [
@@ -246,9 +298,15 @@ async fn time_binds_compare_by_value() {
         ("t", "'23:59:59.999999'::time", 1083),
     ];
     for (column, value, type_oid) in cases {
-        let bytes = postgres(&dsn, &format!("SELECT {value}")).await[0][0].clone().expect("a value");
+        let bytes = postgres(&dsn, &format!("SELECT {value}")).await[0][0]
+            .clone()
+            .expect("a value");
         let sql = format!("SELECT id FROM val_tbind.events WHERE {column} > $1 ORDER BY id");
-        let expected = postgres(&dsn, &format!("SELECT id FROM val_tbind.events WHERE {column} > {value} ORDER BY id")).await;
+        let expected = postgres(
+            &dsn,
+            &format!("SELECT id FROM val_tbind.events WHERE {column} > {value} ORDER BY id"),
+        )
+        .await;
         until_memory(&lib, Sql::new(sql).bind(Raw(type_oid, bytes)), &expected).await;
     }
     clean(lib, &dsn, "val_tbind").await;
@@ -257,7 +315,9 @@ async fn time_binds_compare_by_value() {
 // A float4 written after the start arrives as its shortest text, which must widen from the float4 it names, not from the nearest float8.
 #[tokio::test(flavor = "multi_thread")]
 async fn floats_are_served_as_postgres_sends_them() {
-    let Some(dsn) = support::pg_dsn("values scenario") else { return };
+    let Some(dsn) = support::pg_dsn("values scenario") else {
+        return;
+    };
     let _serial = SERIAL.lock().await;
     let tables = "CREATE TABLE val_float.points (id int8 PRIMARY KEY, small float4, big float8);
         INSERT INTO val_float.points VALUES (1, 0.1, 0.1), (2, 'NaN', '-Infinity'), (3, 1e-45, 5e-324), (4, -0.0, 1.7976931348623157e308);";
@@ -273,7 +333,9 @@ async fn floats_are_served_as_postgres_sends_them() {
 // A json column is sent as it was written, a jsonb column in its one spelling; both whether the row was loaded or arrived by the feed.
 #[tokio::test(flavor = "multi_thread")]
 async fn json_is_served_as_postgres_sends_it() {
-    let Some(dsn) = support::pg_dsn("values scenario") else { return };
+    let Some(dsn) = support::pg_dsn("values scenario") else {
+        return;
+    };
     let _serial = SERIAL.lock().await;
     let tables = r#"CREATE TABLE val_json.docs (id int8 PRIMARY KEY, j json, b jsonb);
         INSERT INTO val_json.docs VALUES

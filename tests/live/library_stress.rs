@@ -62,7 +62,10 @@ async fn clean(dsn: &str, schema: &str) {
 }
 
 fn group(schema: &str, grp: i64) -> Sql {
-    Sql::new(format!("SELECT id, v FROM {schema}.t WHERE grp = $1 ORDER BY id")).bind(grp)
+    Sql::new(format!(
+        "SELECT id, v FROM {schema}.t WHERE grp = $1 ORDER BY id"
+    ))
+    .bind(grp)
 }
 
 fn int8(rows: &Rows, row: usize, column: usize) -> i64 {
@@ -160,14 +163,21 @@ fn readers(
     threads: usize,
     seen: &Arc<Seen>,
     stop: &Arc<AtomicUsize>,
-) -> (Vec<tokio::task::JoinHandle<()>>, Vec<std::thread::JoinHandle<()>>) {
+) -> (
+    Vec<tokio::task::JoinHandle<()>>,
+    Vec<std::thread::JoinHandle<()>>,
+) {
     let spawned = (0..tasks)
         .map(|task| {
-            let (lib, schema, seen, stop) = (lib.clone(), schema.to_owned(), seen.clone(), stop.clone());
+            let (lib, schema, seen, stop) =
+                (lib.clone(), schema.to_owned(), seen.clone(), stop.clone());
             tokio::spawn(async move {
                 let mut rng = Lcg(task as u64 + 1);
                 while stop.load(Ordering::Relaxed) == 0 {
-                    let (read, trace) = lib.load_live(group(&schema, rng.next(GROUPS))).with_trace().await;
+                    let (read, trace) = lib
+                        .load_live(group(&schema, rng.next(GROUPS)))
+                        .with_trace()
+                        .await;
                     seen.record(read, Some(trace.served));
                     // A memory hit is ready at once and never yields, so the readers give the writer a turn.
                     tokio::task::yield_now().await;
@@ -177,11 +187,15 @@ fn readers(
         .collect();
     let blocking = (0..threads)
         .map(|thread| {
-            let (lib, schema, seen, stop) = (lib.clone(), schema.to_owned(), seen.clone(), stop.clone());
+            let (lib, schema, seen, stop) =
+                (lib.clone(), schema.to_owned(), seen.clone(), stop.clone());
             std::thread::spawn(move || {
                 let mut rng = Lcg(1000 + thread as u64);
                 while stop.load(Ordering::Relaxed) == 0 {
-                    let (read, trace) = lib.load_live(group(&schema, rng.next(GROUPS))).with_trace().wait();
+                    let (read, trace) = lib
+                        .load_live(group(&schema, rng.next(GROUPS)))
+                        .with_trace()
+                        .wait();
                     seen.record(read, Some(trace.served));
                 }
             })
@@ -201,7 +215,10 @@ impl Drop for StopOnDrop {
 
 async fn stop_readers(
     stop: &AtomicUsize,
-    (tasks, threads): (Vec<tokio::task::JoinHandle<()>>, Vec<std::thread::JoinHandle<()>>),
+    (tasks, threads): (
+        Vec<tokio::task::JoinHandle<()>>,
+        Vec<std::thread::JoinHandle<()>>,
+    ),
 ) {
     stop.store(1, Ordering::Relaxed);
     for task in tasks {
@@ -221,7 +238,10 @@ async fn converged(lib: &Streamgres, dsn: &str, schema: &str, limit: Duration) {
     for grp in 0..GROUPS {
         loop {
             let truth: Vec<(i64, i64)> = client
-                .query(&format!("SELECT id, v FROM {schema}.t WHERE grp = $1 ORDER BY id"), &[&grp])
+                .query(
+                    &format!("SELECT id, v FROM {schema}.t WHERE grp = $1 ORDER BY id"),
+                    &[&grp],
+                )
                 .await
                 .unwrap()
                 .iter()
@@ -245,7 +265,12 @@ async fn converged(lib: &Streamgres, dsn: &str, schema: &str, limit: Duration) {
 }
 
 /// Until `done` holds of the status, within `limit`.
-async fn until_status(lib: &Streamgres, limit: Duration, what: &str, done: impl Fn(&streamgres::Status) -> bool) {
+async fn until_status(
+    lib: &Streamgres,
+    limit: Duration,
+    what: &str,
+    done: impl Fn(&streamgres::Status) -> bool,
+) {
     let deadline = Instant::now() + limit;
     while !done(&lib.status()) {
         assert!(Instant::now() < deadline, "{what}: {:?}", lib.status());
@@ -259,7 +284,10 @@ async fn walsender(client: &tokio_postgres::Client, lib: &Streamgres) -> i32 {
     loop {
         if let Some(slot) = lib.status().slot
             && let Some(row) = client
-                .query_opt("SELECT active_pid FROM pg_replication_slots WHERE slot_name = $1", &[&slot])
+                .query_opt(
+                    "SELECT active_pid FROM pg_replication_slots WHERE slot_name = $1",
+                    &[&slot],
+                )
                 .await
                 .unwrap()
             && let Some(pid) = row.get::<_, Option<i32>>(0)
@@ -297,16 +325,35 @@ async fn many_readers_and_a_writer_never_see_a_torn_transaction() {
     }
     let wrote = started.elapsed();
     stop_readers(&stop, handles).await;
-    eprintln!("{} (1500 transfers in {wrote:?})", seen.report("concurrent"));
+    eprintln!(
+        "{} (1500 transfers in {wrote:?})",
+        seen.report("concurrent")
+    );
     eprintln!("status: {:?}", lib.status());
 
-    assert_eq!(seen.errors.load(Ordering::Relaxed), 0, "{}", seen.report("concurrent"));
-    assert_eq!(seen.torn.load(Ordering::Relaxed), 0, "{}", seen.report("concurrent"));
-    assert!(seen.memory.load(Ordering::Relaxed) > 0, "memory never answered");
+    assert_eq!(
+        seen.errors.load(Ordering::Relaxed),
+        0,
+        "{}",
+        seen.report("concurrent")
+    );
+    assert_eq!(
+        seen.torn.load(Ordering::Relaxed),
+        0,
+        "{}",
+        seen.report("concurrent")
+    );
+    assert!(
+        seen.memory.load(Ordering::Relaxed) > 0,
+        "memory never answered"
+    );
     converged(&lib, &dsn, schema, Duration::from_secs(10)).await;
     let status = lib.status();
     assert_eq!(status.queries, GROUPS as usize, "one kept query per group");
-    assert_eq!((status.fallback_errors, status.unsupported, status.restarts), (0, 0, 0));
+    assert_eq!(
+        (status.fallback_errors, status.unsupported, status.restarts),
+        (0, 0, 0)
+    );
     lib.shutdown().await;
     clean(&dsn, schema).await;
 }
@@ -336,8 +383,17 @@ async fn a_new_query_read_by_many_callers_at_once_is_kept_once() {
         assert_eq!(values(&rows).iter().map(|(_, v)| v).sum::<i64>(), GROUP_SUM);
         *served.entry(trace.served).or_insert(0) += 1;
     }
-    eprintln!("64 simultaneous first reads served by: {served:?}; status {:?}", lib.status());
-    until_status(&lib, Duration::from_secs(10), "the query loads once", |status| status.queries == 1).await;
+    eprintln!(
+        "64 simultaneous first reads served by: {served:?}; status {:?}",
+        lib.status()
+    );
+    until_status(
+        &lib,
+        Duration::from_secs(10),
+        "the query loads once",
+        |status| status.queries == 1,
+    )
+    .await;
     lib.shutdown().await;
     clean(&dsn, schema).await;
 }
@@ -374,10 +430,24 @@ async fn killing_the_replication_connection_under_load_restarts_and_reloads() {
     stop_readers(&stop, handles).await;
     eprintln!("{}", seen.report("walsender killed 3 times"));
     eprintln!("status: {:?}", lib.status());
-    assert_eq!(seen.torn.load(Ordering::Relaxed), 0, "{}", seen.report("walsender"));
-    assert_eq!(seen.errors.load(Ordering::Relaxed), 0, "{}", seen.report("walsender"));
+    assert_eq!(
+        seen.torn.load(Ordering::Relaxed),
+        0,
+        "{}",
+        seen.report("walsender")
+    );
+    assert_eq!(
+        seen.errors.load(Ordering::Relaxed),
+        0,
+        "{}",
+        seen.report("walsender")
+    );
     converged(&lib, &dsn, schema, Duration::from_secs(20)).await;
-    assert_eq!(lib.status().queries, GROUPS as usize, "the kept queries were loaded again");
+    assert_eq!(
+        lib.status().queries,
+        GROUPS as usize,
+        "the kept queries were loaded again"
+    );
     lib.shutdown().await;
     clean(&dsn, schema).await;
 }
@@ -414,15 +484,32 @@ async fn dropping_the_slot_restarts_on_a_new_one_and_catches_up() {
     for _ in 0..100 {
         transfer(&client, schema, &mut rng).await;
     }
-    until_status(&lib, Duration::from_secs(30), "a new engine on a new slot", |status| {
-        status.running && status.restarts >= 1 && status.slot.as_deref().is_some_and(|slot| slot != old)
-    })
+    until_status(
+        &lib,
+        Duration::from_secs(30),
+        "a new engine on a new slot",
+        |status| {
+            status.running
+                && status.restarts >= 1
+                && status.slot.as_deref().is_some_and(|slot| slot != old)
+        },
+    )
     .await;
     stop_readers(&stop, handles).await;
     eprintln!("{}", seen.report("slot dropped"));
     eprintln!("status: {:?}", lib.status());
-    assert_eq!(seen.torn.load(Ordering::Relaxed), 0, "{}", seen.report("slot"));
-    assert_eq!(seen.errors.load(Ordering::Relaxed), 0, "{}", seen.report("slot"));
+    assert_eq!(
+        seen.torn.load(Ordering::Relaxed),
+        0,
+        "{}",
+        seen.report("slot")
+    );
+    assert_eq!(
+        seen.errors.load(Ordering::Relaxed),
+        0,
+        "{}",
+        seen.report("slot")
+    );
     converged(&lib, &dsn, schema, Duration::from_secs(20)).await;
     lib.shutdown().await;
     clean(&dsn, schema).await;
@@ -461,7 +548,10 @@ async fn killing_every_streamgres_connection_is_survived() {
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    until_status(&lib, Duration::from_secs(30), "running again", |status| status.running).await;
+    until_status(&lib, Duration::from_secs(30), "running again", |status| {
+        status.running
+    })
+    .await;
     // Fallback reads of a query never seen before need a fresh pool connection.
     let fresh = lib
         .load_live(Sql::new(format!("SELECT count(*) FROM {schema}.t WHERE v >= $1")).bind(0i64))
@@ -470,7 +560,12 @@ async fn killing_every_streamgres_connection_is_survived() {
     eprintln!("{}", seen.report("all connections killed 3 times"));
     eprintln!("fresh read after: {:?}", fresh.as_ref().map(Rows::len));
     eprintln!("status: {:?}", lib.status());
-    assert_eq!(seen.torn.load(Ordering::Relaxed), 0, "{}", seen.report("kill all"));
+    assert_eq!(
+        seen.torn.load(Ordering::Relaxed),
+        0,
+        "{}",
+        seen.report("kill all")
+    );
     converged(&lib, &dsn, schema, Duration::from_secs(20)).await;
     lib.shutdown().await;
     clean(&dsn, schema).await;
@@ -502,11 +597,15 @@ async fn a_postgres_restart_is_survived() {
     assert!(status.success(), "{command} failed");
     // Until Postgres takes connections again.
     let client = loop {
-        if let Ok((client, connection)) = tokio_postgres::connect(&dsn, tokio_postgres::NoTls).await {
+        if let Ok((client, connection)) = tokio_postgres::connect(&dsn, tokio_postgres::NoTls).await
+        {
             tokio::spawn(connection);
             break client;
         }
-        assert!(restarted.elapsed() < Duration::from_secs(60), "Postgres never came back");
+        assert!(
+            restarted.elapsed() < Duration::from_secs(60),
+            "Postgres never came back"
+        );
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
     eprintln!("Postgres back after {:?}", restarted.elapsed());
@@ -515,11 +614,19 @@ async fn a_postgres_restart_is_survived() {
         transfer(&client, schema, &mut rng).await;
     }
     converged(&lib, &dsn, schema, Duration::from_secs(60)).await;
-    eprintln!("memory caught up {:?} after the restart began", restarted.elapsed());
+    eprintln!(
+        "memory caught up {:?} after the restart began",
+        restarted.elapsed()
+    );
     stop_readers(&stop, handles).await;
     eprintln!("{}", seen.report("Postgres restarted"));
     eprintln!("status: {:?}", lib.status());
-    assert_eq!(seen.torn.load(Ordering::Relaxed), 0, "{}", seen.report("restart"));
+    assert_eq!(
+        seen.torn.load(Ordering::Relaxed),
+        0,
+        "{}",
+        seen.report("restart")
+    );
     converged(&lib, &dsn, schema, Duration::from_secs(30)).await;
     lib.shutdown().await;
     clean(&dsn, schema).await;
@@ -531,9 +638,13 @@ async fn shutdown_under_load_hands_reads_to_postgres() {
     let _serial = SERIAL.lock().await;
     let schema = "stress_shutdown";
     prepare(&dsn, schema).await;
-    let lib = Streamgres::start(Config::new(&dsn).schemas([schema]).fallback_to_postgres(true))
-        .await
-        .expect("start");
+    let lib = Streamgres::start(
+        Config::new(&dsn)
+            .schemas([schema])
+            .fallback_to_postgres(true),
+    )
+    .await
+    .expect("start");
     converged(&lib, &dsn, schema, Duration::from_secs(10)).await;
 
     let seen = Arc::new(Seen::default());
@@ -552,10 +663,21 @@ async fn shutdown_under_load_hands_reads_to_postgres() {
     let status = lib.status();
     assert!(!status.running);
     let (read, trace) = lib.load_live(group(schema, 0)).with_trace().await;
-    eprintln!("a read after shutdown: {trace} -> {:?}", read.as_ref().map(Rows::len));
+    eprintln!(
+        "a read after shutdown: {trace} -> {:?}",
+        read.as_ref().map(Rows::len)
+    );
     assert_eq!(trace.served, Served::Postgres);
-    assert_eq!(read.expect("Postgres answers after shutdown").len() as i64, PER_GROUP);
-    assert_eq!(seen.torn.load(Ordering::Relaxed), 0, "{}", seen.report("shutdown"));
+    assert_eq!(
+        read.expect("Postgres answers after shutdown").len() as i64,
+        PER_GROUP
+    );
+    assert_eq!(
+        seen.torn.load(Ordering::Relaxed),
+        0,
+        "{}",
+        seen.report("shutdown")
+    );
     // Shutdown twice is harmless.
     lib.shutdown().await;
     clean(&dsn, schema).await;
@@ -586,7 +708,10 @@ async fn max_memory_evicts_and_reads_stay_correct() {
     }
     let status = lib.status();
     eprintln!("max_memory {limit}: {memory} of 50 reads from memory; status {status:?}");
-    assert!(status.evicted > 0, "nothing evicted under a 16 KiB limit: {status:?}");
+    assert!(
+        status.evicted > 0,
+        "nothing evicted under a 16 KiB limit: {status:?}"
+    );
     assert!(status.memory_bytes <= limit, "{status:?}");
     lib.shutdown().await;
     clean(&dsn, schema).await;
@@ -608,17 +733,41 @@ async fn default_ttl_frees_unread_queries_and_a_read_ttl_overrides_it() {
     for grp in 0..3 {
         lib.load_live(group(schema, grp)).await.expect("read");
     }
-    lib.load_live(group(schema, 9)).ttl(Ttl::Forever).await.expect("read");
-    lib.load_live(group(schema, 8)).ttl(Duration::from_secs(600)).await.expect("read");
-    until_status(&lib, Duration::from_secs(10), "five queries kept", |status| status.queries == 5).await;
+    lib.load_live(group(schema, 9))
+        .ttl(Ttl::Forever)
+        .await
+        .expect("read");
+    lib.load_live(group(schema, 8))
+        .ttl(Duration::from_secs(600))
+        .await
+        .expect("read");
+    until_status(
+        &lib,
+        Duration::from_secs(10),
+        "five queries kept",
+        |status| status.queries == 5,
+    )
+    .await;
     let freed = Instant::now();
-    until_status(&lib, Duration::from_secs(15), "the 1 s default frees three", |status| status.queries == 2).await;
-    eprintln!("default ttl 1 s: unread queries freed after {:?}", freed.elapsed());
+    until_status(
+        &lib,
+        Duration::from_secs(15),
+        "the 1 s default frees three",
+        |status| status.queries == 2,
+    )
+    .await;
+    eprintln!(
+        "default ttl 1 s: unread queries freed after {:?}",
+        freed.elapsed()
+    );
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(lib.status().queries, 2, "Forever and 600 s stay");
     let (_, trace) = lib.load_live(group(schema, 9)).with_trace().await;
     assert_eq!(trace.served, Served::Memory);
-    lib.load_live(group(schema, 1)).ttl(Ttl::Immediate).await.expect("read");
+    lib.load_live(group(schema, 1))
+        .ttl(Ttl::Immediate)
+        .await
+        .expect("read");
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(lib.status().queries, 2, "an Immediate query is freed");
     lib.shutdown().await;
@@ -639,7 +788,11 @@ async fn one_connection_serves_many_concurrent_fallbacks() {
         .map(|n| {
             let lib = lib.clone();
             tokio::spawn(async move {
-                let sql = Sql::new(format!("SELECT id FROM {schema}.t WHERE id >= $1 AND id <= {} ORDER BY id", 2 * n)).bind(n);
+                let sql = Sql::new(format!(
+                    "SELECT id FROM {schema}.t WHERE id >= $1 AND id <= {} ORDER BY id",
+                    2 * n
+                ))
+                .bind(n);
                 lib.load_live(sql).with_trace().await
             })
         })
@@ -647,13 +800,20 @@ async fn one_connection_serves_many_concurrent_fallbacks() {
     let (mut ok, mut busy, mut other) = (0, 0, Vec::new());
     let took = Instant::now();
     for task in tasks {
-        match tokio::time::timeout(Duration::from_secs(30), task).await.expect("no hang").unwrap() {
+        match tokio::time::timeout(Duration::from_secs(30), task)
+            .await
+            .expect("no hang")
+            .unwrap()
+        {
             (Ok(_), _) => ok += 1,
             (Err(Error::Busy), _) => busy += 1,
             (Err(error), trace) => other.push(format!("{error} [{trace}]")),
         }
     }
-    eprintln!("max_connections(1), 32 concurrent first reads in {:?}: {ok} ok, {busy} busy, other {other:?}", took.elapsed());
+    eprintln!(
+        "max_connections(1), 32 concurrent first reads in {:?}: {ok} ok, {busy} busy, other {other:?}",
+        took.elapsed()
+    );
     eprintln!("status: {:?}", lib.status());
     assert!(other.is_empty(), "{other:?}");
     assert!(ok > 0);
@@ -666,8 +826,14 @@ async fn start_fails_clearly_on_a_bad_database_url() {
     let Some(dsn) = dsn() else { return };
     let _serial = SERIAL.lock().await;
     for (what, url) in [
-        ("a closed port", "postgresql://postgres:postgres@127.0.0.1:1/postgres".to_owned()),
-        ("a wrong password", dsn.replace("postgres:postgres@", "postgres:wrong@")),
+        (
+            "a closed port",
+            "postgresql://postgres:postgres@127.0.0.1:1/postgres".to_owned(),
+        ),
+        (
+            "a wrong password",
+            dsn.replace("postgres:postgres@", "postgres:wrong@"),
+        ),
         ("a missing database", format!("{}_missing", dsn)),
         ("not a url", "not a database url".to_owned()),
     ] {
@@ -681,7 +847,11 @@ async fn start_fails_clearly_on_a_bad_database_url() {
         match started {
             Ok(lib) => {
                 let (read, trace) = lib.load_live(Sql::new("SELECT 1")).with_trace().await;
-                eprintln!("{what}: started degraded in {:?}, running={}, a read: {trace} {read:?}", took.elapsed(), lib.status().running);
+                eprintln!(
+                    "{what}: started degraded in {:?}, running={}, a read: {trace} {read:?}",
+                    took.elapsed(),
+                    lib.status().running
+                );
                 // Only a database that may still come up starts degraded.
                 assert_eq!(what, "a closed port", "{what} should fail the start");
                 lib.shutdown().await;
@@ -697,7 +867,10 @@ async fn start_fails_clearly_on_a_bad_database_url() {
                     matches!(&error, Error::Stopped(reason) if reason.contains(expected)),
                     "{what}: {error:?}"
                 );
-                assert!(took.elapsed() < Duration::from_secs(1), "{what} failed fast");
+                assert!(
+                    took.elapsed() < Duration::from_secs(1),
+                    "{what} failed fast"
+                );
             }
         }
     }
@@ -751,19 +924,31 @@ async fn every_bind_type_and_row_accessor_agrees_between_postgres_and_memory() {
     .bind("x")
     .bind(1i64);
     assert!(sql.text().starts_with("SELECT id, a"));
-    let strings = Sql::new(format!("SELECT id FROM {schema}.k WHERE f = $1")).bind(String::from("y"));
+    let strings =
+        Sql::new(format!("SELECT id FROM {schema}.k WHERE f = $1")).bind(String::from("y"));
     let none = Sql::new(format!("SELECT id FROM {schema}.k WHERE id = $1")).bind(99i64);
 
     let (read, trace) = lib.load_live(sql.clone()).with_trace().await;
-    assert_eq!(trace.served, Served::Memory, "the first read waits for its rows: {trace}");
+    assert_eq!(
+        trace.served,
+        Served::Memory,
+        "the first read waits for its rows: {trace}"
+    );
     let rows = read.expect("typed read");
     let names: Vec<&str> = rows.columns().iter().map(|column| column.name()).collect();
     assert_eq!(names, ["id", "a", "b", "c", "d", "e", "f", "g"]);
-    let oids: Vec<u32> = rows.columns().iter().map(|column| column.type_oid()).collect();
+    let oids: Vec<u32> = rows
+        .columns()
+        .iter()
+        .map(|column| column.type_oid())
+        .collect();
     assert_eq!(oids, [20, 21, 23, 700, 701, 16, 25, 25]);
     assert_eq!((rows.len(), rows.is_empty()), (1, false));
     assert!(rows.row(0).unwrap().bytes(7).is_none(), "NULL is None");
-    assert!(rows.row(0).unwrap().bytes(99).is_none(), "a missing column is None");
+    assert!(
+        rows.row(0).unwrap().bytes(99).is_none(),
+        "a missing column is None"
+    );
     assert!(rows.row(1).is_none());
     assert_eq!(rows.iter().len(), 1);
     eprintln!("trace from memory prints: {trace}");
@@ -772,13 +957,25 @@ async fn every_bind_type_and_row_accessor_agrees_between_postgres_and_memory() {
         .collect();
     let direct = admin(&dsn)
         .await
-        .query_one(&format!("SELECT id, a, b, c, d, e, f, g FROM {schema}.k WHERE id = 1"), &[])
+        .query_one(
+            &format!("SELECT id, a, b, c, d, e, f, g FROM {schema}.k WHERE id = 1"),
+            &[],
+        )
         .await
         .unwrap();
-    let postgres: Vec<Option<Vec<u8>>> = (0..direct.len()).map(|c| direct.get::<_, Binary>(c).0).collect();
-    assert_eq!(memory, postgres, "Postgres and memory return the same bytes");
+    let postgres: Vec<Option<Vec<u8>>> = (0..direct.len())
+        .map(|c| direct.get::<_, Binary>(c).0)
+        .collect();
+    assert_eq!(
+        memory, postgres,
+        "Postgres and memory return the same bytes"
+    );
     assert_eq!(lib.load_live(strings).await.unwrap().len(), 1);
     assert!(lib.load_live(none).await.unwrap().is_empty());
     lib.shutdown().await;
-    admin(&dsn).await.batch_execute(&format!("DROP SCHEMA {schema} CASCADE")).await.unwrap();
+    admin(&dsn)
+        .await
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await
+        .unwrap();
 }

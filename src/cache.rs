@@ -229,7 +229,9 @@ impl Cache {
         ttl: Option<Ttl>,
     ) -> Result<Rows, Refusal> {
         if !reader.is_fresh() {
-            return Err(Refusal::NotReady("the reader's authorization check expired".to_owned()));
+            return Err(Refusal::NotReady(
+                "the reader's authorization check expired".to_owned(),
+            ));
         }
         if self.oversized_binds(binds) {
             let admitted = self
@@ -636,7 +638,13 @@ impl Cache {
 
     /// Has the engine keep `select`'s query current, for `ttl` after its
     /// last read.
-    fn subscribe(&self, select: &Select, ttl: Ttl, sql: &str, binds: &[Bind]) -> Result<(), Refusal> {
+    fn subscribe(
+        &self,
+        select: &Select,
+        ttl: Ttl,
+        sql: &str,
+        binds: &[Bind],
+    ) -> Result<(), Refusal> {
         let shared = &self.shared;
         let config = &shared.config;
         if state::entry_metadata_bytes(&select.query) > config.max_entry_bytes.min(config.max_bytes)

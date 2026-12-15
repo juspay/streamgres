@@ -1,6 +1,6 @@
 use streamgres::model::{
-    ComparisonOperator, Condition, DbTable, Order,
-    SingleTableReadQuery, Timestamp, Value, ValueType, Where,
+    ComparisonOperator, Condition, DbTable, Order, SingleTableReadQuery, Timestamp, Value,
+    ValueType, Where,
 };
 use streamgres::sync::pg::sql::*;
 
@@ -244,11 +244,18 @@ fn a_time_condition_compares_the_column_itself() {
     let query = SingleTableReadQuery::new(
         streamgres::model::TableName::from("events"),
         Where::And(vec![
-            Where::condition("createdAt", ComparisonOperator::Gt, Value::Timestamp(Timestamp::INFINITY)),
+            Where::condition(
+                "createdAt",
+                ComparisonOperator::Gt,
+                Value::Timestamp(Timestamp::INFINITY),
+            ),
             Where::Condition(Condition::new(
                 "createdAt",
                 ComparisonOperator::In,
-                Value::List(vec![Value::Timestamp(Timestamp(1_000)), Value::Timestamp(Timestamp(-1))]),
+                Value::List(vec![
+                    Value::Timestamp(Timestamp(1_000)),
+                    Value::Timestamp(Timestamp(-1)),
+                ]),
             )),
         ]),
         OrderBy::new("id", Order::Asc),
@@ -257,10 +264,15 @@ fn a_time_condition_compares_the_column_itself() {
     let sql = select_sql(&query, &table);
     assert!(sql.contains("\"createdAt\" > 'infinity'"), "{sql}");
     assert!(
-        sql.contains("\"createdAt\" IN ('2000-01-01 00:00:00.001+00', '1999-12-31 23:59:59.999999+00')"),
+        sql.contains(
+            "\"createdAt\" IN ('2000-01-01 00:00:00.001+00', '1999-12-31 23:59:59.999999+00')"
+        ),
         "{sql}"
     );
-    assert!(sql.contains("WHEN \"createdAt\" = 'infinity'"), "the projection reads Postgres's integer: {sql}");
+    assert!(
+        sql.contains("WHEN \"createdAt\" = 'infinity'"),
+        "the projection reads Postgres's integer: {sql}"
+    );
 }
 
 #[test]
@@ -325,4 +337,3 @@ fn renders_windows_sets_and_null_semantics() {
         "{sql}"
     );
 }
-

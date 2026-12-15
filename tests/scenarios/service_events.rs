@@ -10,13 +10,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use tokio::sync::mpsc;
-use tokio::task::{LocalSet, spawn_local};
 use streamgres::ivm::MultiTableIVM;
 use streamgres::model::*;
 use streamgres::sync::{
     Command, Event, MemoryStorage, Position, Service, Storage, StorageError, SubId, Transaction,
 };
+use tokio::sync::mpsc;
+use tokio::task::{LocalSet, spawn_local};
 
 /// Run `body` on a current-thread runtime with a local task set (the
 /// driver and its storage are single-threaded).
@@ -107,10 +107,9 @@ fn updates_of(event: &Event) -> &[streamgres::ivm::Delta] {
         Event::Registered { updates, .. }
         | Event::Landed { updates }
         | Event::Committed { updates, .. } => updates,
-        Event::Hydrated(_)
-        | Event::Unsettled(_)
-        | Event::Refused { .. }
-        | Event::Capped { .. } => &[],
+        Event::Hydrated(_) | Event::Unsettled(_) | Event::Refused { .. } | Event::Capped { .. } => {
+            &[]
+        }
     }
 }
 
@@ -541,4 +540,3 @@ fn a_transaction_the_feed_repeats_is_applied_once() {
         );
     });
 }
-

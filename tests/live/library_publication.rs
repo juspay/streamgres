@@ -31,12 +31,21 @@ async fn prepare(dsn: &str, schema: &str, tables: &str, publish: &str) {
 }
 
 async fn start(dsn: &str, schema: &str) -> Result<Streamgres, Error> {
-    Streamgres::start(Config::new(dsn).schemas([schema]).start_timeout(Duration::from_secs(10))).await
+    Streamgres::start(
+        Config::new(dsn)
+            .schemas([schema])
+            .start_timeout(Duration::from_secs(10)),
+    )
+    .await
 }
 
 async fn clean(dsn: &str, schema: &str) {
     let sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE;");
-    admin(dsn).await.batch_execute(&sql).await.expect("clean up");
+    admin(dsn)
+        .await
+        .batch_execute(&sql)
+        .await
+        .expect("clean up");
 }
 
 // Reads until memory answers with `count` rows, for at most ten seconds.
@@ -48,7 +57,10 @@ async fn until_memory_count(lib: &Streamgres, sql: &Sql, count: usize) {
         if trace.served == Served::Memory && rows.len() == count {
             return;
         }
-        assert!(Instant::now() < deadline, "memory never held {count} rows: {trace}");
+        assert!(
+            Instant::now() < deadline,
+            "memory never held {count} rows: {trace}"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -69,7 +81,9 @@ const PARTITIONED: &str = "CREATE TABLE pub_part.orders (id int8, region text, P
 // Without it, changes arrive under the partitions' names and the root's result would never change.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_partitioned_table_needs_publish_via_partition_root() {
-    let Some(dsn) = support::pg_dsn("publication scenario") else { return };
+    let Some(dsn) = support::pg_dsn("publication scenario") else {
+        return;
+    };
     let _serial = SERIAL.lock().await;
     let publish = "ALTER PUBLICATION streamgres SET (publish_via_partition_root = false);
                    ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA pub_part;";
@@ -82,7 +96,9 @@ async fn a_partitioned_table_needs_publish_via_partition_root() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_partitioned_table_follows_writes_through_its_root() {
-    let Some(dsn) = support::pg_dsn("publication scenario") else { return };
+    let Some(dsn) = support::pg_dsn("publication scenario") else {
+        return;
+    };
     let _serial = SERIAL.lock().await;
     let publish = "ALTER PUBLICATION streamgres SET (publish_via_partition_root = true);
                    ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA pub_part;";
@@ -100,7 +116,9 @@ async fn a_partitioned_table_follows_writes_through_its_root() {
 // Postgres never publishes an unlogged table, so it is left out rather than blocking the start.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unlogged_table_is_left_out_and_the_rest_is_served() {
-    let Some(dsn) = support::pg_dsn("publication scenario") else { return };
+    let Some(dsn) = support::pg_dsn("publication scenario") else {
+        return;
+    };
     let _serial = SERIAL.lock().await;
     let tables = "CREATE TABLE pub_unlogged.kept (id int8 PRIMARY KEY);
                   CREATE UNLOGGED TABLE pub_unlogged.scratch (id int8 PRIMARY KEY);
@@ -110,8 +128,13 @@ async fn an_unlogged_table_is_left_out_and_the_rest_is_served() {
     let lib = start(&dsn, "pub_unlogged").await.expect("start");
     until_memory_count(&lib, &Sql::new("SELECT id FROM pub_unlogged.kept"), 1).await;
     // Like a table without a primary key, a left-out table is not one Streamgres knows.
-    let scratch = lib.load_live(Sql::new("SELECT id FROM pub_unlogged.scratch")).await;
-    assert!(matches!(&scratch, Err(Error::Unsupported(reason)) if reason.contains("pub_unlogged.scratch")), "{scratch:?}");
+    let scratch = lib
+        .load_live(Sql::new("SELECT id FROM pub_unlogged.scratch"))
+        .await;
+    assert!(
+        matches!(&scratch, Err(Error::Unsupported(reason)) if reason.contains("pub_unlogged.scratch")),
+        "{scratch:?}"
+    );
     lib.shutdown().await;
     clean(&dsn, "pub_unlogged").await;
 }
@@ -119,10 +142,13 @@ async fn an_unlogged_table_is_left_out_and_the_rest_is_served() {
 // A row filter streams only some rows, so memory would hold a table that is not whole.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_row_filter_is_a_setup_error() {
-    let Some(dsn) = support::pg_dsn("publication scenario") else { return };
+    let Some(dsn) = support::pg_dsn("publication scenario") else {
+        return;
+    };
     let _serial = SERIAL.lock().await;
     let tables = "CREATE TABLE pub_filter.orders (id int8 PRIMARY KEY, status text);";
-    let publish = "ALTER PUBLICATION streamgres ADD TABLE pub_filter.orders WHERE (status <> 'draft');";
+    let publish =
+        "ALTER PUBLICATION streamgres ADD TABLE pub_filter.orders WHERE (status <> 'draft');";
     prepare(&dsn, "pub_filter", tables, publish).await;
     let started = start(&dsn, "pub_filter").await;
     clean(&dsn, "pub_filter").await;
@@ -133,7 +159,9 @@ async fn a_row_filter_is_a_setup_error() {
 // A column list streams only some columns, so the rest would never change in memory.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_column_list_is_a_setup_error() {
-    let Some(dsn) = support::pg_dsn("publication scenario") else { return };
+    let Some(dsn) = support::pg_dsn("publication scenario") else {
+        return;
+    };
     let _serial = SERIAL.lock().await;
     let tables = "CREATE TABLE pub_columns.orders (id int8 PRIMARY KEY, status text, note text);";
     // Postgres allows column lists only in a publication that names its tables one by one.
@@ -143,7 +171,11 @@ async fn a_column_list_is_a_setup_error() {
     let started = start(&dsn, "pub_columns").await;
     clean(&dsn, "pub_columns").await;
     // The other tests add whole schemas, which Postgres refuses beside a column list.
-    admin(&dsn).await.batch_execute("DROP PUBLICATION streamgres;").await.expect("drop");
+    admin(&dsn)
+        .await
+        .batch_execute("DROP PUBLICATION streamgres;")
+        .await
+        .expect("drop");
     let reason = setup_error(started);
     assert!(reason.contains("pub_columns.orders"), "{reason}");
 }

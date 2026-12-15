@@ -14,9 +14,7 @@
 use std::collections::HashMap;
 
 use streamgres::ivm::QueryPart;
-use streamgres::model::ComparisonOperator::{
-    Eq, Gt, In, Lt, NotIn,
-};
+use streamgres::model::ComparisonOperator::{Eq, Gt, In, Lt, NotIn};
 use streamgres::model::{
     ComparisonOperator, Join, MultiTableReadQuery, Order, OrderBy, SingleTableReadQuery, Value,
     Where,
@@ -247,7 +245,6 @@ impl Q {
         }
         MultiTableReadQuery::new(main_table, edges)
     }
-
 }
 
 /// One part is itself; several are an `AND`; none is `TRUE`.
@@ -312,4 +309,3 @@ fn keyset(keys: &[(&str, Order, Value)], inclusive: bool) -> Where {
     }
     collapse_or(branches)
 }
-

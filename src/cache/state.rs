@@ -930,10 +930,9 @@ impl State {
                     .or_default()
                     .insert(key.clone(), row.clone())
             }
-            (DataFrameOperation::Delete(key, _), _) => entry
-                .parts
-                .get_mut(&part)
-                .and_then(|rows| rows.remove(key)),
+            (DataFrameOperation::Delete(key, _), _) => {
+                entry.parts.get_mut(&part).and_then(|rows| rows.remove(key))
+            }
             (DataFrameOperation::Add(..), None) => return,
         };
         if let Some(old) = replaced {

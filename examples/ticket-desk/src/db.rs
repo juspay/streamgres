@@ -31,12 +31,20 @@ diesel::allow_tables_to_appear_in_same_query!(organizations, agents, tickets, co
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, FromSqlRow, AsExpression)]
 #[diesel(sql_type = TicketStatus)]
 #[serde(rename_all = "lowercase")]
-pub enum Status { Open, Pending, Closed }
+pub enum Status {
+    Open,
+    Pending,
+    Closed,
+}
 
 impl Status {
     pub const ALL: [Status; 3] = [Status::Open, Status::Pending, Status::Closed];
     fn label(self) -> &'static [u8] {
-        match self { Status::Open => b"open", Status::Pending => b"pending", Status::Closed => b"closed" }
+        match self {
+            Status::Open => b"open",
+            Status::Pending => b"pending",
+            Status::Closed => b"closed",
+        }
     }
 }
 
@@ -50,25 +58,47 @@ impl ToSql<TicketStatus, Pg> for Status {
 
 impl FromSql<TicketStatus, Pg> for Status {
     fn from_sql(bytes: PgValue<'_>) -> diesel::deserialize::Result<Self> {
-        Status::ALL.into_iter().find(|s| s.label() == bytes.as_bytes()).ok_or_else(|| "an unknown ticket status".into())
+        Status::ALL
+            .into_iter()
+            .find(|s| s.label() == bytes.as_bytes())
+            .ok_or_else(|| "an unknown ticket status".into())
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Queryable, Selectable)]
 #[diesel(table_name = organizations)]
-pub struct Org { pub id: i64, pub name: String }
+pub struct Org {
+    pub id: i64,
+    pub name: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Queryable, Selectable)]
 #[diesel(table_name = agents)]
-pub struct Agent { pub id: i64, pub org_id: i64, pub name: String }
+pub struct Agent {
+    pub id: i64,
+    pub org_id: i64,
+    pub name: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Queryable, Selectable)]
 #[diesel(table_name = tickets)]
-pub struct Ticket { pub id: i64, pub org_id: i64, pub agent_id: Option<i64>, pub title: String, pub status: Status, pub priority: i32 }
+pub struct Ticket {
+    pub id: i64,
+    pub org_id: i64,
+    pub agent_id: Option<i64>,
+    pub title: String,
+    pub status: Status,
+    pub priority: i32,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Queryable, Selectable)]
 #[diesel(table_name = comments)]
-pub struct Comment { pub id: i64, pub ticket_id: i64, pub agent_id: Option<i64>, pub body: String }
+pub struct Comment {
+    pub id: i64,
+    pub ticket_id: i64,
+    pub agent_id: Option<i64>,
+    pub body: String,
+}
 
 /// The tables, created when missing; new rows take ids from the sequences, above the seed's.
 const SCHEMA: &str = "
@@ -98,20 +128,34 @@ FROM generate_series(1, 120, 3) t, generate_series(1, 2) c;";
 /// A pool of the app's own connections, for writes.
 pub async fn pool(database_url: &str) -> Result<Pool, String> {
     let manager = AsyncDieselConnectionManager::<AsyncPgConnection>::new(database_url);
-    bb8::Pool::builder().max_size(4).build(manager).await.map_err(|e| format!("the desk's pool: {e}"))
+    bb8::Pool::builder()
+        .max_size(4)
+        .build(manager)
+        .await
+        .map_err(|e| format!("the desk's pool: {e}"))
 }
 
 /// Creates the tables and, when they are empty, the seed data.
 pub async fn install(pool: &Pool) -> Result<(), String> {
     let mut conn = pool.get().await.map_err(|e| e.to_string())?;
-    conn.batch_execute(SCHEMA).await.map_err(|e| e.to_string())?;
-    let seeded: i64 = organizations::table.count().get_result(&mut conn).await.map_err(|e| e.to_string())?;
-    if seeded == 0 { conn.batch_execute(SEED).await.map_err(|e| e.to_string())?; }
+    conn.batch_execute(SCHEMA)
+        .await
+        .map_err(|e| e.to_string())?;
+    let seeded: i64 = organizations::table
+        .count()
+        .get_result(&mut conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    if seeded == 0 {
+        conn.batch_execute(SEED).await.map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
 async fn conn(pool: &Pool) -> QueryResult<bb8::PooledConnection<'_, AsyncPgConnection>> {
-    pool.get().await.map_err(|e| diesel::result::Error::QueryBuilderError(e.to_string().into()))
+    pool.get()
+        .await
+        .map_err(|e| diesel::result::Error::QueryBuilderError(e.to_string().into()))
 }
 
 fn next_id(sequence: &str) -> diesel::expression::SqlLiteral<Int8> {
@@ -119,23 +163,46 @@ fn next_id(sequence: &str) -> diesel::expression::SqlLiteral<Int8> {
 }
 
 pub async fn create_ticket(pool: &Pool, org: i64, title: &str, priority: i32) -> QueryResult<i64> {
-    let row = (tickets::id.eq(next_id("tickets_id_seq")), tickets::org_id.eq(org), tickets::title.eq(title), tickets::priority.eq(priority));
-    diesel::insert_into(tickets::table).values(row).returning(tickets::id).get_result(&mut conn(pool).await?).await
+    let row = (
+        tickets::id.eq(next_id("tickets_id_seq")),
+        tickets::org_id.eq(org),
+        tickets::title.eq(title),
+        tickets::priority.eq(priority),
+    );
+    diesel::insert_into(tickets::table)
+        .values(row)
+        .returning(tickets::id)
+        .get_result(&mut conn(pool).await?)
+        .await
 }
 
 pub async fn set_status(pool: &Pool, ticket: i64, status: Status) -> QueryResult<usize> {
-    diesel::update(tickets::table.find(ticket)).set(tickets::status.eq(status)).execute(&mut conn(pool).await?).await
+    diesel::update(tickets::table.find(ticket))
+        .set(tickets::status.eq(status))
+        .execute(&mut conn(pool).await?)
+        .await
 }
 
 pub async fn add_comment(pool: &Pool, ticket: i64, body: &str) -> QueryResult<i64> {
-    let row = (comments::id.eq(next_id("comments_id_seq")), comments::ticket_id.eq(ticket), comments::body.eq(body));
-    diesel::insert_into(comments::table).values(row).returning(comments::id).get_result(&mut conn(pool).await?).await
+    let row = (
+        comments::id.eq(next_id("comments_id_seq")),
+        comments::ticket_id.eq(ticket),
+        comments::body.eq(body),
+    );
+    diesel::insert_into(comments::table)
+        .values(row)
+        .returning(comments::id)
+        .get_result(&mut conn(pool).await?)
+        .await
 }
 
 /// One write the background writer makes: a comment every third step, otherwise a status change.
 pub async fn random_write(pool: &Pool, step: u64) -> QueryResult<()> {
     let ticket = 1 + (step * 7919 % 120) as i64;
-    if step.is_multiple_of(3) { add_comment(pool, ticket, "Following up from the writer.").await?; }
-    else { set_status(pool, ticket, Status::ALL[(step / 3 % 3) as usize]).await?; }
+    if step.is_multiple_of(3) {
+        add_comment(pool, ticket, "Following up from the writer.").await?;
+    } else {
+        set_status(pool, ticket, Status::ALL[(step / 3 % 3) as usize]).await?;
+    }
     Ok(())
 }

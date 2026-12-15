@@ -354,8 +354,12 @@ impl Streamgres {
         let fallback = config.fallback;
         let pool = OwnPool::new(&config.pg.dsn, config.max_connections).map_err(Error::Stopped)?;
         // A configuration that can never connect fails the start; a database that is only not up yet does not.
-        if let Ok(Some(reason)) = tokio::time::timeout(config.cache.start_timeout, pool.refused_for_good()).await {
-            return Err(Error::Stopped(format!("cannot connect to Postgres: {reason}")));
+        if let Ok(Some(reason)) =
+            tokio::time::timeout(config.cache.start_timeout, pool.refused_for_good()).await
+        {
+            return Err(Error::Stopped(format!(
+                "cannot connect to Postgres: {reason}"
+            )));
         }
         let connections = Arc::new(OnRuntime {
             connections: Arc::new(pool),
@@ -374,7 +378,9 @@ impl Streamgres {
         match ready {
             Ok(()) => {}
             Err(reason @ Error::NotReady(_)) => {
-                log::warn!("Streamgres started before its engine was ready, reads wait for it: {reason}");
+                log::warn!(
+                    "Streamgres started before its engine was ready, reads wait for it: {reason}"
+                );
             }
             Err(reason) => return Err(reason),
         }
@@ -394,7 +400,8 @@ impl Streamgres {
         };
         let left = deadline.saturating_duration_since(Instant::now());
         if !left.is_zero()
-            && let Ok(Err(reason)) = tokio::time::timeout(left, lib.load_types(left.min(TYPES_TIMEOUT))).await
+            && let Ok(Err(reason)) =
+                tokio::time::timeout(left, lib.load_types(left.min(TYPES_TIMEOUT))).await
         {
             log::warn!("initial type discovery: {reason}");
         }
@@ -714,7 +721,10 @@ impl Streamgres {
         let lib = self.clone();
         let request = sql.clone();
         let outcome = Task::new(
-            self.inner.io.handle().spawn(lib.finish(request, ttl, begun)),
+            self.inner
+                .io
+                .handle()
+                .spawn(lib.finish(request, ttl, begun)),
         )
         .join()
         .await

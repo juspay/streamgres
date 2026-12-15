@@ -53,15 +53,14 @@
 //! The other public modules are the engine's internals, used by the bench and the tests. They are
 //! hidden from these docs and are not part of the supported API.
 
-
 mod cache;
 pub use cache::{
     Column, Config, Error, LoadLive, Op, Param, Row, Rows, Served, SessionError, Sql, Status,
     Streamgres, Trace, Ttl, WithTrace,
 };
+mod compose;
 #[cfg(feature = "diesel")]
 pub mod diesel;
-mod compose;
 
 // The engine's modules are private, so the compiler reports what the public API never reaches; the `internals` feature opens them to this crate's tests.
 macro_rules! internal {

@@ -168,8 +168,6 @@ fn sync_diesel_reads_need_no_runtime() {
 
     lib.shutdown().wait();
     drop(lib);
-    conn.batch_execute(
-        "DROP SCHEMA desk_sync CASCADE;",
-    )
-    .expect("clean up");
+    conn.batch_execute("DROP SCHEMA desk_sync CASCADE;")
+        .expect("clean up");
 }

@@ -42,7 +42,9 @@ static SETUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Runs `sql` as the test's administrator, on a runtime of its own so a
 /// test without one can call it.
 fn admin(dsn: &str, sql: &str) {
-    let _setup = SETUP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _setup = SETUP
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (dsn, sql) = (dsn.to_owned(), sql.to_owned());
     std::thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()
@@ -100,7 +102,9 @@ fn slow(dsn: &str, schema: &str) -> Sql {
                     .expect("connect");
                 tokio::spawn(connection);
                 client
-                    .batch_execute(&format!("BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;"))
+                    .batch_execute(&format!(
+                        "BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;"
+                    ))
                     .await
                     .expect("lock");
                 let _ = locked.send(());
@@ -151,7 +155,12 @@ struct Waited {
 
 /// Checks a slow read: memory answered once the rows loaded, it took its time, and the caller was polled only on wakes.
 fn assert_slept(how: &str, waited: &Waited) {
-    assert_eq!(waited.trace.served, Served::Memory, "{how}: {}", waited.trace);
+    assert_eq!(
+        waited.trace.served,
+        Served::Memory,
+        "{how}: {}",
+        waited.trace
+    );
     assert_eq!(waited.rows.len(), 1, "{how}");
     assert!(waited.took >= SLEEP, "{how}: took {:?}", waited.took);
     assert!(
@@ -164,8 +173,17 @@ fn assert_slept(how: &str, waited: &Waited) {
 
 /// Checks a hit: memory answered on the first poll.
 fn assert_hit(how: &str, waited: &Waited) {
-    assert_eq!(waited.trace.served, Served::Memory, "{how}: {}", waited.trace);
-    assert_eq!(waited.polls, 1, "{how}: a hit polled {} times", waited.polls);
+    assert_eq!(
+        waited.trace.served,
+        Served::Memory,
+        "{how}: {}",
+        waited.trace
+    );
+    assert_eq!(
+        waited.polls, 1,
+        "{how}: a hit polled {} times",
+        waited.polls
+    );
 }
 
 /// How a blocking caller runs a read to completion.
@@ -200,7 +218,10 @@ fn waited(lib: &Streamgres, sql: Sql, drive: Drive) -> Waited {
 fn assert_hits(how: &str, lib: &Streamgres, sql: &Sql, drive: Drive) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while waited(lib, sql.clone(), drive).trace.served != Served::Memory {
-        assert!(Instant::now() < deadline, "{how}: never answered from memory");
+        assert!(
+            Instant::now() < deadline,
+            "{how}: never answered from memory"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
     let mut last = None;
@@ -240,17 +261,39 @@ fn a_plain_thread_sleeps_until_woken() {
     let Some(dsn) = dsn() else { return };
     let schema = "lib_wait_plain";
     let config = prepare(&dsn, schema);
-    assert!(tokio::runtime::Handle::try_current().is_err(), "no runtime here");
+    assert!(
+        tokio::runtime::Handle::try_current().is_err(),
+        "no runtime here"
+    );
     let lib = Streamgres::start(config).wait().expect("start");
 
-    assert_slept(".wait() on a plain thread", &waited(&lib, slow(&dsn, schema), Drive::Wait));
-    assert_slept("own executor on a plain thread", &waited(&lib, slow(&dsn, schema), Drive::Own));
-    assert_hits(".wait() on a plain thread", &lib, &kept(schema), Drive::Wait);
-    assert_hits("own executor on a plain thread", &lib, &kept(schema), Drive::Own);
+    assert_slept(
+        ".wait() on a plain thread",
+        &waited(&lib, slow(&dsn, schema), Drive::Wait),
+    );
+    assert_slept(
+        "own executor on a plain thread",
+        &waited(&lib, slow(&dsn, schema), Drive::Own),
+    );
+    assert_hits(
+        ".wait() on a plain thread",
+        &lib,
+        &kept(schema),
+        Drive::Wait,
+    );
+    assert_hits(
+        "own executor on a plain thread",
+        &lib,
+        &kept(schema),
+        Drive::Own,
+    );
 
     // The public `.wait()` is the same `block_on` over the same future.
     let started = Instant::now();
-    let rows = lib.load_live(slow(&dsn, schema)).wait().expect("waited read");
+    let rows = lib
+        .load_live(slow(&dsn, schema))
+        .wait()
+        .expect("waited read");
     assert_eq!(rows.len(), 1);
     assert!(started.elapsed() >= SLEEP);
 
@@ -278,7 +321,12 @@ async fn wait_on_a_current_thread_runtime_sleeps_and_blocks_only_it() {
         before,
         "the runtime's only thread was blocked, so its other tasks waited"
     );
-    assert_hits(".wait() on a current-thread runtime", &lib, &kept(schema), Drive::Wait);
+    assert_hits(
+        ".wait() on a current-thread runtime",
+        &lib,
+        &kept(schema),
+        Drive::Wait,
+    );
 
     lib.shutdown().wait();
     clean(&dsn, schema);
@@ -311,7 +359,12 @@ async fn wait_on_a_multi_thread_worker_lets_other_tasks_run() {
     let hit_lib = lib.clone();
     let schema_owned = schema.to_owned();
     tokio::spawn(async move {
-        assert_hits(".wait() on a multi-thread worker", &hit_lib, &kept(&schema_owned), Drive::Wait);
+        assert_hits(
+            ".wait() on a multi-thread worker",
+            &hit_lib,
+            &kept(&schema_owned),
+            Drive::Wait,
+        );
     })
     .await
     .expect("hit task");

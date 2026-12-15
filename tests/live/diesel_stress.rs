@@ -63,9 +63,13 @@ async fn prepare(dsn: &str, fallback: bool) -> Streamgres {
         ))
         .await
         .expect("prepare");
-    Streamgres::start(Config::new(dsn).schemas([SCHEMA]).fallback_to_postgres(fallback))
-        .await
-        .expect("start")
+    Streamgres::start(
+        Config::new(dsn)
+            .schemas([SCHEMA])
+            .fallback_to_postgres(fallback),
+    )
+    .await
+    .expect("start")
 }
 
 async fn clean(dsn: &str) {
@@ -130,13 +134,19 @@ impl Seen {
         match read {
             Ok(items) => {
                 let sum: i64 = items.iter().map(|item| item.v).sum();
-                if items.len() as i64 != PER_GROUP || sum != GROUP_SUM || items.iter().any(|item| item.grp != grp) {
+                if items.len() as i64 != PER_GROUP
+                    || sum != GROUP_SUM
+                    || items.iter().any(|item| item.grp != grp)
+                {
                     self.torn.fetch_add(1, Ordering::Relaxed);
                 }
             }
             Err(error) => {
                 self.errors.fetch_add(1, Ordering::Relaxed);
-                self.first_error.lock().unwrap().get_or_insert_with(|| error.to_string());
+                self.first_error
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(|| error.to_string());
             }
         }
     }
@@ -153,10 +163,19 @@ impl Seen {
     }
 }
 
-type Handles = (Vec<tokio::task::JoinHandle<()>>, Vec<std::thread::JoinHandle<()>>);
+type Handles = (
+    Vec<tokio::task::JoinHandle<()>>,
+    Vec<std::thread::JoinHandle<()>>,
+);
 
 /// Async Diesel readers and synchronous `.wait()` threads, until `stop`.
-fn readers(lib: &Streamgres, tasks: usize, threads: usize, seen: &Arc<Seen>, stop: &Arc<AtomicBool>) -> Handles {
+fn readers(
+    lib: &Streamgres,
+    tasks: usize,
+    threads: usize,
+    seen: &Arc<Seen>,
+    stop: &Arc<AtomicBool>,
+) -> Handles {
     let spawned = (0..tasks)
         .map(|task| {
             let (lib, seen, stop) = (lib.clone(), seen.clone(), stop.clone());
@@ -179,7 +198,11 @@ fn readers(lib: &Streamgres, tasks: usize, threads: usize, seen: &Arc<Seen>, sto
                 let mut rng = Lcg(1000 + thread as u64);
                 while !stop.load(Ordering::Relaxed) {
                     let grp = rng.next(GROUPS);
-                    let (read, trace) = of_group(grp).load_live::<Item>(&lib).ttl(Ttl::Forever).with_trace().wait();
+                    let (read, trace) = of_group(grp)
+                        .load_live::<Item>(&lib)
+                        .ttl(Ttl::Forever)
+                        .with_trace()
+                        .wait();
                     seen.record(grp, read, trace.map(|trace| trace.served));
                 }
             })
@@ -216,18 +239,28 @@ async fn converged(lib: &Streamgres, dsn: &str, limit: Duration) {
     for grp in 0..GROUPS {
         loop {
             let truth: Vec<Item> = client
-                .query(&format!("SELECT id, grp, v FROM {SCHEMA}.t WHERE grp = $1 ORDER BY id"), &[&grp])
+                .query(
+                    &format!("SELECT id, grp, v FROM {SCHEMA}.t WHERE grp = $1 ORDER BY id"),
+                    &[&grp],
+                )
                 .await
                 .unwrap()
                 .iter()
-                .map(|row| Item { id: row.get(0), grp: row.get(1), v: row.get(2) })
+                .map(|row| Item {
+                    id: row.get(0),
+                    grp: row.get(1),
+                    v: row.get(2),
+                })
                 .collect();
             let (read, trace) = of_group(grp).load_live::<Item>(lib).with_trace().await;
             let served = trace.map(|trace| trace.served);
             if served == Some(Served::Memory) && read.as_ref().is_ok_and(|items| *items == truth) {
                 break;
             }
-            assert!(Instant::now() < deadline, "group {grp} never converged: {served:?}");
+            assert!(
+                Instant::now() < deadline,
+                "group {grp} never converged: {served:?}"
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
@@ -250,8 +283,18 @@ async fn diesel_readers_and_a_writer_never_see_a_torn_transaction() {
     stop_readers(&stop, handles).await;
     eprintln!("{}", seen.report("diesel concurrent"));
     eprintln!("status: {:?}", lib.status());
-    assert_eq!(seen.errors.load(Ordering::Relaxed), 0, "{}", seen.report("diesel"));
-    assert_eq!(seen.torn.load(Ordering::Relaxed), 0, "{}", seen.report("diesel"));
+    assert_eq!(
+        seen.errors.load(Ordering::Relaxed),
+        0,
+        "{}",
+        seen.report("diesel")
+    );
+    assert_eq!(
+        seen.torn.load(Ordering::Relaxed),
+        0,
+        "{}",
+        seen.report("diesel")
+    );
     assert!(seen.memory.load(Ordering::Relaxed) > 0);
     converged(&lib, &dsn, Duration::from_secs(10)).await;
     lib.shutdown().await;
@@ -277,7 +320,10 @@ async fn diesel_reads_survive_killed_connections() {
         let deadline = Instant::now() + Duration::from_secs(20);
         let pid = loop {
             let pid: Option<i32> = client
-                .query_opt("SELECT active_pid FROM pg_replication_slots WHERE slot_name = $1", &[&slot])
+                .query_opt(
+                    "SELECT active_pid FROM pg_replication_slots WHERE slot_name = $1",
+                    &[&slot],
+                )
                 .await
                 .unwrap()
                 .and_then(|row| row.get(0));
@@ -287,7 +333,10 @@ async fn diesel_reads_survive_killed_connections() {
             assert!(Instant::now() < deadline, "no active slot");
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
-        client.execute("SELECT pg_terminate_backend($1)", &[&pid]).await.unwrap();
+        client
+            .execute("SELECT pg_terminate_backend($1)", &[&pid])
+            .await
+            .unwrap();
         for _ in 0..50 {
             transfer(&client, &mut rng).await;
         }
@@ -310,7 +359,12 @@ async fn diesel_reads_survive_killed_connections() {
     stop_readers(&stop, handles).await;
     eprintln!("{}", seen.report("diesel with killed connections"));
     eprintln!("status: {:?}", lib.status());
-    assert_eq!(seen.torn.load(Ordering::Relaxed), 0, "{}", seen.report("diesel kill"));
+    assert_eq!(
+        seen.torn.load(Ordering::Relaxed),
+        0,
+        "{}",
+        seen.report("diesel kill")
+    );
     converged(&lib, &dsn, Duration::from_secs(20)).await;
     lib.shutdown().await;
     clean(&dsn).await;
@@ -328,7 +382,9 @@ async fn diesel_shutdown_under_load_hands_reads_to_postgres() {
     let handles = readers(&lib, 16, 2, &seen, &stop);
     tokio::time::sleep(Duration::from_millis(300)).await;
     let took = Instant::now();
-    tokio::time::timeout(Duration::from_secs(30), lib.shutdown()).await.expect("shutdown finishes");
+    tokio::time::timeout(Duration::from_secs(30), lib.shutdown())
+        .await
+        .expect("shutdown finishes");
     eprintln!("diesel shutdown under load took {:?}", took.elapsed());
     tokio::time::sleep(Duration::from_millis(300)).await;
     stop_readers(&stop, handles).await;
@@ -336,7 +392,10 @@ async fn diesel_shutdown_under_load_hands_reads_to_postgres() {
     let (read, trace) = of_group(0).load_live::<Item>(&lib).with_trace().await;
     assert_eq!(trace.expect("a trace").served, Served::Postgres);
     assert_eq!(read.expect("Postgres answers").len() as i64, PER_GROUP);
-    let waited: Vec<Item> = of_group(1).load_live(&lib).wait().expect("a waited read after shutdown");
+    let waited: Vec<Item> = of_group(1)
+        .load_live(&lib)
+        .wait()
+        .expect("a waited read after shutdown");
     assert_eq!(waited.len() as i64, PER_GROUP);
     assert_eq!(seen.torn.load(Ordering::Relaxed), 0);
     clean(&dsn).await;

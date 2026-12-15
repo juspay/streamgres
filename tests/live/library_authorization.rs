@@ -72,9 +72,7 @@ async fn cached_reads_follow_database_local_revocation() {
     }
     lib.shutdown().await;
     admin
-        .batch_execute(&format!(
-            "DROP SCHEMA {schema} CASCADE; DROP ROLE {role};"
-        ))
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE; DROP ROLE {role};"))
         .await
         .expect("cleanup");
 }

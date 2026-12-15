@@ -21,22 +21,43 @@ use crate::reads::{Failure, Read};
 
 /// Everything a request needs: Streamgres for reads, the app's pool for writes, and the background writer's switch.
 #[derive(Clone)]
-pub struct App { pub sg: Streamgres, pool: Pool, writer: Arc<(AtomicBool, AtomicU64)> }
+pub struct App {
+    pub sg: Streamgres,
+    pool: Pool,
+    writer: Arc<(AtomicBool, AtomicU64)>,
+}
 
 impl App {
     /// Installs the tables, starts Streamgres with every setting spelled out, and warms the organizations.
     pub async fn start(database_url: &str) -> Result<App, String> {
         let pool = db::pool(database_url).await?;
         db::install(&pool).await?;
-        let config = Config::new(database_url).schemas(["public"]).max_connections(4).max_memory(64 << 20)
-            .default_ttl(Duration::from_secs(300)).start_timeout(Duration::from_secs(20));
-        let sg = Streamgres::start(config).await.map_err(|e| format!("Streamgres: {e}"))?;
+        let config = Config::new(database_url)
+            .schemas(["public"])
+            .max_connections(4)
+            .max_memory(64 << 20)
+            .default_ttl(Duration::from_secs(300))
+            .start_timeout(Duration::from_secs(20));
+        let sg = Streamgres::start(config)
+            .await
+            .map_err(|e| format!("Streamgres: {e}"))?;
         let warm = sg.clone();
         // A blocking caller ends the same read with `.wait()` instead of `.await`.
-        let orgs = tokio::task::spawn_blocking(move || reads::orgs_query().load_live::<db::Org>(&warm).ttl(Ttl::Forever).wait())
-            .await.map_err(|e| e.to_string())?.map_err(|e| format!("warming the organizations: {e}"))?;
+        let orgs = tokio::task::spawn_blocking(move || {
+            reads::orgs_query()
+                .load_live::<db::Org>(&warm)
+                .ttl(Ttl::Forever)
+                .wait()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("warming the organizations: {e}"))?;
         println!("Streamgres started; {} organizations warmed", orgs.len());
-        let app = App { sg, pool, writer: Arc::default() };
+        let app = App {
+            sg,
+            pool,
+            writer: Arc::default(),
+        };
         tokio::spawn(app.clone().write_in_background());
         Ok(app)
     }
@@ -79,7 +100,10 @@ impl App {
         let mut ticker = tokio::time::interval(Duration::from_millis(300));
         loop {
             ticker.tick().await;
-            if self.writer.0.load(Relaxed) && let Err(e) = db::random_write(&self.pool, self.writer.1.fetch_add(1, Relaxed)).await {
+            if self.writer.0.load(Relaxed)
+                && let Err(e) =
+                    db::random_write(&self.pool, self.writer.1.fetch_add(1, Relaxed)).await
+            {
                 eprintln!("the writer: {e}");
             }
         }
@@ -89,25 +113,49 @@ impl App {
 /// Serves the desk on `listener` until Ctrl-C, then shuts Streamgres down.
 pub async fn serve(database_url: &str, listener: tokio::net::TcpListener) -> Result<(), String> {
     let app = App::start(database_url).await?;
-    println!("the desk is on http://{}", listener.local_addr().map_err(|e| e.to_string())?);
-    let stop = async { let _ = tokio::signal::ctrl_c().await; };
-    axum::serve(listener, app.clone().router()).with_graceful_shutdown(stop).await.map_err(|e| e.to_string())?;
+    println!(
+        "the desk is on http://{}",
+        listener.local_addr().map_err(|e| e.to_string())?
+    );
+    let stop = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    axum::serve(listener, app.clone().router())
+        .with_graceful_shutdown(stop)
+        .await
+        .map_err(|e| e.to_string())?;
     app.shutdown().await;
     Ok(())
 }
 
 #[derive(Deserialize)]
-struct QueueParams { status: Option<Status> }
+struct QueueParams {
+    status: Option<Status>,
+}
 #[derive(Deserialize)]
-struct NewTicket { org: i64, title: String, priority: Option<i32> }
+struct NewTicket {
+    org: i64,
+    title: String,
+    priority: Option<i32>,
+}
 #[derive(Deserialize)]
-struct NewStatus { status: Status }
+struct NewStatus {
+    status: Status,
+}
 #[derive(Deserialize)]
-struct NewComment { body: String }
+struct NewComment {
+    body: String,
+}
 #[derive(Deserialize)]
-struct RawSql { sql: String, #[serde(default)] params: Vec<Value> }
+struct RawSql {
+    sql: String,
+    #[serde(default)]
+    params: Vec<Value>,
+}
 #[derive(Deserialize)]
-struct WriterSwitch { on: bool }
+struct WriterSwitch {
+    on: bool,
+}
 
 fn respond<T: Serialize>(read: Read<T>) -> Response {
     read.map_or_else(failed, |answer| Json(answer).into_response())
@@ -124,11 +172,24 @@ fn failed(f: Failure) -> Response {
 }
 
 fn written(result: diesel::QueryResult<Value>) -> Response {
-    result.map_or_else(|e| failed(Failure { kind: "write", message: e.to_string(), trace: None }), |v| Json(v).into_response())
+    result.map_or_else(
+        |e| {
+            failed(Failure {
+                kind: "write",
+                message: e.to_string(),
+                trace: None,
+            })
+        },
+        |v| Json(v).into_response(),
+    )
 }
 
 /// Writes the status to Postgres, then reports how long it took to show in memory.
-async fn set_status(State(a): State<App>, Path(id): Path<i64>, Json(n): Json<NewStatus>) -> Response {
+async fn set_status(
+    State(a): State<App>,
+    Path(id): Path<i64>,
+    Json(n): Json<NewStatus>,
+) -> Response {
     if let Err(e) = db::set_status(&a.pool, id, n.status).await {
         return written(Err(e));
     }
