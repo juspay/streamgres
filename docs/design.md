@@ -38,6 +38,16 @@ Every query read through Streamgres becomes a live result in memory. Postgres's 
 - Memory answers only while it is within `max_lag` of where Postgres was a moment ago, sampled apart from the feed.
 - A write costs the queries it matches, not the number of queries kept.
 
+## One position
+
+The runtime (`sync::runtime`) is a pure state machine: no I/O and no clock, so any interleaving of reads and writes replays in a test.
+
+- The engine sits at one position, the commit of the last write routed into it.
+- A storage read is positioned at its snapshot, at or below the engine, never above, because storage serves only snapshots the feed has already passed (`Storage::advance`).
+- When a read returns, every delivered write past its snapshot that touches its rows is applied first: a delete, or a new image failing the read's filter, drops the row; a new image passing it replaces the row. What is left is exactly what the engine's position implies, and the engine adopts it without comparing anything.
+- Delivered writes are kept down to the floor, the lowest position a read can still be at, which the storage reports and each read in flight holds.
+- A read that cannot run yet is parked and handed out again when the stream next moves. A read that can never succeed is refused, and its subscriptions are told why.
+
 ## Rows and changes
 
 - A row's identity is its primary key alone. Each table has one shared frame holding every row once, tagged with the queries that hold it.

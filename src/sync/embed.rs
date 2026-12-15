@@ -1,18 +1,4 @@
-//! The Postgres engine as the cache runs it inside an application
-//! ([`crate::cache::Engine`]).
-//!
-//! An instance streams from a replication slot of its own, reads its
-//! snapshots and hydrations over a small pool, and runs its service on a
-//! single-threaded runtime on the supervisor's thread, with a small
-//! runtime of its own for storage reads, so the host needs no runtime of
-//! any kind. While it runs, a connection of its own samples where the
-//! source's WAL is, apart from the feed, so the cache can tell how fresh
-//! the engine is. When the instance ends it stops its feed and drops its
-//! slot.
-//!
-//! Fallback reads, reader checks, catalog and type queries use exclusive
-//! checkouts of Streamgres's own pool. WAL sampling, replication, snapshot
-//! exporters and slot lifecycle operations use the direct endpoint.
+//! The Postgres engine the cache runs inside an application, needing no runtime from the host and dropping its slot when it ends.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -44,8 +30,7 @@ const SAMPLE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Where the engine streams from and how it reads.
 #[derive(Clone)]
 pub struct PgConfig {
-    /// The database: its replication feed, its snapshots, and the origin
-    /// reads.
+    /// The database: its replication feed, its snapshots and the origin reads.
     pub dsn: String,
     /// The publication the feed streams.
     pub publication: String,
@@ -57,8 +42,7 @@ pub struct PgConfig {
     pub read_timeout: Duration,
     /// How often the engine takes a fresh read snapshot.
     pub snapshot_rotation: Duration,
-    /// Replication slots of this kind left inactive this long are dropped
-    /// when an instance starts (PostgreSQL 17 and later); zero keeps them.
+    /// How long a slot of this kind may sit inactive before an instance starting drops it, on Postgres 17 and later; zero keeps them.
     pub slot_cleanup_age: Duration,
 }
 
@@ -77,9 +61,7 @@ impl std::fmt::Debug for PgConfig {
     }
 }
 
-/// What `dsn` names, never the string itself: its user, hosts, ports and
-/// database as Postgres's client parses them. A password, in whatever form
-/// the DSN gives it, is never printed; neither is a DSN that does not parse.
+/// What `dsn` names, its user, hosts, ports and database, never its password nor a DSN that does not parse.
 fn redacted(dsn: &str) -> String {
     let Ok(config) = dsn.parse::<tokio_postgres::Config>() else {
         return "<a DSN that does not parse>".to_owned();
@@ -109,8 +91,7 @@ fn redacted(dsn: &str) -> String {
 }
 
 impl PgConfig {
-    /// The defaults for the database at `dsn`, streaming publication
-    /// `streamgres` of schema `public`.
+    /// The defaults for the database at `dsn`, streaming publication `streamgres` of schema `public`.
     pub fn new(dsn: impl Into<String>) -> Self {
         PgConfig {
             dsn: dsn.into(),
@@ -169,8 +150,7 @@ impl PgEngine {
         }
     }
 
-    /// Brings an instance up: checks the publication, loads the catalog and the table shapes,
-    /// starts the feed and the service, and starts sampling the source.
+    /// Brings an instance up: the publication checked, the catalog loaded, the feed and service started, and the source sampled.
     async fn start(
         &self,
         reads: tokio::runtime::Handle,
@@ -213,8 +193,7 @@ impl PgEngine {
             ..
         } = started;
         let (samples, source) = mpsc::unbounded_channel();
-        // Its own connection to the source, so a saturated pool cannot
-        // starve the freshness samples and push every read to the fallback.
+        // A connection of its own, so a saturated pool cannot starve the freshness samples and send every read to the fallback.
         let sampler: Arc<dyn Connections> = Arc::new(
             connections::OwnPool::new(&config.dsn, 1)
                 .map_err(|error| format!("the sampling connection: {error}"))?,
@@ -323,8 +302,7 @@ impl Engine for PgEngine {
         let origin = self.origin.clone();
         Box::pin(async move {
             let started = Instant::now();
-            // Keep this permit until the whole database task has returned,
-            // even if the application drops its awaiter.
+            // Holds this permit until the database task returns, even if the application drops its awaiter.
             origin
                 .run_with_session_reuse(timeout, reuse_session, move |client| {
                     Box::pin(async move {
@@ -436,17 +414,13 @@ impl Engine for PgEngine {
     }
 }
 
-/// The ordinary SQL connections. Work is spawned on Streamgres's runtime,
-/// so caller cancellation does not release a fallback's concurrency
-/// permit while its query is still running.
+/// The ordinary SQL connections, whose work runs on Streamgres's runtime so a cancelled caller never frees a permit while its query still runs.
 struct Origin {
     connections: Arc<dyn Connections>,
     runtime: tokio::runtime::Handle,
 }
 impl Origin {
-    /// Runs `work` on a checkout within `timeout`. The deadline is a
-    /// [`SessionError::Timeout`] and a failed checkout or task an `Other`;
-    /// `work`'s own error is returned as it is.
+    /// Runs `work` on a checkout within `timeout`, a missed deadline being [`SessionError::Timeout`] and `work`'s own error returned as it is.
     async fn run<T: Send + 'static, E: From<SessionError> + Send + 'static>(
         self: Arc<Self>,
         timeout: Duration,
@@ -492,8 +466,7 @@ impl Origin {
     }
 }
 
-/// Restricts fallback to statements that cannot end the protective
-/// transaction. PostgreSQL enforces read-only execution inside it.
+/// Allows only statements that cannot end the read-only transaction the fallback runs in.
 fn is_read_statement(mut sql: &str) -> bool {
     loop {
         sql = sql.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '(');
@@ -645,10 +618,7 @@ fn encode_rows(raw: connections::RawRows) -> Rows {
     Rows::from_parts(columns, buffer, cells)
 }
 
-/// The written end, not the insert end: the insert end can sit past a page header the feed never reaches on an idle database.
-/// Samples where the source's WAL is every [`SAMPLE_EVERY`], apart from
-/// the feed, with the instant before each round trip (so network delay
-/// never looks fresh), until the connection fails or nobody listens.
+/// Samples the source's written WAL end every [`SAMPLE_EVERY`], timed from before each round trip so network delay never looks fresh.
 async fn sample_source(
     connections: Arc<dyn Connections>,
     samples: mpsc::UnboundedSender<(Position, Instant)>,

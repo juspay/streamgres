@@ -1,8 +1,4 @@
-//! The synchronous driver: for storage that answers at once (the
-//! in-process [`super::MemoryStorage`]), every read the runtime hands out
-//! is run inline and landed before the call returns, so registration and
-//! routing keep the plain call-and-return shape of the engine itself.
-//! This is the driver the test suites, the demo and the benchmark use.
+//! The synchronous driver for storage that answers at once, landing every read before each call returns; tests and the benchmark use it.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -16,11 +12,7 @@ use crate::ivm::{Delta, Engine};
 use crate::model::frame::SharedRow;
 use crate::model::{Position, SubId, WriteQuery};
 
-/// A runtime over an engine and an immediately-answering storage.
-///
-/// - `clock`: the driver's own write counter, the location every routed
-///   write is committed at; the storage is advanced to it after each
-///   write, so its reads are positioned exactly there.
+/// A runtime over an engine and an immediately answering storage, where `clock` counts writes and positions every read exactly.
 pub struct Local<E: Engine, S: Storage> {
     runtime: Runtime<E>,
     storage: Rc<S>,
@@ -37,22 +29,19 @@ impl<E: Engine, S: Storage> Local<E, S> {
         }
     }
 
-    /// Register a subscription and return its id and its complete
-    /// initial snapshot, every read it needed already landed.
+    /// Registers a subscription and returns its id and its whole first snapshot.
     pub fn register_query(&mut self, query: E::Query) -> (SubId, Vec<Delta>) {
         let (sub, step) = self.runtime.register(query);
         (sub, self.settle(step))
     }
 
-    /// Remove a subscription; the rows only it held come back to be freed
-    /// by the caller (the server frees them off the engine's thread).
+    /// Removes a subscription and returns the rows only it held, for the caller to free.
     pub fn unregister_query(&mut self, sub: SubId) -> Vec<SharedRow> {
         self.runtime.unregister(sub);
         self.runtime.take_dead()
     }
 
-    /// Route one write at the next tick of the driver's clock and return
-    /// every delta it led to, reads included.
+    /// Routes one write at the next tick of the clock and returns every change it led to, reads included.
     pub fn incremental_update(&mut self, write: &WriteQuery) -> Vec<Delta> {
         self.clock += 1;
         let step = self.runtime.write(write, Position(u128::from(self.clock)));
@@ -60,8 +49,7 @@ impl<E: Engine, S: Storage> Local<E, S> {
         self.settle(step)
     }
 
-    /// Run the reads the engine asked for through a direct maintenance
-    /// call ([`Local::engine_mut`]) and return the deltas they led to.
+    /// Runs the reads a direct engine call asked for and returns the changes they led to.
     pub fn pump(&mut self) -> Vec<Delta> {
         let step = self.runtime.pump();
         self.settle(step)
@@ -72,8 +60,7 @@ impl<E: Engine, S: Storage> Local<E, S> {
         self.runtime.engine()
     }
 
-    /// The engine, for direct maintenance calls; follow with
-    /// [`Local::pump`].
+    /// The engine, for direct maintenance calls followed by [`Local::pump`].
     pub fn engine_mut(&mut self) -> &mut E {
         self.runtime.engine_mut()
     }
@@ -94,8 +81,7 @@ impl<E: Engine, S: Storage> Local<E, S> {
         self.runtime.set_floor(self.storage.floor());
     }
 
-    /// Run every read a step handed out, land it, and keep going until no
-    /// read is left, collecting the deltas in order.
+    /// Runs and lands every read a step handed out until none is left, collecting the changes in order.
     fn settle(&mut self, step: Step) -> Vec<Delta> {
         let mut updates = step.updates;
         let mut queue: VecDeque<_> = step.selects.into();
@@ -111,8 +97,7 @@ impl<E: Engine, S: Storage> Local<E, S> {
     }
 }
 
-/// The output of a future that is ready as soon as it is created; `None`
-/// if it would have to wait.
+/// The output of a future that is ready as soon as it is created, or `None` if it would wait.
 fn immediate<F: Future>(future: F) -> Option<F::Output> {
     let mut future = pin!(future);
     let mut context = Context::from_waker(Waker::noop());

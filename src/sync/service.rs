@@ -1,20 +1,4 @@
-//! The asynchronous driver: one task owns the runtime, takes commands
-//! (subscribe, unsubscribe) from a channel and committed transactions
-//! from the feed's, hands every delta to an event channel, and runs the
-//! storage reads the runtime asks for. Every read, a registration's
-//! snapshot as much as a join fetch or a window refill, runs as its own
-//! task while the loop keeps routing; the loop never waits on storage, and
-//! each result is brought up to the engine's position when it lands. The
-//! runtime is touched only between awaits. Single-threaded by design: run
-//! it on a [`tokio::task::LocalSet`].
-//!
-//! Besides the deltas, the events tell a consumer what it needs to batch
-//! and to acknowledge without touching the runtime: which subscription a
-//! registration became, when a subscription's first rows have all
-//! arrived, when a read landed, and where the stream is after each
-//! transaction. Everything a consumer learns arrives on that one stream, so a
-//! subscription is always named before anything about it is: no consumer
-//! ever meets a [`SubId`] it has not been told about.
+//! The asynchronous driver: one task owns the runtime, routes the feed and commands, runs every read as its own task, and tells its consumer everything on one event stream.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -33,16 +17,7 @@ use crate::model::{
     DataFrameKey, DataFrameRow, IdMap, Position, Snapshot, SubId, WriteQuery,
 };
 
-/// What a client of the service can ask.
-///
-/// - `Register`: subscribe; the subscription's id comes back as
-///   [`Event::Registered`] carrying `token` unchanged, before any event
-///   about that subscription, and its first rows arrive as updates like
-///   every other change.
-/// - `Unregister`: unsubscribe one subscription.
-/// - `Transaction`: one committed transaction, which the feed normally
-///   delivers on its own channel ([`Service::with_feed`]) and a caller
-///   without a feed hands in here.
+/// What a client of the service can ask: register, unregister, or hand in a transaction when there is no feed.
 pub enum Command<Q> {
     Register { query: Q, token: u64 },
     Unregister(SubId),
@@ -50,14 +25,7 @@ pub enum Command<Q> {
     Transaction(Transaction),
 }
 
-/// One committed transaction as the feed delivers it: every write of it,
-/// the location of its commit record, the position the feed has delivered
-/// everything up to once it is applied, and the
-/// instant the feed decoded it (where the server's own clock on it
-/// starts). A transaction is one step of the engine, so nothing can be
-/// interleaved inside it: a read that lands while it is being routed is
-/// seen only once the whole transaction has been, and a consumer never
-/// meets half of one.
+/// One committed transaction, applied as one step so no read lands inside it and no consumer sees half of it.
 #[derive(Debug)]
 pub struct Transaction {
     pub writes: Vec<WriteQuery>,
@@ -68,33 +36,22 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    /// The feed's position without a transaction to carry it: everything
-    /// committed at or below `position` has been delivered, and nothing
-    /// was written. It is one step like any other, which is what moves
-    /// the engine, and the snapshots waiting on it, while nobody writes.
+    /// The feed's position with no transaction, the step that moves the engine and waiting snapshots while nobody writes.
     pub fn mark(position: Position) -> Self {
         Self::new(Vec::new(), position)
     }
 
-    /// Whether the feed is delivering this transaction a second time: it
-    /// committed at or below `position`, which the engine has applied
-    /// everything up to. A slot reopened after a lost connection resumes
-    /// from the last position the server saw confirmed, so the
-    /// transactions received after that confirmation come again; commit
-    /// records end at distinct locations, so the comparison is exact.
+    /// Whether the feed is sending this transaction again after a reconnect, since it committed at or below `position`.
     pub fn repeats(&self, position: Position) -> bool {
         !self.is_mark() && self.at <= position
     }
 
-    /// Whether this is a position mark rather than a transaction
-    /// PostgreSQL committed (which carries the time it committed, even
-    /// when none of its writes were on a table of the catalog).
+    /// Whether this is a position mark rather than a transaction Postgres committed.
     pub fn is_mark(&self) -> bool {
         self.writes.is_empty() && self.committed_at_micros == 0
     }
 
-    /// A transaction of `writes` committed at `at`, the feed's progress
-    /// mark being that same location, received now.
+    /// A transaction of `writes` committed at `at` and received now.
     pub fn new(writes: Vec<WriteQuery>, at: Position) -> Self {
         Transaction {
             writes,
@@ -107,32 +64,7 @@ impl Transaction {
 
 }
 
-/// What the service tells its consumer. Every step's deltas (folded per
-/// client and row) travel inside the event that ends the step, so a
-/// consumer never sees half a step.
-///
-/// - `Registered`: the subscription a [`Command::Register`] became, with
-///   that command's `token` and the rows it was served at once (a twin's).
-///   It precedes every other event about the subscription.
-/// - `Landed`: a storage read landed, with the deltas it produced.
-/// - `Refused`: a storage read the subscription depended on was refused
-///   (it returned more rows than a read may), so the subscription is gone;
-///   `reason` is what the client can be told.
-/// - `Committed`: a transaction was applied: its deltas for this
-///   consumer, the engine's position, and when the feed decoded the
-///   transaction.
-/// - `Hydrated`: subscriptions whose first rows have all arrived (every
-///   part of their tree is live), each named once; with settle reports
-///   ([`Service::with_settle_reports`]), named again each time they settle
-///   after being `Unsettled`.
-/// - `Unsettled`: with settle reports only, subscriptions a step issued
-///   storage reads for, so their rows are incomplete until they are
-///   `Hydrated` again. It comes before the step's own event, so a consumer
-///   never takes the step's rows as complete.
-/// - `Unplanned`: a [`Command::Register`] that never became a subscription, because its join could not be planned; `lasting` when no plan stays within a read's rows.
-/// - `Capped`: a page of the subscription stopped reaching past the rows
-///   its join gate rejects, so it holds fewer rows than asked for: a
-///   query to report by name. The subscription stays.
+/// What the service tells its consumer, each step's changes travelling inside the event that ends it; a subscription is always named before anything about it.
 #[derive(Debug)]
 pub enum Event {
     Registered {
@@ -178,8 +110,7 @@ enum Outcome {
     Nothing,
 }
 
-/// The loop's handles: the command inlet, the feed's transaction inlet
-/// when there is one, and the event outlet.
+/// The loop's handles: the command inlet, the feed inlet when there is one, and the event outlet.
 pub struct Service<E: Engine, S: Storage> {
     runtime: Runtime<E>,
     storage: Rc<S>,
@@ -190,16 +121,12 @@ pub struct Service<E: Engine, S: Storage> {
     live: IdMap<SubId, ()>,
     /// Subscriptions registered but not yet reported hydrated.
     awaiting: IdMap<SubId, ()>,
-    /// When every awaited subscription was last checked for completion;
-    /// the checks otherwise touch only what a step could have completed.
+    /// When every awaited subscription was last checked for completion.
     swept: Instant,
-    /// The thread that frees dropped rows and landed batches, so a
-    /// release of a large subscription or the landing of a large read
-    /// costs the engine its bookkeeping and not the allocator's work.
+    /// The thread that frees dropped rows and landed batches, so the engine pays only for its bookkeeping.
     reaper: std::sync::mpsc::Sender<Dead>,
     lag_warned: Option<Instant>,
-    /// Whether consumers are told when a subscription's rows become
-    /// incomplete and complete again.
+    /// Whether consumers are told when a subscription's rows become incomplete and complete again.
     settle_reports: bool,
     results: mpsc::UnboundedReceiver<(FetchId, Result<Snapshot, StorageError>)>,
     report: mpsc::UnboundedSender<(FetchId, Result<Snapshot, StorageError>)>,
@@ -211,8 +138,7 @@ where
     E::Query: 'static,
     S: Storage + 'static,
 {
-    /// A service over `engine` and `storage`, delivering events to
-    /// `events`; returns it with the command sender to drive it by.
+    /// A service over `engine` and `storage`, delivering to `events`, with the command sender that drives it.
     pub fn new(
         engine: E,
         storage: Rc<S>,
@@ -244,16 +170,13 @@ where
         self
     }
 
-    /// Tell consumers each time a subscription's rows become incomplete
-    /// (`Unsettled`) and complete again (`Hydrated`), for a consumer that
-    /// must never answer from rows a read is still filling.
+    /// Reports each time a subscription's rows become incomplete and complete again, for a consumer that must never answer from partial rows.
     pub fn with_settle_reports(mut self) -> Self {
         self.settle_reports = true;
         self
     }
 
-    /// Run until every command sender is dropped (or the feed ends);
-    /// returns the runtime for inspection.
+    /// Runs until every command sender is dropped or the feed ends, returning the runtime.
     pub async fn run(mut self) -> Runtime<E> {
         let mut commands = Vec::with_capacity(64);
         let mut transactions = Vec::with_capacity(64);
@@ -335,11 +258,7 @@ where
         self.reap();
     }
 
-    /// Apply one committed transaction as one step: every write routed,
-    /// the progress mark taken, the storage told, the deltas delivered
-    /// together, and the consumer told where the engine now is. A position
-    /// mark is the same step with nothing to route; it is not counted or
-    /// timed as a transaction.
+    /// Applies one transaction as one step, routing its writes, delivering its changes together and saying where the engine is.
     fn commit(&mut self, transaction: Transaction) {
         let mark = transaction.is_mark();
         let Transaction {
@@ -400,8 +319,7 @@ where
         self.reap();
     }
 
-    /// Hand the rows the engine dropped, and the batches it landed, to
-    /// the reaper thread.
+    /// Hands the rows the engine dropped and the batches it landed to the reaper thread.
     fn reap(&mut self) {
         let dead = self.runtime.take_dead();
         if !dead.is_empty() {
@@ -424,9 +342,7 @@ where
         self.runtime.set_floor(self.storage.floor());
     }
 
-    /// Deliver a step's deltas inside the event its `outcome` calls for
-    /// (a landing's only when it has any), start each of its reads as a
-    /// task, and name the subscriptions that became hydrated.
+    /// Delivers a step's changes in the event its outcome calls for, starts its reads as tasks, and names the subscriptions now hydrated.
     fn dispatch(&mut self, step: Step, outcome: Outcome) {
         let Step { updates, selects } = step;
         if self.settle_reports {
@@ -484,12 +400,7 @@ where
         }
     }
 
-    /// Name those of `candidates` that are awaited and whose first rows
-    /// have all arrived, and forget them.
-    /// A step names the subscriptions it could have completed (the one it
-    /// registered, the ones waiting on the read it landed); every awaited
-    /// subscription is checked at most once a second besides, so the check
-    /// never grows with the number still hydrating.
+    /// Names the awaited `candidates` whose first rows have all arrived, sweeping every awaited one at most once a second besides.
     fn settle(&mut self, candidates: &[SubId]) {
         let hydrated: Vec<SubId> = candidates
             .iter()
@@ -520,9 +431,7 @@ where
     }
 }
 
-/// Take up to a batch of transactions from the feed, if there is one; a
-/// service without a feed waits here forever, and a feed that ended
-/// yields nothing.
+/// Takes up to a batch of transactions from the feed, waiting forever when there is none.
 async fn recv_transactions(
     feed: &mut Option<mpsc::Receiver<Transaction>>,
     buffer: &mut Vec<Transaction>,
@@ -533,15 +442,13 @@ async fn recv_transactions(
     }
 }
 
-/// What the reaper frees: rows whose last holder let go, and the row
-/// batches of landed reads.
+/// What the reaper frees: rows whose last holder let go, and landed reads' batches.
 enum Dead {
     Rows(Vec<SharedRow>),
     Landed(Vec<(DataFrameKey, DataFrameRow)>),
 }
 
-/// Start the thread that frees dropped rows and return its inlet; the
-/// thread ends when the last sender is gone.
+/// Starts the thread that frees dropped rows, which ends when its last sender is gone.
 fn spawn_reaper() -> std::sync::mpsc::Sender<Dead> {
     let (sender, receiver) = std::sync::mpsc::channel::<Dead>();
     let spawned = std::thread::Builder::new()

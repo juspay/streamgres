@@ -9,15 +9,7 @@ use crate::model::{
     DataFrameKey, DataFrameRow, Position, SingleTableReadQuery, Snapshot, TableName, WriteQuery,
 };
 
-/// In-process storage: plain tables of rows, kept in insertion order so
-/// selects (and therefore the operations they lead to) are deterministic.
-/// Reads answer immediately and are positioned at the stream position the
-/// store was last advanced to: the store holds exactly the rows the
-/// engine's position implies, so nothing needs bringing up.
-///
-/// Interior mutability lets tests hold a shared handle and mirror every
-/// write into storage *before* routing it, the same order of events a
-/// real database produces (commit first, change feed second).
+/// In-process storage of plain tables in insertion order, whose reads answer at once at the position it was last advanced to.
 #[derive(Default)]
 pub struct MemoryStorage {
     tables: RefCell<HashMap<TableName, Vec<(DataFrameKey, DataFrameRow)>>>,
@@ -30,11 +22,7 @@ impl MemoryStorage {
         Self::default()
     }
 
-    /// Mirror one write into the store: insert/update upsert the row by
-    /// primary key (full-row-image semantics, like the engine), delete
-    /// removes it. A partial image (columns the feed left out as
-    /// unchanged) keeps the stored values of the columns it lacks, as
-    /// PostgreSQL does.
+    /// Mirrors one write into the store, upserting or deleting by key, a partial image keeping the stored values it lacks.
     pub fn apply(&self, write: &WriteQuery) {
         let mut tables = self.tables.borrow_mut();
         let rows = tables.entry(write.table().clone()).or_default();
@@ -59,8 +47,7 @@ impl MemoryStorage {
         }
     }
 
-    /// Put a table's rows in place (a warm-up from another source),
-    /// upserting by primary key.
+    /// Puts a table's rows in place, upserting by primary key.
     pub fn load(&self, table: &TableName, rows: Vec<(DataFrameKey, DataFrameRow)>) {
         let mut tables = self.tables.borrow_mut();
         let held = tables.entry(table.clone()).or_default();
@@ -77,11 +64,7 @@ impl MemoryStorage {
         self.position.get()
     }
 
-    /// The rows `query` selects right now: a linear scan of the table,
-    /// filtering by the query's `Where` via the same predicate evaluation
-    /// the engine routes with. A finite `limit` sorts by the `order_by`
-    /// columns in turn (via the window module's total order) and
-    /// truncates; an unlimited query keeps insertion order.
+    /// The rows `query` selects now, by a linear scan; a finite limit sorts by its order and truncates.
     pub fn rows(&self, query: &SingleTableReadQuery) -> Vec<(DataFrameKey, DataFrameRow)> {
         let tables = self.tables.borrow();
         let Some(rows) = tables.get(&query.table) else {
@@ -101,8 +84,7 @@ impl MemoryStorage {
 }
 
 impl Storage for MemoryStorage {
-    /// [`MemoryStorage::rows`], positioned at the store's position; ready
-    /// immediately.
+    /// [`MemoryStorage::rows`] at the store's position, ready at once.
     async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError> {
         Ok(Snapshot {
             rows: self.rows(query),

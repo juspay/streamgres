@@ -1,32 +1,4 @@
-//! The runtime: the single owner of an engine, feeding it the write
-//! stream and the results of the storage reads it asks for. It is a pure
-//! state machine — no I/O, no clock — so every interleaving of reads and
-//! writes can be replayed deterministically in a test; the drivers
-//! ([`super::Local`], [`super::Service`]) feed it and run the reads it
-//! hands out.
-//!
-//! # One position
-//!
-//! The engine sits at one position at every moment: the location of the
-//! last write routed into it. A storage read is positioned at or below
-//! that (the storage's contract, see [`super::Storage`]), never above, and
-//! it lands the moment it returns: every delivered write past the read's
-//! snapshot that touches a row of its result is applied to the result
-//! first — a delete, or a new image that fails the read's filter, drops
-//! the row; a new image that passes replaces it — and what remains is
-//! exactly what the engine's position implies. A new image the feed left
-//! columns out of (a large value an update did not touch) is completed
-//! from the row's image before it, so it replaces nothing the update did
-//! not change. The engine then adopts the rows without comparing
-//! anything. Nothing waits: a read behind the stream is caught up, and a
-//! read ahead of it cannot exist.
-//!
-//! The delivered writes are kept in a buffer bounded below by the
-//! **floor**: the lowest location a read can still be positioned at,
-//! which the driver learns from the storage and sets here, taken together
-//! with the floors the reads in flight were issued under. A read the
-//! driver could not run (no snapshot available yet) is parked and handed
-//! out again the next time the stream moves.
+//! The pure state machine that owns the engine, bringing each read up to the engine's position before it lands; the idea is in docs/design.md under One position.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -39,44 +11,27 @@ use crate::model::{
     DataFrameKey, DataFrameRow, IdMap, Position, Snapshot, SubId, TableName, WriteQuery,
 };
 
-/// What one runtime step produced: deltas to deliver, and reads the
-/// driver must run and report back through [`Runtime::fetched`] (or
-/// [`Runtime::failed`]).
+/// What one step produced: changes to deliver, and reads for the driver to run and report back.
 #[derive(Debug, Default)]
 pub struct Step {
     pub updates: Vec<Delta>,
     pub selects: Vec<Fetch>,
 }
 
-/// A read the driver is running: what was asked for, the floor it was
-/// issued under, and whether it is parked awaiting the stream.
+/// A read the driver is running: its request, the floor it was issued under, and whether it is parked.
 struct InFlight {
     fetch: Fetch,
     floor: Position,
     parked: bool,
 }
 
-/// One write the stream delivered, kept while a read may still be
-/// positioned below it.
+/// One delivered write, kept while a read may still be positioned below it.
 struct Delivered {
     at: Position,
     write: WriteQuery,
 }
 
-/// Counters of the runtime's own work.
-///
-/// - `reads_issued`: reads handed to the driver, re-issues included.
-/// - `reads_landed`: reads whose rows were applied.
-/// - `reads_retried`: reads parked after the driver reported a failure
-///   and handed out again.
-/// - `rows_dropped`: result rows removed before landing because a
-///   delivered write past the read's snapshot deleted them or moved them
-///   out of the read's filter.
-/// - `rows_refreshed`: result rows whose image was replaced before
-///   landing by such a write.
-/// - `rows_completed`: such writes' images the feed left columns out of,
-///   completed from the result's image of the row.
-/// - `writes_buffered`: writes remembered for reads to be brought up.
+/// Counters of the runtime's own work: reads issued, landed and retried, and rows dropped, refreshed and completed while bringing reads up.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncStats {
     pub reads_issued: u64,
@@ -111,21 +66,11 @@ impl fmt::Display for SyncStats {
     }
 }
 
-/// The single owner of an engine (see the module docs).
-///
-/// - `engine`: the engine, exclusively owned.
-/// - `in_flight`: reads handed to the driver and not yet landed, by id.
-/// - `recent`: delivered writes above the floor, oldest first.
-/// - `position`: the location of the last write routed (or progress mark
-///   seen): where the engine is.
-/// - `floor`: the lowest location a read issued from now on can be at.
-/// - `stats`: the runtime's counters.
+/// The single owner of an engine, with the reads in flight and the writes delivered above the floor.
 pub struct Runtime<E: Engine> {
     engine: E,
     in_flight: IdMap<FetchId, InFlight>,
-    /// The rows of landed reads, kept until [`Runtime::take_landed`] so
-    /// their freeing (an allocation per row) happens off the engine's
-    /// thread; the frames hold the ones that matter by reference.
+    /// The rows of landed reads, kept until [`Runtime::take_landed`] so they are freed off the engine's thread.
     landed: Vec<Vec<(DataFrameKey, DataFrameRow)>>,
     recent: VecDeque<Delivered>,
     position: Position,
@@ -152,8 +97,7 @@ impl<E: Engine> Runtime<E> {
         &self.engine
     }
 
-    /// The engine, for direct maintenance calls; run [`Runtime::pump`]
-    /// afterwards to pick up any reads they asked for.
+    /// The engine, for direct maintenance calls followed by [`Runtime::pump`].
     #[cfg(feature = "internals")]
     pub fn engine_mut(&mut self) -> &mut E {
         &mut self.engine
@@ -165,14 +109,12 @@ impl<E: Engine> Runtime<E> {
         &self.stats
     }
 
-    /// Where the engine is: the location of the last write routed or
-    /// progress mark seen.
+    /// Where the engine is: the last write routed or progress mark seen.
     pub fn position(&self) -> Position {
         self.position
     }
 
-    /// The lowest location a read issued from now on can be positioned
-    /// at, as last told by the driver.
+    /// The lowest position a read issued from now on can be at, as the driver last said.
     #[cfg(feature = "internals")]
     pub fn floor(&self) -> Position {
         self.floor
@@ -190,8 +132,7 @@ impl<E: Engine> Runtime<E> {
         self.in_flight.len()
     }
 
-    /// Register a subscription: its id, whatever of its snapshot the
-    /// engine had at hand, and the reads the rest needs.
+    /// Registers a subscription: its id, what of its snapshot the engine had at hand, and the reads the rest needs.
     pub fn register(&mut self, query: E::Query) -> (SubId, Step) {
         let (sub, updates) = self.engine.subscribe(query);
         let mut step = Step {
@@ -207,9 +148,7 @@ impl<E: Engine> Runtime<E> {
         self.engine.unsubscribe(sub);
     }
 
-    /// Route one write committed at `at`, remembering it for reads
-    /// positioned below it. Writes arrive in commit order, so `at` never
-    /// goes backwards (two writes of one transaction share a location).
+    /// Routes one write committed at `at` and keeps it for reads positioned below; `at` never goes backwards.
     pub fn write(&mut self, write: &WriteQuery, at: Position) -> Step {
         debug_assert!(at >= self.position, "the stream delivers in commit order");
         self.position = self.position.max(at);
@@ -228,8 +167,7 @@ impl<E: Engine> Runtime<E> {
         step
     }
 
-    /// The feed has delivered everything up to `lsn` without a write to
-    /// carry that fact (an idle tick, the end of a batch).
+    /// The feed has delivered everything up to `lsn` without a write to say so.
     pub fn progress(&mut self, lsn: Position) -> Step {
         self.position = self.position.max(lsn);
         let mut step = Step::default();
@@ -237,8 +175,7 @@ impl<E: Engine> Runtime<E> {
         step
     }
 
-    /// The driver learned the storage's floor: no read issued from now on
-    /// is positioned below `floor`. Never moves backwards.
+    /// No read issued from now on is positioned below `floor`, which never moves backwards.
     pub fn set_floor(&mut self, floor: Position) {
         if floor > self.floor {
             self.floor = floor;
@@ -246,8 +183,7 @@ impl<E: Engine> Runtime<E> {
         }
     }
 
-    /// The driver finished read `id`: bring its result up to the engine
-    /// and land it. An id the runtime is not waiting for is ignored.
+    /// Brings read `id` up to the engine and lands it, ignoring an id the runtime is not waiting for.
     pub fn fetched(&mut self, id: FetchId, snapshot: Snapshot) -> Step {
         let mut step = Step::default();
         let Some(flight) = self.in_flight.remove(&id) else {
@@ -268,8 +204,7 @@ impl<E: Engine> Runtime<E> {
         step
     }
 
-    /// [`Engine::take_capped`]: the subscriptions one of whose pages
-    /// stopped reaching past its rejected rows since the last call.
+    /// The subscriptions one of whose pages stopped reaching past its rejected rows since the last call.
     pub fn take_capped(&mut self) -> Vec<SubId> {
         self.engine.take_capped()
     }
@@ -279,14 +214,12 @@ impl<E: Engine> Runtime<E> {
         self.engine.take_dead()
     }
 
-    /// The rows of the reads landed since the last call, to be freed
-    /// elsewhere.
+    /// The rows of reads landed since the last call, to be freed elsewhere.
     pub fn take_landed(&mut self) -> Vec<Vec<(DataFrameKey, DataFrameRow)>> {
         std::mem::take(&mut self.landed)
     }
 
-    /// The subscriptions whose hydration may complete when read `id`
-    /// lands; nothing when the runtime is not waiting for it.
+    /// The subscriptions whose hydration may complete when read `id` lands.
     pub fn waiting_on(&self, id: FetchId) -> Vec<SubId> {
         self.in_flight
             .get(&id)
@@ -294,9 +227,7 @@ impl<E: Engine> Runtime<E> {
             .unwrap_or_default()
     }
 
-    /// The driver refused read `id` (it will never succeed): forget it and
-    /// unsubscribe everything that was waiting on it, named so the owner
-    /// of each can be told.
+    /// Forgets read `id`, which will never succeed, and unsubscribes everything waiting on it, named so each owner can be told.
     pub fn refused(&mut self, id: FetchId) -> Vec<SubId> {
         let Some(flight) = self.in_flight.remove(&id) else {
             return Vec::new();
@@ -307,9 +238,7 @@ impl<E: Engine> Runtime<E> {
         gone
     }
 
-    /// The driver could not run read `id` (no snapshot available yet, a
-    /// broken connection): park it; it is handed out again the next time
-    /// the stream moves.
+    /// Parks read `id`, which could not run, to hand it out again when the stream next moves.
     pub fn failed(&mut self, id: FetchId) -> Step {
         if let Some(flight) = self.in_flight.get_mut(&id) {
             flight.parked = true;
@@ -317,8 +246,7 @@ impl<E: Engine> Runtime<E> {
         Step::default()
     }
 
-    /// Pick up reads the engine asked for outside a runtime call (a
-    /// maintenance seam used directly).
+    /// Picks up reads the engine asked for outside a runtime call.
     #[cfg(feature = "internals")]
     pub fn pump(&mut self) -> Step {
         let mut step = Step::default();
@@ -326,8 +254,7 @@ impl<E: Engine> Runtime<E> {
         step
     }
 
-    /// Take the engine's new read requests into flight, issued under the
-    /// current floor, and hand them to the driver.
+    /// Takes the engine's new reads into flight under the current floor and hands them to the driver.
     fn collect(&mut self, step: &mut Step) {
         for fetch in self.engine.requests() {
             self.stats.reads_issued += 1;
@@ -356,23 +283,7 @@ impl<E: Engine> Runtime<E> {
         }
     }
 
-    /// Apply to a read's result every delivered write past its snapshot's
-    /// location: a delete, or a new image that fails the read's filter,
-    /// drops the row; a new image that passes replaces it; a row the
-    /// snapshot did not have that a write since brought into the filter
-    /// is added (it was routed to nobody if the subscription did not exist
-    /// yet). Rows the writes never touched stand. Under a window whose
-    /// read came back full, a row a write since moved worse than the worst
-    /// row read, or brought in there, is left to a refill, so the frontier
-    /// the landing sets stays honest; the worst row read comes back beside
-    /// the rows for that frontier, since the rows alone, some of them
-    /// dropped here, no longer say the read was full.
-    ///
-    /// A new image the feed left columns out of is completed from the
-    /// result's image of the row, when the result holds it, and filtered
-    /// whole. A row the result does not hold that such a write brings into
-    /// the filter stays partial; the engine does not adopt it, and reads
-    /// it again.
+    /// Applies every write delivered past a read's snapshot to its rows, leaving to a refill any row a full window cannot place honestly.
     fn bring_up(
         &mut self,
         fetch: &Fetch,
@@ -450,8 +361,7 @@ impl<E: Engine> Runtime<E> {
         (rows.into_iter().flatten().collect(), worst_read)
     }
 
-    /// Forget delivered writes no read can still be positioned below:
-    /// those at or below the floor and every in-flight read's floor.
+    /// Forgets delivered writes no read can still be positioned below.
     fn trim(&mut self) {
         let keep_above = self
             .in_flight

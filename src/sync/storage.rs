@@ -1,13 +1,4 @@
-//! The storage boundary: where rows the engine does not yet hold are read
-//! from. Every read is asynchronous and reports, with its rows, the WAL
-//! location its snapshot reflects every commit up to. A source is told how
-//! far the write stream has been delivered ([`Storage::advance`]) and may
-//! only answer reads from snapshots at or below that point, so a read is
-//! never ahead of what the engine has applied; it also says the lowest
-//! location a read may be positioned at from now on ([`Storage::floor`]),
-//! which is how far back the runtime keeps delivered writes to bring a
-//! read up. A source that mints snapshots ahead of time (see `pg`) flips to
-//! a newer snapshot only once the stream has passed it.
+//! Where rows the engine does not hold yet are read from, each read reporting the position its snapshot reflects and never ahead of the feed.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -21,10 +12,7 @@ use crate::model::{
     SingleTableReadQuery, Snapshot, Value, WriteQuery,
 };
 
-/// A failed storage read; the runtime parks the read and hands it out
-/// again once the stream moves, unless the read was refused (the message
-/// begins with [`REFUSED`]): that read will never succeed, and the
-/// subscriptions depending on it are told why instead.
+/// A failed storage read, retried when the stream moves unless it begins with [`REFUSED`] and will never succeed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageError(pub String);
 
@@ -52,26 +40,13 @@ impl fmt::Display for StorageError {
 
 impl std::error::Error for StorageError {}
 
-/// Read-only access to the source of truth for row data.
-///
-/// The engine and its runtime are single-threaded by design, so the
-/// returned futures need not be `Send`; a driver awaits them on the thread
-/// that owns the engine.
+/// Read-only access to the source of truth, whose futures need not be `Send` since the engine is single-threaded.
 #[allow(async_fn_in_trait)]
 pub trait Storage {
-    /// Rows of `query.table` whose full row image satisfies `query.filter`,
-    /// read from **one consistent snapshot** of the source, as (identity,
-    /// image) pairs, together with the position that snapshot reflects.
-    /// That position must not exceed the last [`Storage::advance`]: the
-    /// snapshot may be behind the stream (the runtime brings its rows up),
-    /// never ahead of it. When `limit` is finite the result must honor
-    /// `order_by` and `limit` (window maintenance depends on getting the
-    /// *best* rows); an unlimited query may return rows in any order.
+    /// The rows of `query` from one consistent snapshot no later than the last [`Storage::advance`], best first when the limit is finite.
     async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError>;
 
-    /// [`Storage::select`] for a query already shared: a source that runs
-    /// the read as a task of its own takes the handle instead of copying
-    /// the query. The default reads through the handle.
+    /// [`Storage::select`] taking a shared handle, for a source that runs the read as a task of its own.
     async fn select_shared(
         &self,
         query: Arc<SingleTableReadQuery>,
@@ -79,55 +54,30 @@ pub trait Storage {
         self.select(&query).await
     }
 
-    /// How many rows of `query`'s main table satisfy its filter with every
-    /// `EXISTS` leaf answered by the inner edge it names — a row of the
-    /// sub carrying the row's join value and satisfying the sub's own
-    /// filter the same way, all the way down; an `EXISTS` naming no inner
-    /// edge is false, an inner edge no leaf names is required, and an
-    /// outer edge plays no part — counted no further than `cap`: the
-    /// answer is exact below `cap`, and `cap` itself means "at least that
-    /// many". A planner asks this before it registers a join, once on a
-    /// node alone (its `EXISTS` leaves already taken as true) and once
-    /// with its subtree, to learn how small the node is by itself and how
-    /// small its subs make it; a source that can stop counting early does,
-    /// and the default reads the rows of every node and counts them
-    /// ([`count_by_select`]).
+    /// How many rows of `query`'s main table satisfy its filter with its inner edges, counted no further than `cap`, which the planner uses to size a join.
     async fn count(&self, query: &MultiTableReadQuery, cap: u64) -> Result<u64, StorageError> {
         count_by_select(self, query, cap).await
     }
 
-    /// The rows [`Storage::count`] would count, estimated rather than
-    /// counted, no higher than `cap`: what a planner asks instead of the
-    /// count when the count's own cost is the one to avoid. An estimate
-    /// may be off either way; an error says the tree cannot be estimated
-    /// (the caller counts it instead). A source with no estimates of its
-    /// own counts.
+    /// The rows [`Storage::count`] would count, estimated and capped at `cap`, an error meaning the caller must count.
     async fn estimate(&self, query: &MultiTableReadQuery, cap: u64) -> Result<u64, StorageError> {
         self.count(query, cap).await
     }
 
-    /// The stream has been delivered (and applied by the engine) up to
-    /// `feed`: a snapshot at or below it may now serve reads.
+    /// The engine has applied the stream up to `feed`, so a snapshot at or below it may serve reads.
     fn advance(&self, feed: Position);
 
-    /// The lowest location a read issued from now on can be positioned
-    /// at; the runtime keeps every delivered write above it.
+    /// The lowest position a read issued from now on can be at, above which the runtime keeps every delivered write.
     fn floor(&self) -> Position;
 
-    /// A write the stream delivered at `at`, before it is routed: a source
-    /// mirroring tables in memory applies it. No-op by default.
+    /// A write the stream delivered at `at`, before it is routed, for a source that mirrors tables in memory.
     fn absorb(&self, write: &WriteQuery, at: Position) {
         let _ = (write, at);
     }
 
 }
 
-/// [`Storage::count`] done by reading: the rows of `query`'s main table
-/// (its filter as it stands, no `LIMIT`), kept when the filter holds with
-/// each `EXISTS` leaf answered from the join values the sub it names
-/// produces, the sub read the same way. Every node of the tree is read
-/// whole, which suits a source that holds its rows in memory; a source
-/// that would read many rows answers [`Storage::count`] itself.
+/// [`Storage::count`] by reading every node of the tree whole, which suits a source holding its rows in memory.
 pub async fn count_by_select<S: Storage + ?Sized>(
     storage: &S,
     query: &MultiTableReadQuery,
@@ -141,11 +91,7 @@ pub async fn count_by_select<S: Storage + ?Sized>(
 type Matching<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<(DataFrameKey, DataFrameRow)>, StorageError>> + 'a>>;
 
-/// The rows of `node`'s main table [`count_by_select`] counts, boxed so
-/// the tree is walked recursively: each inner sub's matching rows give
-/// the join values a row of the node may carry, and a row is kept when
-/// its filter holds with the `EXISTS` leaves answered from them and it
-/// carries a value of every inner edge no leaf names.
+/// The rows of `node` that [`count_by_select`] counts, each inner sub's rows giving the join values a row must carry.
 fn matching_rows<'a, S: Storage + ?Sized>(
     storage: &'a S,
     node: &'a MultiTableReadQuery,
@@ -202,9 +148,7 @@ fn matching_rows<'a, S: Storage + ?Sized>(
     })
 }
 
-/// The position in `joins` of the inner edge an `EXISTS` leaf's operand
-/// names, given the positions of the inner edges in order; `None` when it
-/// names none.
+/// The position in `joins` of the inner edge an `EXISTS` leaf names, or `None`.
 fn exists_position(inner: &[usize], operand: &Value) -> Option<usize> {
     match operand {
         Value::Int(index) => usize::try_from(*index)
