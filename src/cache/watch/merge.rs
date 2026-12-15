@@ -73,6 +73,11 @@ impl Pending {
         }
     }
 
+    /// How many keys differ.
+    pub(crate) fn len(&self) -> usize {
+        self.by_key.len()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.by_key.is_empty()
     }

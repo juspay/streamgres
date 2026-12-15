@@ -44,15 +44,18 @@ pub(crate) struct View {
     /// The key of each row of `window`, in order.
     keys: Box<[Key]>,
     index: HashMap<Key, usize>,
+    /// What the rows, keys and index weigh.
+    bytes: usize,
 }
 
 impl View {
-    /// The view of `window` of `rows`, keyed by `keys`, refused when two rows share a key.
+    /// The view of `window` of `rows` weighing `rows_bytes`, keyed by `keys`, refused when two rows share a key.
     pub(crate) fn new(
         columns: Arc<[CachedColumn]>,
         rows: Values,
         window: Range<usize>,
         keys: Vec<Key>,
+        rows_bytes: usize,
     ) -> Result<View, String> {
         assert!(window.end <= rows.len(), "the window lies inside the rows");
         assert_eq!(keys.len(), window.len(), "one key per row of the window");
@@ -62,13 +65,24 @@ impl View {
                 return Err(format!("two rows of the view share the key {key}"));
             }
         }
+        // Each key is held twice, in order and in the index, behind one shared allocation.
+        let key_bytes = keys
+            .iter()
+            .map(|key| key.as_bytes().len() + 2 * std::mem::size_of::<Key>() + 16)
+            .fold(0, usize::saturating_add);
         Ok(View {
             columns,
             rows,
             window,
             keys: keys.into_boxed_slice(),
             index,
+            bytes: rows_bytes.saturating_add(key_bytes),
         })
+    }
+
+    /// What the view weighs in the memory budget.
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
     }
 
     /// How many rows the view holds.

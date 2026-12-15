@@ -46,6 +46,8 @@ pub enum Error {
     Setup(String),
     /// Streamgres could not start, or has stopped.
     Stopped(String),
+    /// A listener's handler panicked; the message is the panic's.
+    Panicked(String),
     /// A watched query no longer works on the new schema: a table or column it reads was dropped or changed; the message names it.
     SchemaChanged(String),
 }
@@ -60,6 +62,7 @@ impl std::fmt::Display for Error {
             Error::Unavailable(reason) => write!(f, "not answered from memory: {reason}"),
             Error::Setup(reason) => write!(f, "not set up: {reason}"),
             Error::Stopped(reason) => write!(f, "stopped: {reason}"),
+            Error::Panicked(reason) => write!(f, "the handler panicked: {reason}"),
             Error::SchemaChanged(reason) => write!(f, "the schema changed: {reason}"),
         }
     }
@@ -212,6 +215,7 @@ pub struct Config {
     cache: CacheConfig,
     max_connections: usize,
     fallback: bool,
+    shutdown_wait: Duration,
 }
 
 impl std::fmt::Debug for Config {
@@ -231,6 +235,7 @@ impl Config {
             cache: CacheConfig::default(),
             max_connections: 8,
             fallback: false,
+            shutdown_wait: Duration::from_secs(10),
         }
     }
 
@@ -281,6 +286,12 @@ impl Config {
         self.cache.start_timeout = timeout;
         self
     }
+
+    /// How long `shutdown()` lets each listener finish the event it is on before aborting it (default 10 s).
+    pub fn shutdown_wait(mut self, wait: Duration) -> Self {
+        self.shutdown_wait = wait;
+        self
+    }
 }
 
 /// Streamgres inside an application: an engine keeping the queries it is
@@ -318,6 +329,9 @@ struct Inner {
     type_generation: AtomicU64,
     reader_refresh: AsyncMutex<()>,
     admission: AsyncMutex<Option<Admission>>,
+    /// The handlers `on_change` spawned, stopped at shutdown.
+    listeners: Arc<super::watch::Listeners>,
+    shutdown_wait: Duration,
     /// Streamgres's runtime; last, so it outlives what runs on it.
     io: Arc<Io>,
 }
@@ -369,6 +383,7 @@ impl Streamgres {
         let deadline = Instant::now()
             .checked_add(config.cache.start_timeout)
             .ok_or_else(|| Error::Stopped("the startup timeout is too large".to_owned()))?;
+        let shutdown_wait = config.shutdown_wait;
         let engine = PgEngine::new(config.pg, connections, io.handle().clone());
         let cache = Arc::new(Cache::start(config.cache, Arc::new(engine)));
         let waiting = cache.clone();
@@ -395,6 +410,8 @@ impl Streamgres {
                 type_generation: AtomicU64::new(0),
                 reader_refresh: AsyncMutex::new(()),
                 admission: AsyncMutex::new(None),
+                listeners: Arc::default(),
+                shutdown_wait,
                 io,
             }),
         };
@@ -420,15 +437,24 @@ impl Streamgres {
         }
     }
 
-    /// Watches `sql`: the stream yields its rows once as a snapshot, then only the rows that entered, changed or left, each at the commit it took effect; it waits up to [`Config::read_wait`] for the rows to load.
-    pub async fn on_change(&self, sql: Sql) -> Result<super::Changes, Error> {
+    /// Watches `sql`: await it for a [`Changes`](super::Changes) stream that yields its rows once as a snapshot, then only the rows that entered, changed or left, each at the commit it took effect; or [`spawn`](super::OnChange::spawn) a handler on it.
+    #[track_caller]
+    pub fn on_change(&self, sql: Sql) -> super::OnChange<'_> {
+        super::OnChange::raw(self, sql, Location::caller())
+    }
+
+    /// A new subscriber of `sql`'s Watch, waiting up to the read wait for its rows to load; a watch has no fallback, as Postgres cannot say what changed.
+    pub(crate) async fn watch_subscriber(
+        &self,
+        sql: &Sql,
+        label: &Arc<str>,
+    ) -> Result<Arc<super::watch::Subscriber>, Error> {
         let deadline = Instant::now() + self.inner.cache.read_wait();
         let mut changes = self.inner.cache.changes();
         loop {
             changes.borrow_and_update();
-            let refusal = match self.subscribe(&sql).await {
-                Ok(subscriber) => return Ok(super::Changes::new(subscriber)),
-                // A watch has no fallback: Postgres cannot send what changed.
+            let refusal = match self.subscribe(sql, label).await {
+                Ok(subscriber) => return Ok(subscriber),
                 Err(refusal @ (Refusal::Filling | Refusal::NotReady(_))) => refusal,
                 Err(refusal) => return Err(self.watch_error(refusal)),
             };
@@ -445,9 +471,15 @@ impl Streamgres {
         }
     }
 
-    async fn subscribe(&self, sql: &Sql) -> Result<Arc<super::watch::Subscriber>, Refusal> {
+    async fn subscribe(
+        &self,
+        sql: &Sql,
+        label: &Arc<str>,
+    ) -> Result<Arc<super::watch::Subscriber>, Refusal> {
         let reader = self.reader().await?;
-        self.inner.cache.watch(&sql.text, &sql.binds, &reader)
+        self.inner
+            .cache
+            .watch(&sql.text, &sql.binds, &reader, label)
     }
 
     /// The error a watch that could not start returns.
@@ -549,14 +581,31 @@ impl Streamgres {
 
     /// Streamgres's health in one call: whether it runs, its lag, the queries and memory it holds, and its read counts.
     pub fn status(&self) -> Status {
-        self.inner.cache.status()
+        let mut status = self.inner.cache.status();
+        status.stopped_listeners = self.inner.listeners.ended();
+        status
     }
 
-    /// Stops the engine and waits until it has cleaned up, its replication slot dropped.
+    /// Stops every listener, each finishing its event within [`Config::shutdown_wait`], then the engine, and waits until it has cleaned up, its replication slot dropped.
     pub fn shutdown(&self) -> Op<'static, ()> {
         let cache = self.inner.cache.clone();
         let runtime = self.inner.io.handle().clone();
-        Op::new(async move { stop(&runtime, cache).await })
+        let (listeners, wait) = (self.inner.listeners.clone(), self.inner.shutdown_wait);
+        Op::new(async move {
+            // The stop runs on Streamgres's runtime, whose timer the wait needs.
+            let _ = runtime
+                .spawn(async move { listeners.stop_all(wait).await })
+                .await;
+            stop(&runtime, cache).await;
+        })
+    }
+
+    pub(crate) fn runtime(&self) -> &tokio::runtime::Handle {
+        self.inner.io.handle()
+    }
+
+    pub(crate) fn listeners(&self) -> &Arc<super::watch::Listeners> {
+        &self.inner.listeners
     }
 
     /// Streamgres's own connection, checked again whenever the catalog the engine serves has changed.

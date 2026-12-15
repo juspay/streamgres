@@ -165,9 +165,12 @@ The join layer (`ivm::multi`) registers each node as one single-table part and k
 - A subscriber's pending set holds at most one change per key: a slow subscriber gets one event with the net change since its last one, never a queue. An entry then a leave cancels; a leave then an entry of the same row cancels; a change keeps its oldest old row and newest new one.
 - Rows are encoded when the subscriber takes the event, on its own task, not on the engine thread.
 - The first event is the whole view as entered rows, in the query's order. Each later event continues from the one before (`from` is the last `to`).
-- A watched entry neither expires nor is evicted, and it is carried across an engine restart. After a restart the next view is diffed against the last one sent and marked as a re-sync. An entry that goes missing anyway was refused or stuck, and ends its Watch with an error.
-- The diff costs one composition and one pass over the view per changed commit: O(view), not O(change). The views are kept outside the memory budget.
-- Lock order: the Watch registry, then the cache's state.
+- A watched entry neither expires nor is evicted, and it is carried across an engine restart, still watched. After a restart no view goes out until the new engine's position passes the last one sent, so no event goes back; the next view is then diffed against the last one sent and marked as a re-sync.
+- The engine can drop an entry without a lasting refusal, as when sizing a join fails right after a restart. A read registers it again on its next try; a Watch does the same, at most every 100 ms, for as long as a load may be stuck (`stuck_after`, 10 s), and ends with an error after that or on a lasting refusal. The Watches also move on the once-a-second sweep, so a quiet database does not leave one waiting.
+- The diff costs one composition and one pass over the view per changed commit: O(view), not O(change). Each Watch's last view counts within `max_memory`, beside the entries.
+- A stream that fails, or a listener that ends, closes its subscription at once, so nothing collects changes for a consumer that will not take them.
+- A listener is a task on Streamgres's runtime that takes one event at a time and runs the handler on it; a second task waits on it to catch a panic and record how it ended. Shutdown asks every listener to stop, waits up to `shutdown_wait` for each to finish its event, aborts the rest, then stops the engine, which ends every stream and drops pending changes.
+- Lock order: the Watch registry, then the cache's state; a subscriber's inbox is taken last and alone.
 
 ## Modules
 

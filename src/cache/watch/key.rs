@@ -82,6 +82,8 @@ impl KeyRule {
     /// The rule for `select`: none for a count, else every table except one joined on its whole primary key.
     pub(crate) fn of(select: &Select, tables: &[&DbTable]) -> KeyRule {
         assert_eq!(select.nodes.len(), tables.len(), "one table per node");
+        // The catalog leaves out a table with no primary key, so every row here can be told apart.
+        assert!(tables.iter().all(|table| !table.pkey.is_empty()));
         if select.projection == Projection::CountStar {
             return KeyRule { nodes: Vec::new() };
         }
@@ -152,7 +154,7 @@ fn encode_value(value: &Value, depth: usize, out: &mut Vec<u8>) -> Result<(), St
         Value::Null => out.push(NULL),
         Value::Bool(flag) => out.extend_from_slice(&[BOOL, u8::from(*flag)]),
         Value::Int(int) => tagged(out, INT, &int.to_be_bytes()),
-        Value::Float(float) => tagged(out, FLOAT, &float.to_bits().to_be_bytes()),
+        Value::Float(float) => tagged(out, FLOAT, &canonical(*float).to_bits().to_be_bytes()),
         Value::String(text) => sized(out, STRING, text.as_bytes())?,
         Value::Numeric(numeric) => sized(out, NUMERIC, numeric.to_string().as_bytes())?,
         Value::Timestamp(at) => tagged(out, TIMESTAMP, &at.0.to_be_bytes()),
@@ -162,6 +164,17 @@ fn encode_value(value: &Value, depth: usize, out: &mut Vec<u8>) -> Result<(), St
         Value::Set(set) => list(out, &set.members(), depth)?,
     }
     Ok(())
+}
+
+/// One encoding for floats Postgres holds equal: both zeros, and every `NaN`.
+fn canonical(float: f64) -> f64 {
+    if float == 0.0 {
+        0.0
+    } else if float.is_nan() {
+        f64::NAN
+    } else {
+        float
+    }
 }
 
 fn tagged(out: &mut Vec<u8>, tag: u8, payload: &[u8]) {

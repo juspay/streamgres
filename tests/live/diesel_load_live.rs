@@ -292,3 +292,90 @@ where
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_diesel_query_is_watched_with_typed_rows() {
+    use streamgres::{Change, Flow};
+    let Some(dsn) = dsn() else { return };
+    let client = admin(&dsn).await;
+    client
+        .batch_execute(
+            "DROP SCHEMA IF EXISTS desk_watch CASCADE;
+             CREATE SCHEMA desk_watch;
+             CREATE TABLE desk_watch.teams (id int8 PRIMARY KEY, name text NOT NULL);
+             INSERT INTO desk_watch.teams VALUES (1, 'billing'), (2, 'support');
+             DO $$ BEGIN CREATE PUBLICATION streamgres; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
+             ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA desk_watch;",
+        )
+        .await
+        .expect("prepare");
+    let lib = Streamgres::start(Config::new(&dsn).schemas(["desk_watch"]))
+        .await
+        .expect("start");
+    diesel::table! {
+        desk_watch.teams (id) {
+            id -> Int8,
+            name -> Text,
+        }
+    }
+
+    let mut changes = teams::table
+        .filter(teams::id.le(5))
+        .select((teams::id, teams::name))
+        .on_change::<(i64, String)>(&lib)
+        .await
+        .expect("watch");
+    let snapshot = changes.next().await.expect("open").expect("snapshot");
+    let rows: Vec<(i64, String)> = snapshot
+        .into_iter()
+        .map(|change| match change {
+            Change::Entered { row, .. } => row,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(rows, vec![(1, "billing".into()), (2, "support".into())]);
+
+    let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let listener = teams::table
+        .select((teams::id, teams::name))
+        .on_change::<(i64, String)>(&lib)
+        .name("teams")
+        .spawn(move |event| {
+            let sent = sent.clone();
+            async move {
+                for change in event {
+                    if let Change::Changed { old, new, .. } = change {
+                        sent.send((old, new)).expect("the test listens");
+                        return Ok::<_, String>(Flow::Stop);
+                    }
+                }
+                Ok(Flow::Continue)
+            }
+        })
+        .await
+        .expect("spawn");
+    client
+        .batch_execute("UPDATE desk_watch.teams SET name = 'money' WHERE id = 1")
+        .await
+        .expect("update");
+    let event = changes.next().await.expect("open").expect("change");
+    match event.changes() {
+        [Change::Changed { old, new, .. }] => {
+            assert_eq!((old, new), (&(1, "billing".into()), &(1, "money".into())));
+        }
+        other => panic!("{other:?}"),
+    }
+    let (old, new) = seen.recv().await.expect("the listener's change");
+    assert_eq!((old.1.as_str(), new.1.as_str()), ("billing", "money"));
+    listener.stopped().await.expect("stopped by its handler");
+
+    lib.shutdown().await;
+    assert!(
+        changes.next().await.is_none(),
+        "shutdown ends a typed stream too"
+    );
+    client
+        .batch_execute("DROP SCHEMA desk_watch CASCADE;")
+        .await
+        .expect("clean up");
+}

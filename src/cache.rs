@@ -30,7 +30,10 @@ pub use metrics::Status;
 pub(crate) use reader::{CatalogVersion, Reader, ReaderCheck};
 pub(crate) use rows::CachedRows;
 pub use rows::{Column, Row, Rows};
-pub use watch::{Cause, Change, Changes, Event, Key, OwnedRow, Position};
+pub use watch::{
+    Cause, Change, Changes, Event, Flow, Key, Listener, OnChange, OwnedRow, Position,
+    SubscriptionKind, SubscriptionState, SubscriptionStatus, WatchStatus,
+};
 
 use crate::parser::{Projection, Select};
 use crate::sync::Command;
@@ -423,6 +426,7 @@ impl Cache {
         sql: &str,
         binds: &[Bind],
         reader: &Reader,
+        label: &Arc<str>,
     ) -> Result<Arc<watch::Subscriber>, Refusal> {
         // Reading it first keeps the query and waits on its fill as a read does.
         self.answer(sql, binds, reader, None, None)?;
@@ -433,7 +437,7 @@ impl Cache {
             .get_or_parse(sql, binds, &version, &catalog)
             .map_err(|reason| Refusal::Unsupported(reason.to_string()))?;
         let tables = self.admit(&select, &catalog, Some(reader))?;
-        watch::subscribe(&self.shared, sql, binds, &select, &version, &tables)
+        watch::subscribe(&self.shared, sql, binds, &select, &version, &tables, label)
     }
 
     fn answer_catalog(
@@ -631,45 +635,7 @@ impl Cache {
         sql: &str,
         binds: &[Bind],
     ) -> Result<(), Refusal> {
-        let shared = &self.shared;
-        let config = &shared.config;
-        if state::entry_metadata_bytes(&select.query) > config.max_entry_bytes.min(config.max_bytes)
-        {
-            return Err(Refusal::Unavailable(
-                "the query metadata exceeds the cache's byte budget".to_owned(),
-            ));
-        }
-        let mut state = shared.write();
-        if state.entry_of(&select.query).is_some() {
-            return Ok(());
-        }
-        let (commands, unsubscribe) = {
-            let running = state.running()?;
-            (running.commands.clone(), running.unsubscribe.clone())
-        };
-        let (id, evicted) = state.add_entry(
-            select.query.clone(),
-            config.max_entries,
-            shared.now(),
-            ttl,
-            sql.into(),
-            binds.into(),
-        );
-        for sub in evicted
-            .into_iter()
-            .chain(state.keep_within(config, &shared.counters))
-        {
-            let _ = unsubscribe.send(sub);
-        }
-        let register = Command::Register {
-            query: select.query.clone(),
-            token: id,
-        };
-        if commands.try_send(register).is_err() {
-            state.remove_entry(id);
-            return Err(Refusal::NotReady("the engine is busy".to_owned()));
-        }
-        Ok(())
+        keep(&self.shared, select, ttl, sql, binds, false)
     }
 
     /// The engine's health and what it holds now ([`Status`]).
@@ -681,7 +647,11 @@ impl Cache {
             _ => None,
         };
         let lag = (running && state.heard_once()).then(|| state.lag());
-        Status::of(&self.shared.counters, running, slot, state.held(), lag)
+        let mut status = Status::of(&self.shared.counters, running, slot, state.held(), lag);
+        drop(state);
+        // The registry is taken after the state is let go, never inside it.
+        status.watches = self.shared.watches().status();
+        status
     }
 
     /// Stops the engine, lets it clean up and waits for its threads.
@@ -696,6 +666,58 @@ impl Cache {
             let _ = thread.join();
         }
     }
+}
+
+/// Registers `select`'s query with the engine unless it is kept already, `watched` keeping it from expiry and eviction from the start.
+fn keep(
+    shared: &Shared,
+    select: &Select,
+    ttl: Ttl,
+    sql: &str,
+    binds: &[Bind],
+    watched: bool,
+) -> Result<(), Refusal> {
+    let config = &shared.config;
+    if state::entry_metadata_bytes(&select.query) > config.max_entry_bytes.min(config.max_bytes) {
+        return Err(Refusal::Unavailable(
+            "the query metadata exceeds the cache's byte budget".to_owned(),
+        ));
+    }
+    let mut state = shared.write();
+    if state.entry_of(&select.query).is_some() {
+        return Ok(());
+    }
+    let (commands, unsubscribe) = {
+        let running = state.running()?;
+        (running.commands.clone(), running.unsubscribe.clone())
+    };
+    let (id, evicted) = state.add_entry(
+        select.query.clone(),
+        config.max_entries,
+        shared.now(),
+        ttl,
+        sql.into(),
+        binds.into(),
+    );
+    if watched {
+        state.watch(&select.query);
+    }
+    for sub in evicted
+        .into_iter()
+        .chain(state.keep_within(config, &shared.counters))
+    {
+        let _ = unsubscribe.send(sub);
+    }
+    let register = Command::Register {
+        query: select.query.clone(),
+        token: id,
+    };
+    if commands.try_send(register).is_err() {
+        state.remove_entry(id);
+        return Err(Refusal::NotReady("the engine is busy".to_owned()));
+    }
+    assert!(state.entry_of(&select.query) == Some(id));
+    Ok(())
 }
 
 impl Drop for Cache {

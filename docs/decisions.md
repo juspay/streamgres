@@ -115,6 +115,36 @@ while let Some(event) = changes.next().await {
 | Ends | Dropping `Changes`; `shutdown()` ends every stream with `None`; a refused query or a schema change that breaks the statement ends it with `Error::Unavailable` or `Error::SchemaChanged`. |
 | Retention | A watched query neither expires nor is evicted while it has subscribers; after the last leaves, its ttl counts from then. |
 | Bounds | 10 000 Watches and 10 000 subscribers per Watch; keys up to 4 KiB. |
+| Memory | Each Watch's last view counts within `max_memory`, so watched queries can push other queries out; a view's size shows in `status().watches`. |
+| A dropped query | When the engine drops a watched query for a passing reason, the Watch registers it again, for up to 10 s, before ending with `Error::Unavailable`. |
+| Keyless tables | A table with no primary key is not in the catalog, so neither `load_live` nor `on_change` reads it. |
+
+**Listeners**
+
+```rust
+let listener = sg
+    .on_change(Sql::new("SELECT id, status FROM orders WHERE status = 'failed'"))
+    .name("failed orders")
+    .spawn(|event| async move {
+        for change in event { /* set state by change.key() */ }
+        Ok::<_, MyError>(Flow::Continue)
+    })
+    .await?;
+// later, from anywhere but the handler itself
+listener.stop();
+listener.stopped().await?;
+```
+
+| Rule | Decision |
+|---|---|
+| Order | One event at a time per listener, in order, on Streamgres's runtime; the engine thread never waits on a handler. |
+| `Err` | Logged and counted in `status()`; the listener goes on with the next event, and the failed one is not sent again. |
+| Panic | Caught: the listener ends, `stopped()` returns `Error::Panicked` with the message, and `status().stopped_listeners` shows it failed. |
+| Stop | The handler returns `Flow::Stop`, or anyone calls `listener.stop()`; the handler finishes the event it is on. Dropping the `Listener` does not stop it. |
+| Shutdown | Every listener is asked to stop and given `Config::shutdown_wait` (10 s) to finish its event, then aborted (`stopped()` returns `Error::Stopped`); pending changes are dropped. |
+| Typed rows | A Diesel query's `on_change::<U>(&sg)` reads each row through `U`'s `FromSqlRow`, off the engine thread. Registration errors are Streamgres `Error`s. |
+| Names | `.name()` labels a subscription for `status()` and logs; the call site by default. Not unique, never looked up. |
+| Status | `status().watches` lists each Watch (SQL, position, rows, memory) and its live subscriptions (kind, position, pending changes and commits, oldest pending, merged events, errors, handler time); `stopped_listeners` keeps the last 64 that ended. |
 
 ## 3. Startup: what is set in `Config`
 
@@ -373,7 +403,9 @@ Left out, for separate PRs:
 - Every reason a read cannot come from memory fails it by default: an engine restart for a schema change (section 5) is a read outage until the engine is back; reads over a budget fail rather than run on Postgres.
 - A schema change is noticed only at the next write to the changed table (section 5).
 - An idle database is ready at start once the server's keepalive passes the latest sample; on PostgreSQL 17 against a primary that took about 0.55 s, measured. Older servers and standbys are not measured.
-- A Watch's last view is kept outside `max_memory`, and each changed commit costs one composition of its view, not of the change.
+- Each changed commit costs a Watch one composition of its view, not of the change; measured in M2.
+- Pending changes are counted in `status()` but not in `max_memory`: a slow subscriber keeps the view it last took alive until it takes the next event.
+- A listener's handler that panics is also printed by the process's panic hook.
 - Under asynchronous commit a commit is visible before its WAL is written, so memory may trail Postgres by `max_lag` plus up to three `wal_writer_delay` (600 ms by default). Sampling the insert position instead could stall an idle database, since it can sit past a page header the feed never reaches.
 
 ## 13. Open for review

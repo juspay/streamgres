@@ -83,6 +83,10 @@ pub struct Status {
     pub evicted: u64,
     /// Engines started after the first.
     pub restarts: u64,
+    /// Each watched query and its live subscriptions.
+    pub watches: Vec<super::WatchStatus>,
+    /// The last listeners that stopped or failed, oldest first, up to 64.
+    pub stopped_listeners: Vec<super::SubscriptionStatus>,
 }
 
 impl Status {
@@ -106,6 +110,8 @@ impl Status {
             unsupported: read(&counters.unsupported),
             evicted: read(&counters.evicted),
             restarts: read(&counters.restarts),
+            watches: Vec::new(),
+            stopped_listeners: Vec::new(),
         }
     }
 }

@@ -114,6 +114,8 @@ pub(super) struct Carried {
     pub sql: Arc<str>,
     pub binds: Arc<[Bind]>,
     pub usage: Arc<Usage>,
+    /// Whether a Watch reads it, so the next engine keeps it from eviction while it loads.
+    pub watched: bool,
 }
 
 /// Retention shared with answers kept on threads, so a hit counts even when it takes no lock.
@@ -167,6 +169,8 @@ pub(super) struct State {
     refused_bytes: usize,
     /// What every entry weighs together.
     bytes: usize,
+    /// What the Watches' last views weigh, kept outside the entries but within the same budget.
+    watched_bytes: usize,
     /// Entries a change left weighing more than one query may.
     overweight: Vec<u64>,
 }
@@ -246,6 +250,7 @@ impl Shared {
                 refused: HashMap::new(),
                 refused_bytes: 0,
                 bytes: 0,
+                watched_bytes: 0,
                 overweight: Vec::new(),
             }),
             epoch: AtomicU64::new(0),
@@ -449,7 +454,17 @@ impl State {
 
     /// How many queries are kept, and what they weigh.
     pub fn held(&self) -> (usize, usize) {
-        (self.entries.len(), self.bytes)
+        (self.entries.len(), self.weight())
+    }
+
+    /// What the entries and the Watches' views weigh together, as the memory limit counts them.
+    fn weight(&self) -> usize {
+        self.bytes.saturating_add(self.watched_bytes)
+    }
+
+    /// Records what the Watches' views weigh now.
+    pub fn set_watched_bytes(&mut self, bytes: usize) {
+        self.watched_bytes = bytes;
     }
 
     /// A new pending entry for `query`, and the subscriptions of entries evicted to stay within `max_entries`.
@@ -583,7 +598,12 @@ impl State {
         let ordered_weight = crate::compose::ordered_bytes(&ordered)
             .saturating_add(super::parse::plan_bytes(&kept.plan));
         let bytes = kept.bytes().saturating_add(ordered_weight);
-        if self.bytes.saturating_sub(old_ordered).saturating_add(bytes) > config.max_bytes {
+        if self
+            .weight()
+            .saturating_sub(old_ordered)
+            .saturating_add(bytes)
+            > config.max_bytes
+        {
             return;
         }
         let Some(entry) = self.entries.get_mut(&id) else {
@@ -673,6 +693,7 @@ impl State {
                 sql: entry.sql.clone(),
                 binds: entry.binds.clone(),
                 usage: entry.usage.clone(),
+                watched: entry.watched,
             })
             .collect()
     }
@@ -836,7 +857,7 @@ impl State {
             );
             ended.push(sub);
         }
-        while self.bytes > config.max_bytes {
+        while self.weight() > config.max_bytes {
             let before = self.entries.len();
             let evicted = self.evict_oldest((self.entries.len() / 16).max(1));
             if self.entries.len() == before {

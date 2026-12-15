@@ -78,6 +78,23 @@ pub trait LoadLive: AsQuery + Sized {
             types: PhantomData,
         }
     }
+
+    /// Watches the query: await it for a [`crate::Changes`] stream of `U` rows, or [`spawn`](crate::OnChange::spawn) a handler on it; a row that no longer reads as `U` ends the subscription with [`crate::Error::SchemaChanged`].
+    #[track_caller]
+    fn on_change<'a, U>(self, lib: &'a Streamgres) -> crate::OnChange<'a, U>
+    where
+        Self::Query: QueryFragment<Pg> + QueryId + Send + 'a,
+        Self::SqlType: CompatibleType<U, Pg>,
+        U: FromSqlRow<<Self::SqlType as CompatibleType<U, Pg>>::SqlType, Pg> + 'static,
+    {
+        let sql = prepare(self.as_query(), lib);
+        let sql = Box::pin(async move { sql.await.map_err(into_streamgres) });
+        let read = std::sync::Arc::new(|row: crate::OwnedRow| {
+            decode_one::<<Self::SqlType as CompatibleType<U, Pg>>::SqlType, U>(&row)
+                .map_err(|error| error.to_string())
+        });
+        crate::OnChange::new(lib, sql, read, Location::caller())
+    }
 }
 
 impl<T: AsQuery> LoadLive for T {}
@@ -228,6 +245,37 @@ where
             U::build_from_row(&row).map_err(Error::DeserializationError)
         })
         .collect()
+}
+
+/// Decodes one row of an event the way Diesel reads a row, through `U`'s `FromSqlRow`.
+fn decode_one<ST, U>(row: &crate::OwnedRow) -> QueryResult<U>
+where
+    U: FromSqlRow<ST, Pg>,
+{
+    let (rows, index) = row.parts();
+    let names: Vec<&str> = rows.columns().iter().map(|column| column.name()).collect();
+    let oids: Vec<NonZeroU32> = rows
+        .columns()
+        .iter()
+        .map(|column| NonZeroU32::new(column.type_oid()).unwrap_or(NonZeroU32::MIN))
+        .collect();
+    let (buffer, _) = rows.raw();
+    let cells = rows.row(index).ok_or_else(|| {
+        Error::DeserializationError("the event's row is missing from its rows".into())
+    })?;
+    let row = CachedRow::new(&names, &oids, buffer, cells.cells());
+    U::build_from_row(&row).map_err(Error::DeserializationError)
+}
+
+/// A Diesel error from rendering a query as Streamgres reports it: the Streamgres error inside, or the statement as unsupported.
+fn into_streamgres(error: Error) -> StreamgresError {
+    match error {
+        Error::QueryBuilderError(inner) => match inner.downcast::<StreamgresError>() {
+            Ok(error) => *error,
+            Err(inner) => StreamgresError::Unsupported(inner.to_string()),
+        },
+        other => StreamgresError::Unsupported(other.to_string()),
+    }
 }
 
 /// Renders `query` to SQL and binds at await time, so an unknown custom type can be refreshed without blocking Diesel's synchronous lookup.

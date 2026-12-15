@@ -191,7 +191,7 @@ fn supervise_with(shared: &Shared, mut run: impl FnMut(&Shared) -> Result<(), En
 }
 
 /// What a panic carried, when it was text.
-fn panic_text(panic: &(dyn std::any::Any + Send)) -> &str {
+pub(super) fn panic_text(panic: &(dyn std::any::Any + Send)) -> &str {
     panic
         .downcast_ref::<&str>()
         .copied()
@@ -241,6 +241,7 @@ async fn rehydrate(
             if let Some(entry) = state.entries.get_mut(&id) {
                 // The query keeps its last read and ttl, so a restart does not extend its life.
                 entry.usage = kept.usage;
+                entry.watched = kept.watched;
             }
             for sub in evicted
                 .into_iter()
@@ -317,7 +318,12 @@ async fn serve(shared: &Shared, instance: Instance) -> Result<(), String> {
                 Vec::new()
             }
             sub = unsubscribed.recv() => sub.into_iter().collect(),
-            _ = sweep.tick() => shared.write().sweep(shared.now(), config),
+            _ = sweep.tick() => {
+                let ended = shared.write().sweep(shared.now(), config);
+                // A Watch also moves on a quiet database: a dropped query is registered again, and an ended one let go.
+                super::watch::advance(shared);
+                ended
+            }
             () = shared.stopping.wait() => return Ok(()),
             reason = &mut failed => return Err(reason),
         };

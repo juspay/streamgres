@@ -424,7 +424,31 @@ async fn applying_every_event_reproduces_the_query_under_random_writes() {
     let client = admin(&dsn).await;
     let mut random = Seeded(seed | 1);
     let mut next_id = 100;
-    for _ in 0..200 {
+    for step in 0..300 {
+        // Subscribers come and go mid-stream, and one schema change restarts the engine under them all.
+        if step % 40 == 20 {
+            let sql = queries[usize::try_from(random.below(3)).expect("small")];
+            let mut changes = lib.on_change(Sql::new(sql)).await.expect("join");
+            let mut view = BTreeMap::new();
+            let snapshot = next(&mut changes).await;
+            apply(&mut view, &snapshot);
+            watches.push((sql, changes, view, snapshot.to()));
+        }
+        if step % 55 == 30 && watches.len() > queries.len() {
+            watches.remove(
+                queries.len()
+                    + usize::try_from(random.below(2)).expect("small")
+                        % (watches.len() - queries.len()),
+            );
+        }
+        if step == 150 {
+            client
+                .batch_execute(
+                    "ALTER TABLE watch_sim.desks ADD COLUMN floor int8 NOT NULL DEFAULT 0",
+                )
+                .await
+                .expect("schema change");
+        }
         let ticket = 1 + random.below(30);
         let desk = 1 + random.below(4);
         let statement = match random.below(6) {
@@ -449,11 +473,17 @@ async fn applying_every_event_reproduces_the_query_under_random_writes() {
         };
         client.batch_execute(&statement).await.expect(&statement);
         // Take whatever has arrived, so subscribers see both single commits and merged ones.
-        for (_, changes, view, last) in &mut watches {
+        // The first subscriber of each query is slow: it takes events only every tenth step, so they merge.
+        for (index, (sql, changes, view, last)) in watches.iter_mut().enumerate() {
+            if index < queries.len() && step % 10 != 0 {
+                continue;
+            }
             while let Ok(Some(event)) =
                 tokio::time::timeout(Duration::from_millis(random.below(3)), changes.next()).await
             {
-                let event = event.expect("no error");
+                let event = event.unwrap_or_else(|error| {
+                    panic!("step {step}, subscriber {index} of `{sql}`: {error}")
+                });
                 assert_eq!(event.from(), *last, "events continue from each other");
                 *last = event.to();
                 apply(view, &event);

@@ -64,3 +64,13 @@ fn the_constant_key_decodes_as_an_empty_row() {
     assert_eq!(Key::from_bytes(key.as_bytes()), Some(key.clone()));
     assert_eq!(key.to_string(), "()");
 }
+
+#[test]
+fn floats_postgres_holds_equal_make_one_key() {
+    let zero = encode(&[Value::Float(0.0)]).expect("zero");
+    let negative = encode(&[Value::Float(-0.0)]).expect("negative zero");
+    let nan = encode(&[Value::Float(f64::NAN)]).expect("nan");
+    let other_nan = encode(&[Value::Float(-f64::NAN)]).expect("other nan");
+    assert_eq!(zero, negative);
+    assert_eq!(nan, other_nan);
+}

@@ -27,7 +27,7 @@ fn view(rows: &[(i64, i64)]) -> View {
         .iter()
         .map(|(id, _)| encode(&[Value::Int(*id)]).expect("key"))
         .collect();
-    View::new(columns(), all, 0..rows.len(), keys).expect("view")
+    View::new(columns(), all, 0..rows.len(), keys, 0).expect("view")
 }
 
 /// The diff as `(id, kind)` pairs, sorted.
@@ -77,7 +77,7 @@ fn two_rows_with_one_key_are_refused() {
         vec![Value::Int(2)].into_boxed_slice(),
     ]);
     let key = encode(&[Value::Int(1)]).expect("key");
-    assert!(View::new(columns(), all, 0..2, vec![key.clone(), key]).is_err());
+    assert!(View::new(columns(), all, 0..2, vec![key.clone(), key], 0).is_err());
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn a_view_keeps_only_its_window() {
     let keys = (1..3)
         .map(|id| encode(&[Value::Int(id)]).expect("key"))
         .collect();
-    let windowed = View::new(columns(), all, 1..3, keys).expect("view");
+    let windowed = View::new(columns(), all, 1..3, keys, 0).expect("view");
     assert_eq!(windowed.len(), 2);
     let ids: Vec<_> = windowed
         .ordered()

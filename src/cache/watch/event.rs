@@ -82,30 +82,36 @@ impl OwnedRow {
     pub fn columns(&self) -> &[Column] {
         self.rows.columns()
     }
+
+    /// The rows this one shares a buffer with, and its index among them; for the Diesel adapter.
+    #[cfg_attr(not(feature = "diesel"), allow(dead_code))]
+    pub(crate) fn parts(&self) -> (&Rows, usize) {
+        (&self.rows, self.index)
+    }
 }
 
 /// How one row of the view differs from the last event: it entered, changed or left the view, which says nothing of why.
 #[derive(Debug, Clone)]
-pub enum Change {
+pub enum Change<R = OwnedRow> {
     Entered {
         key: Key,
         at: Position,
-        row: OwnedRow,
+        row: R,
     },
     Changed {
         key: Key,
         at: Position,
-        old: OwnedRow,
-        new: OwnedRow,
+        old: R,
+        new: R,
     },
     Left {
         key: Key,
         at: Position,
-        old: OwnedRow,
+        old: R,
     },
 }
 
-impl Change {
+impl<R> Change<R> {
     /// The row's identity in the view.
     pub fn key(&self) -> &Key {
         match self {
@@ -123,20 +129,42 @@ impl Change {
             }
         }
     }
+
+    /// The change with its rows read as `T`, failing on the first that does not read.
+    fn try_map<T>(self, read: &dyn Fn(R) -> Result<T, String>) -> Result<Change<T>, String> {
+        Ok(match self {
+            Change::Entered { key, at, row } => Change::Entered {
+                key,
+                at,
+                row: read(row)?,
+            },
+            Change::Changed { key, at, old, new } => Change::Changed {
+                key,
+                at,
+                old: read(old)?,
+                new: read(new)?,
+            },
+            Change::Left { key, at, old } => Change::Left {
+                key,
+                at,
+                old: read(old)?,
+            },
+        })
+    }
 }
 
 /// One delivery to a subscriber: the whole view first, then the rows that differ since the event before.
 #[derive(Debug, Clone)]
-pub struct Event {
+pub struct Event<R = OwnedRow> {
     snapshot: bool,
     from: Position,
     to: Position,
     txns: u64,
     cause: Cause,
-    changes: Vec<Change>,
+    changes: Vec<Change<R>>,
 }
 
-impl Event {
+impl<R> Event<R> {
     /// Whether this is the first event, holding every row of the view as entered.
     pub fn is_snapshot(&self) -> bool {
         self.snapshot
@@ -162,7 +190,7 @@ impl Event {
     }
 
     /// The changes, in no promised order except a snapshot's, which is the query's.
-    pub fn changes(&self) -> &[Change] {
+    pub fn changes(&self) -> &[Change<R>] {
         &self.changes
     }
 
@@ -173,19 +201,39 @@ impl Event {
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty()
     }
+
+    /// The event with its rows read as `T`, failing on the first row that does not read.
+    pub(crate) fn try_map<T>(
+        self,
+        read: &dyn Fn(R) -> Result<T, String>,
+    ) -> Result<Event<T>, String> {
+        let changes = self
+            .changes
+            .into_iter()
+            .map(|change| change.try_map(read))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Event {
+            snapshot: self.snapshot,
+            from: self.from,
+            to: self.to,
+            txns: self.txns,
+            cause: self.cause,
+            changes,
+        })
+    }
 }
 
-impl IntoIterator for Event {
-    type Item = Change;
-    type IntoIter = std::vec::IntoIter<Change>;
+impl<R> IntoIterator for Event<R> {
+    type Item = Change<R>;
+    type IntoIter = std::vec::IntoIter<Change<R>>;
     fn into_iter(self) -> Self::IntoIter {
         self.changes.into_iter()
     }
 }
 
-impl<'a> IntoIterator for &'a Event {
-    type Item = &'a Change;
-    type IntoIter = std::slice::Iter<'a, Change>;
+impl<'a, R> IntoIterator for &'a Event<R> {
+    type Item = &'a Change<R>;
+    type IntoIter = std::slice::Iter<'a, Change<R>>;
     fn into_iter(self) -> Self::IntoIter {
         self.changes.iter()
     }
