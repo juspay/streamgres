@@ -68,8 +68,6 @@ use tokio_postgres::config::Host;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::PgLsn;
 
-use super::ddl::{self, DdlSource};
-use crate::ivm::SchemaChange;
 use crate::log::{log_info, log_warn};
 use crate::model::{
     Catalog, ColumnName, DataFrameKey, DataFrameRow, DbTable, DeleteQuery, InsertQuery, Position,
@@ -115,15 +113,11 @@ pub struct Batch {
 
 /// One decoded transaction: the end of its commit record (the position of
 /// its writes), its writes on catalog tables (none when it touched no
-/// table the catalog declares), the schema changes it carried with the
-/// catalog they make (`None` when it carried none), when it committed and
-/// how long decoding it took.
+/// table the catalog declares), when it committed and how long decoding it took.
 #[derive(Debug)]
 pub struct Transaction {
     pub at: Position,
     pub writes: Vec<WriteQuery>,
-    pub schema: Vec<SchemaChange>,
-    pub catalog: Option<Arc<Catalog>>,
     pub committed_at_micros: i64,
     pub decode: Duration,
 }
@@ -144,26 +138,14 @@ struct Described {
     plain_json: bool,
 }
 
-/// The mapping of decoded messages onto catalog writes: the catalog as
-/// the feed has it (it grows as the trigger's messages arrive, so a row
-/// after a change is decoded on the shape it was written in), the
+/// The mapping of decoded messages onto catalog writes: the catalog, the
 /// relations announced so far and the transaction being collected.
 pub struct Decoder {
     catalog: Arc<Catalog>,
     relations: HashMap<i32, Relation>,
     pending: Vec<WriteQuery>,
-    /// Where schema changes are heard, when they are heard at all.
-    ddl: Option<DdlSource>,
-    /// The schema changes absorbed since a transaction was last yielded,
-    /// for the next one to carry. They outlive a lost connection on
-    /// purpose: a transaction cut off before its commit is streamed again
-    /// from its start, its messages then mean nothing against a catalog
-    /// that already has them, and the engine must still be told.
-    changes: Vec<SchemaChange>,
     decode: Duration,
-    admission: Option<Arc<crate::sync::CatalogHandle>>,
-    ddl_seen: bool,
-    /// The table shapes the engine started with, when a changed shape stops the feed instead of a DDL trigger.
+    /// The table shapes the engine started with: a changed shape stops the feed, and the engine restarts on the new schema.
     shape_watch: Option<ShapeWatch>,
 }
 
@@ -180,11 +162,7 @@ impl Decoder {
             catalog,
             relations: HashMap::new(),
             pending: Vec::new(),
-            ddl: None,
-            changes: Vec::new(),
             decode: Duration::ZERO,
-            admission: None,
-            ddl_seen: false,
             shape_watch: None,
         }
     }
@@ -193,15 +171,6 @@ impl Decoder {
     pub fn watching(catalog: Arc<Catalog>, shapes: Arc<super::Shapes>, schemas: Vec<String>) -> Self {
         Decoder {
             shape_watch: Some(ShapeWatch { shapes, schemas }),
-            ..Self::new(catalog)
-        }
-    }
-
-    /// A decoder over `catalog` that follows the schema changes `ddl`
-    /// announces.
-    pub fn with_ddl(catalog: Arc<Catalog>, ddl: DdlSource) -> Self {
-        Decoder {
-            ddl: Some(ddl),
             ..Self::new(catalog)
         }
     }
@@ -231,96 +200,26 @@ impl Decoder {
         match event {
             ReplicationEvent::Begin { .. } => {
                 self.pending.clear();
-                self.ddl_seen = false;
                 Ok(None)
             }
             ReplicationEvent::Commit {
                 end_lsn,
                 commit_time_micros,
                 ..
-            } => {
-                if std::mem::take(&mut self.ddl_seen)
-                    && let Some(admission) = &self.admission
-                {
-                    admission.invalidate_admission();
-                }
-                let schema = std::mem::take(&mut self.changes);
-                Ok(Some(Transaction {
-                    at: position(end_lsn),
-                    writes: std::mem::take(&mut self.pending),
-                    catalog: (!schema.is_empty()).then(|| self.catalog.clone()),
-                    schema,
-                    committed_at_micros: commit_time_micros,
-                    decode: Duration::ZERO,
-                }))
-            }
+            } => Ok(Some(Transaction {
+                at: position(end_lsn),
+                writes: std::mem::take(&mut self.pending),
+                committed_at_micros: commit_time_micros,
+                decode: Duration::ZERO,
+            })),
             ReplicationEvent::XLogData { data, .. } => {
                 self.decode(&data)?;
                 Ok(None)
             }
-            ReplicationEvent::Message {
-                prefix,
-                content,
-                lsn,
-                ..
-            } => {
-                if self.ddl.as_ref().is_some_and(|ddl| ddl.prefix == prefix) {
-                    self.migrate(position(lsn), &content)?;
-                }
-                Ok(None)
-            }
-            ReplicationEvent::KeepAlive { .. } | ReplicationEvent::StoppedAt { .. } => Ok(None),
+            ReplicationEvent::Message { .. }
+            | ReplicationEvent::KeepAlive { .. }
+            | ReplicationEvent::StoppedAt { .. } => Ok(None),
         }
-    }
-
-    /// Absorb one message of the trigger, written at `at`: the catalog
-    /// becomes what the message makes of it, every row decoded from here
-    /// on is laid out on that, and the changes wait for the commit that
-    /// carries them. A message that changes nothing the catalog carries
-    /// leaves everything as it was. A change the server cannot follow, or
-    /// a message it cannot read, is the error that stops the feed, and
-    /// with it the server; restarted, it loads the catalog as it is then.
-    fn migrate(&mut self, at: Position, content: &Bytes) -> Result<(), StorageError> {
-        let Some(source) = &self.ddl else {
-            return Ok(());
-        };
-        let text = std::str::from_utf8(content).map_err(|_| {
-            StorageError(format!(
-                "the DDL message at {} is not UTF-8",
-                super::lsn::text(at)
-            ))
-        })?;
-        let message = ddl::DdlMessage::parse(text).map_err(|reason| {
-            StorageError(format!(
-                "the DDL message at {}: {reason}",
-                super::lsn::text(at)
-            ))
-        })?;
-        self.ddl_seen = true;
-        if !message.is_update() {
-            return Ok(());
-        }
-        let classified =
-            ddl::classify(&self.catalog, &source.schemas, &message).map_err(|reason| {
-                StorageError(format!(
-                    "schema change at {} ({}) the server cannot follow: {reason}; the server stops here and, restarted, serves the schema as it is now",
-                    super::lsn::text(at),
-                    message.tag()
-                ))
-            })?;
-        if classified.changes.is_empty() {
-            return Ok(());
-        }
-        for change in &classified.changes {
-            log_info!(
-                "schema change at {} ({}): {change}",
-                super::lsn::text(at),
-                message.tag()
-            );
-        }
-        self.catalog = Arc::new(classified.catalog);
-        self.changes.extend(classified.changes);
-        Ok(())
     }
 
     /// Map one `pgoutput` row message onto the pending transaction.
@@ -797,8 +696,6 @@ impl Transport {
                 at: transaction.at,
                 progress: feed.progress(),
                 watched: watched_writes,
-                schema: transaction.schema,
-                catalog: transaction.catalog,
                 received: Instant::now(),
                 committed_at_micros: transaction.committed_at_micros,
                 decode: transaction.decode,
@@ -975,24 +872,6 @@ impl Feed {
         }
     }
 
-    /// A decoder for `catalog` that follows the schema changes `ddl`
-    /// announces; a feed kept across the connections of one slot, so the
-    /// catalog it grows is never lost with a connection.
-    pub fn with_ddl(catalog: Arc<Catalog>, ddl: DdlSource) -> Self {
-        Feed {
-            decoder: Decoder::with_ddl(catalog, ddl),
-            progress: Position(0),
-        }
-    }
-
-    pub(crate) fn with_admission(
-        mut self,
-        admission: Option<Arc<crate::sync::CatalogHandle>>,
-    ) -> Self {
-        self.decoder.admission = admission;
-        self
-    }
-
     /// The catalog as the feed has it.
     pub fn catalog(&self) -> &Arc<Catalog> {
         self.decoder.catalog()
@@ -1037,26 +916,6 @@ impl PgStream {
         Ok(PgStream {
             transport,
             feed: Feed::new(catalog),
-            client,
-        })
-    }
-
-    /// [`PgStream::open`], the feed following the schema changes `ddl`
-    /// announces.
-    pub async fn open_with(
-        dsn: &str,
-        slot: &str,
-        publication: &str,
-        catalog: Arc<Catalog>,
-        ddl: DdlSource,
-    ) -> Result<Self, StorageError> {
-        Transport::prepare(dsn, slot, publication).await?;
-        let transport = Transport::open(dsn, slot, publication).await?;
-        let config: tokio_postgres::Config = dsn.parse()?;
-        let client = super::open(&config, &tokio::runtime::Handle::current()).await?;
-        Ok(PgStream {
-            transport,
-            feed: Feed::with_ddl(catalog, ddl),
             client,
         })
     }

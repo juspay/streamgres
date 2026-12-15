@@ -27,10 +27,10 @@ use super::rows::Rows;
 use super::CatalogVersion;
 use super::state::{Carried, Phase, Running, Shared};
 use crate::log::{log_info, log_warn};
-use crate::model::{MultiTableReadQuery, Position, SubId};
+use crate::model::{Catalog, MultiTableReadQuery, Position, SubId};
 use crate::shutdown::Shutdown;
 use crate::sync::pg::connections::SessionError;
-use crate::sync::{CatalogHandle, Command, Event};
+use crate::sync::{Command, Event};
 
 /// A future the supervisor's thread polls; it need not be `Send`.
 pub(crate) type LocalFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
@@ -45,7 +45,7 @@ pub(crate) struct Instance {
     /// What the engine reports: rows, positions, refusals.
     pub events: mpsc::UnboundedReceiver<Event>,
     /// The catalog the instance reads by, as it follows schema changes.
-    pub catalog: Arc<CatalogHandle>,
+    pub catalog: Arc<Catalog>,
     /// Where the source is, sampled apart from the change feed, with the
     /// instant just before each sample was asked for.
     pub source: mpsc::UnboundedReceiver<(Position, Instant)>,
@@ -226,19 +226,18 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> &str {
 async fn rehydrate(
     shared: &Shared,
     carried: Vec<Carried>,
-    catalog: &CatalogHandle,
+    catalog: &Arc<Catalog>,
     commands: &mpsc::Sender<Command<MultiTableReadQuery>>,
     unsubscribe: &mpsc::UnboundedSender<SubId>,
 ) -> Result<(), String> {
     if carried.is_empty() {
         return Ok(());
     }
-    let catalog = catalog.load();
-    let version = CatalogVersion::of(&catalog);
+    let version = CatalogVersion::of(catalog);
     let config = &shared.config;
     let (mut loaded, mut dropped) = (0usize, 0usize);
     for kept in carried {
-        let select = match shared.parsed.get_or_parse(&kept.sql, &kept.binds, &version, &catalog) {
+        let select = match shared.parsed.get_or_parse(&kept.sql, &kept.binds, &version, catalog) {
             Ok(select) => select,
             Err(reason) => {
                 log_warn!("a kept query is not loaded again: {reason}");

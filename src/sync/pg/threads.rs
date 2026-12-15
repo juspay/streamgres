@@ -16,9 +16,8 @@
 //! At startup it can drop this server's inactive slots once they have
 //! exceeded an explicitly configured age; the PostgreSQL 17
 //! `inactive_since` timestamp makes that cleanup safe across restarts.
-//! Schema changes reach the feed as the messages of the schema-change
-//! event trigger ([`super::ddl`]); the server refuses to serve
-//! without that trigger ([`require_ddl_trigger`]).
+//! A table whose shape changes stops the feed, and the engine restarts on
+//! the new schema.
 //!
 //! A consumer that must read some rows for itself (an application's
 //! mutation-id table, say) names those tables in [`Settings::watched`].
@@ -34,14 +33,13 @@ use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tokio::task::spawn_local;
 
-use super::ddl::{self, DdlSource};
-use super::{Feed, Keepalive, PgStorage, Transport, load_catalog};
+use super::{Feed, Keepalive, PgStorage, Transport};
 use crate::ivm::MultiTableIVM;
 use crate::log::{log_error, log_info, log_warn};
 use crate::model::{Catalog, MultiTableReadQuery, Position, TableName};
 use crate::shutdown::Shutdown;
 use crate::stats::Stats;
-use crate::sync::{CatalogHandle, Command, Event, Runtime, Service, Sources, Transaction};
+use crate::sync::{Command, Event, Runtime, Service, Sources, Transaction};
 
 /// How the engine side reaches its database.
 ///
@@ -65,9 +63,6 @@ use crate::sync::{CatalogHandle, Command, Event, Runtime, Service, Sources, Tran
 ///   database so that nothing between drops it ([`Keepalive`]).
 /// - `watched`: tables whose writes are copied to the consumer as they
 ///   are decoded, besides being routed like every other write.
-/// - `ddl_trigger`: the event trigger on `ddl_command_end` through which
-///   schema changes are heard; the server will not serve without it.
-/// - `ddl_prefix`: the prefix of that trigger's logical messages.
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub dsn: String,
@@ -85,10 +80,8 @@ pub struct Settings {
     pub read_threads: usize,
     pub keepalive: Keepalive,
     pub watched: Vec<TableName>,
-    pub ddl_trigger: String,
-    pub ddl_prefix: String,
-    /// The table shapes the engine started with; when set, the feed stops on a changed shape and ignores the DDL trigger.
-    pub shapes: Option<Arc<super::Shapes>>,
+    /// The table shapes the engine started with; the feed stops when one changes.
+    pub shapes: Arc<super::Shapes>,
     /// Whether the service tells its consumer when a subscription's rows
     /// become incomplete and complete again
     /// ([`crate::sync::Service::with_settle_reports`]).
@@ -138,84 +131,18 @@ pub struct FeedHandle {
 /// keep listening.
 pub type ServiceTask = tokio::task::JoinHandle<Runtime<MultiTableIVM>>;
 
-/// Load the catalog of `schemas` over a connection of its own.
-pub async fn load_catalog_at(dsn: &str, schemas: &[String]) -> Result<Catalog, String> {
-    let (mut client, connection) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
-        .await
-        .map_err(|error| format!("connecting to the database: {error}"))?;
-    let handle = tokio::spawn(async move {
-        let _ = connection.await;
-    });
-    let (catalog, notes) = load_catalog(&mut client, schemas)
-        .await
-        .map_err(|error| format!("reading the catalog: {error}"))?;
-    drop(client);
-    let _ = handle.await;
-    for note in &notes {
-        log_info!("catalog: {note}");
-    }
-    log_info!(
-        "catalog loaded from {}: {} tables",
-        schemas.join(", "),
-        catalog.tables().count()
-    );
-    let mut tables: Vec<_> = catalog.tables().collect();
-    tables.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
-    for table in tables {
-        log_info!("schema: {table}");
-    }
-    Ok(catalog)
-}
-
-/// Refuse to serve without the event trigger `name` on `ddl_command_end`
-/// at `dsn`: it is how the server hears of schema changes, and a server
-/// that would not hear of them could go on serving rows in a shape the
-/// clients no longer expect.
-pub async fn require_ddl_trigger(dsn: &str, name: &str) -> Result<(), String> {
-    let (mut client, connection) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
-        .await
-        .map_err(|error| format!("connecting to the database: {error}"))?;
-    let handle = tokio::spawn(async move {
-        let _ = connection.await;
-    });
-    let present = ddl::trigger_present(&mut client, name)
-        .await
-        .map_err(|error| format!("looking for the DDL event trigger `{name}`: {error}"))?;
-    drop(client);
-    let _ = handle.await;
-    if present {
-        log_info!("schema changes are heard through the event trigger {name}");
-        Ok(())
-    } else {
-        Err(format!(
-            "the event trigger `{name}` is missing or disabled; the server hears of schema changes through it and will not serve without it"
-        ))
-    }
-}
-
-/// Start the feed thread: it decodes every replication event, starting
-/// from `catalog` and following the schema changes the DDL trigger
-/// announces, sends one transaction per commit into the returned channel,
+/// Start the feed thread: it decodes every replication event against
+/// `catalog`, stopping when a table's shape changes, sends one transaction per commit into the returned channel,
 /// reopens the slot with a backoff when the connection drops (the catalog
 /// as the feed has grown it survives the connection), and ends the
 /// process when the receiver is gone or decoding fails. The first time
 /// the slot opens it is moved up to `start`, the first read snapshot's
 /// point, when it is behind it.
-pub fn spawn_feed(
+fn spawn_feed(
     settings: Settings,
     catalog: Arc<Catalog>,
     start: Position,
     shutdown: Shutdown,
-) -> Result<(mpsc::Receiver<Transaction>, FeedHandle), String> {
-    spawn_feed_notifying(settings, catalog, start, shutdown, None)
-}
-
-fn spawn_feed_notifying(
-    settings: Settings,
-    catalog: Arc<Catalog>,
-    start: Position,
-    shutdown: Shutdown,
-    admission: Option<Arc<CatalogHandle>>,
 ) -> Result<(mpsc::Receiver<Transaction>, FeedHandle), String> {
     let (out, transactions) = mpsc::channel(1024);
     let (stop, mut stop_rx) = watch::channel(false);
@@ -228,17 +155,8 @@ fn spawn_feed_notifying(
                 .expect("feed runtime");
             let running_shutdown = shutdown.clone();
             let stopped = runtime.block_on(async move {
-                let feed = match &settings.shapes {
-                    Some(shapes) => Feed::watching(catalog, shapes.clone(), settings.schemas.clone()),
-                    None => Feed::with_ddl(
-                        catalog,
-                        DdlSource {
-                            prefix: settings.ddl_prefix.clone(),
-                            schemas: settings.schemas.clone(),
-                        },
-                    ),
-                };
-                let mut feed = feed.with_admission(admission);
+                let mut feed =
+                    Feed::watching(catalog, settings.shapes.clone(), settings.schemas.clone());
                 let mut start = Some(start);
                 let mut failures = 0u32;
                 loop {
@@ -367,7 +285,7 @@ pub async fn stop_feed(mut feed: FeedHandle) -> Result<(), String> {
 /// `stats`. Must run inside a `LocalSet`.
 pub async fn start(
     settings: &Settings,
-    catalog: Arc<CatalogHandle>,
+    catalog: Arc<Catalog>,
     reads: tokio::runtime::Handle,
     consumers: usize,
     stats: Arc<Stats>,
@@ -390,7 +308,7 @@ pub async fn start(
         .map_err(|error| format!("connecting the read pool: {error}"))?;
     settings.keepalive.apply(&mut read_config);
     let pg =
-        PgStorage::connect_configured_with_read_config(config, read_config, catalog.load(), reads)
+        PgStorage::connect_configured_with_read_config(config, read_config, catalog.clone(), reads)
             .await
             .map_err(|error| format!("connecting the storage: {error}"))?
             .with_rotation(settings.snapshot_rotation)
@@ -398,15 +316,10 @@ pub async fn start(
             .with_read_idle_connections(settings.read_idle_connections)
             .with_read_timeout(settings.read_timeout);
     let pg = Arc::new(pg);
-    let (feed, feed_handle) = spawn_feed_notifying(
-        settings.clone(),
-        catalog.load(),
-        pg.first_position(),
-        shutdown,
-        settings.settle_reports.then(|| catalog.clone()),
-    )?;
+    let (feed, feed_handle) =
+        spawn_feed(settings.clone(), catalog.clone(), pg.first_position(), shutdown)?;
     let cached = Sources::cached_from_env();
-    let storage = Rc::new(Sources::new(pg.clone(), catalog.load(), cached.clone()));
+    let storage = Rc::new(Sources::new(pg.clone(), catalog.clone(), cached.clone()));
     if !cached.is_empty() {
         let rows = storage
             .warm()
@@ -428,7 +341,6 @@ pub async fn start(
     let service = spawn_local(
         service
             .with_feed(feed)
-            .with_catalog(catalog)
             .with_sinks(sinks)
             .with_stats(stats)
             .run(),

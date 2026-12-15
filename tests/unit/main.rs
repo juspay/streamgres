@@ -11,7 +11,6 @@ mod model {
 mod parser;
 mod shutdown;
 mod sync {
-    mod catalog;
     mod pg {
         mod binary;
         mod catalog;

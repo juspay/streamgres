@@ -51,8 +51,6 @@
 pub mod binary;
 pub mod catalog;
 pub mod connections;
-pub mod ddl;
-pub mod ddl_triggers;
 pub mod estimate;
 pub mod estimate_cache;
 pub mod lsn;
@@ -299,19 +297,11 @@ fn timed_out(what: &str, limit: Duration) -> StorageError {
 
 /// The aliases: the current one, and the newer ones minted since, oldest
 /// first, waiting for the stream to pass their consistent points; and the
-/// catalog reads on the current one describe their tables by. The alias
-/// and the catalog change together under one lock: a schema change
-/// committed at some position hands in the catalog from then on
-/// (`upcoming`), and the alias that first reaches that position brings it
-/// into force, so a read never pairs a snapshot with a catalog from the
-/// other side of a migration.
+/// catalog reads on the current one describe their tables by.
 struct Aliases {
     current: Option<Arc<Alias>>,
     waiting: VecDeque<Arc<Alias>>,
     catalog: Arc<Catalog>,
-    /// Catalogs handed in for positions the current alias has not reached,
-    /// each with the position it applies from, in order.
-    upcoming: VecDeque<(Position, Arc<Catalog>)>,
 }
 
 impl Aliases {
@@ -321,7 +311,6 @@ impl Aliases {
             current: None,
             waiting: VecDeque::new(),
             catalog,
-            upcoming: VecDeque::new(),
         }
     }
 
@@ -331,28 +320,13 @@ impl Aliases {
             current: self.current.take(),
             waiting: std::mem::take(&mut self.waiting),
             catalog: self.catalog.clone(),
-            upcoming: std::mem::take(&mut self.upcoming),
         }
     }
 
-    /// Make the newest waiting alias at or below `feed` current, dropping
-    /// the older ones it supersedes, and bring into force every catalog
-    /// handed in for a position the current alias has reached.
+    /// Make the newest waiting alias at or below `feed` current, dropping the older ones it supersedes.
     fn advance(&mut self, feed: Position) {
         while self.waiting.front().is_some_and(|alias| alias.lsn <= feed) {
             self.current = self.waiting.pop_front();
-        }
-        let Some(current) = &self.current else {
-            return;
-        };
-        while self
-            .upcoming
-            .front()
-            .is_some_and(|(at, _)| *at <= current.lsn)
-        {
-            if let Some((_, catalog)) = self.upcoming.pop_front() {
-                self.catalog = catalog;
-            }
         }
     }
 }
@@ -568,11 +542,6 @@ impl PgStorage {
         Position(u128::from(self.pool.first.load(Ordering::Relaxed)))
     }
 
-    /// Mint an alias now, without waiting for the rotation's next tick.
-    pub fn mint_now(&self) {
-        self.pool.wake.notify_one();
-    }
-
     /// The current alias's consistent point, for inspection; `None` until
     /// the stream has passed the first alias.
     pub fn alias_position(&self) -> Option<Position> {
@@ -730,18 +699,6 @@ impl Storage for PgStorage {
         self.pool.lock_aliases().advance(feed);
     }
 
-    /// Reads on the alias that first reaches `at`, and every later one,
-    /// describe their tables by `catalog`; the estimates answered so far
-    /// are forgotten, a table having perhaps changed shape.
-    fn follow(&self, at: Position, catalog: Arc<Catalog>) {
-        self.pool.lock_aliases().upcoming.push_back((at, catalog));
-        self.estimates.clear();
-    }
-
-    /// [`PgStorage::mint_now`].
-    fn mint_now(&self) {
-        self.pool.wake.notify_one();
-    }
 
     /// The current alias's consistent point; zero while there is none.
     fn floor(&self) -> Position {

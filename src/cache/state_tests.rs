@@ -34,7 +34,7 @@ fn busy_old_transactions_cannot_refresh_source_freshness() {
     state.started(Running {
         commands,
         unsubscribe,
-        catalog: Arc::new(CatalogHandle::new(Catalog::new(vec![]))),
+        catalog: Arc::new(Catalog::new(vec![])),
         name: "test".into(),
     });
     state.heard = Some(Instant::now());

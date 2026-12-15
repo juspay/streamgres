@@ -26,7 +26,7 @@ use crate::model::{
 };
 use crate::parser::{Bind, Projection, ResultPlan};
 use crate::shutdown::Shutdown;
-use crate::sync::{CatalogHandle, Command, Event};
+use crate::sync::{Command, Event};
 
 /// Where the engine is in its life.
 pub(super) enum Phase {
@@ -44,7 +44,7 @@ pub(super) struct Running {
     /// cannot wait for room in `commands`, and an unsubscribe must not be
     /// lost.
     pub unsubscribe: mpsc::UnboundedSender<SubId>,
-    pub catalog: Arc<CatalogHandle>,
+    pub catalog: Arc<Catalog>,
     /// What the engine calls this instance (its replication slot).
     pub name: String,
 }
@@ -439,7 +439,7 @@ impl State {
 
     /// The catalog the running engine reads by.
     pub fn catalog(&self) -> Result<Arc<Catalog>, Refusal> {
-        Ok(self.running()?.catalog.load())
+        Ok(self.running()?.catalog.clone())
     }
 
     /// The reason `query` was refused, if it was within `ttl`.

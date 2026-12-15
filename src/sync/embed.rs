@@ -23,7 +23,6 @@ use tokio::task::LocalSet;
 
 use super::pg::connections::{self, Connections, Lease, Session, SessionError};
 
-use super::CatalogHandle;
 use super::pg::threads::{self, FeedHandle, Started};
 use super::pg::sql::quote_ident;
 use super::pg::{Keepalive, Lsn, Settings, Shapes, Transport};
@@ -126,7 +125,7 @@ impl PgConfig {
         }
     }
 
-    /// The feed's settings: the shapes it started with replace the DDL trigger, and slot cleanup runs before it ([`PgEngine::start`]).
+    /// The feed's settings: a changed shape stops it, and slot cleanup runs before it ([`PgEngine::start`]).
     fn settings(&self, slot: String, shapes: Arc<Shapes>) -> Settings {
         Settings {
             dsn: self.dsn.clone(),
@@ -146,9 +145,7 @@ impl PgConfig {
                 retries: 3,
             },
             watched: Vec::new(),
-            ddl_trigger: String::new(),
-            ddl_prefix: String::new(),
-            shapes: Some(shapes),
+            shapes,
             settle_reports: true,
         }
     }
@@ -200,7 +197,7 @@ impl PgEngine {
             log_warn!("catalog: {note}");
         }
         connection.recycle();
-        let catalog = Arc::new(CatalogHandle::new(catalog));
+        let catalog = Arc::new(catalog);
         if let Err(error) = Transport::cleanup_inactive_slots(&config.dsn, config.slot_cleanup_age).await {
             log_warn!("skipped cleaning up inactive replication slots: {error}");
         }

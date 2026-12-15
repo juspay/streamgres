@@ -75,13 +75,11 @@ async fn source_sampling_retries_after_a_stalled_checkout() {
     drop(receiver);
 }
 
-/// The feed watches table shapes instead of a DDL trigger, and slot cleanup is left to the engine's start.
+/// Slot cleanup is left to the engine's start, and the read pool uses the same database.
 #[test]
 fn settings_follow_the_config() {
     let config = PgConfig::new("postgresql://localhost/app");
     let settings = config.settings("slot_x".to_owned(), Arc::new(Shapes::new()));
-    assert!(settings.shapes.is_some());
-    assert!(settings.ddl_trigger.is_empty());
     assert_eq!(settings.slot_cleanup_age, Duration::ZERO);
     assert_eq!(config.slot_cleanup_age, SLOT_CLEANUP_AGE);
     assert_eq!(super::sql_name("lib_ready"), "lib_ready");

@@ -14,7 +14,6 @@
 //! The sources differ only in how they arrive at a read's location; the
 //! runtime, the engine's rules, and both drivers are shared.
 
-pub mod catalog;
 pub mod embed;
 mod local;
 pub mod pg;
@@ -25,7 +24,6 @@ mod storage;
 
 pub use crate::model::SubId;
 pub use crate::model::{Position, Snapshot};
-pub use catalog::CatalogHandle;
 pub use local::Local;
 pub use runtime::{Runtime, Step, SyncStats};
 pub use service::{Command, Event, Service, Transaction};

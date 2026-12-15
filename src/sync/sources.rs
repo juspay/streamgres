@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use super::pg::PgStorage;
 use super::storage::{MemoryStorage, Storage, StorageError};
-use crate::ivm::SchemaChange;
 use crate::model::{
     Catalog, MultiTableReadQuery, Order, OrderBy, Position, SingleTableReadQuery, Snapshot,
     TableName, Where, WriteQuery,
@@ -192,22 +191,4 @@ impl Storage for Sources {
         }
     }
 
-    /// A column added to a cached table reaches the mirror.
-    fn alter(&self, change: &SchemaChange) {
-        if let SchemaChange::ColumnAdded { table, .. } = change
-            && self.is_cached(table)
-        {
-            self.memory.alter(change);
-        }
-    }
-
-    /// Postgres reads by the catalog.
-    fn follow(&self, at: Position, catalog: Arc<Catalog>) {
-        self.pg.follow(at, catalog);
-    }
-
-    /// Postgres mints.
-    fn mint_now(&self) {
-        self.pg.mint_now();
-    }
 }

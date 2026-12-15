@@ -5,6 +5,5 @@ mod compound_join;
 mod gated_pages;
 mod ivm;
 mod multi_table;
-mod schema_changes;
 mod service_events;
 mod sync_interleaving;

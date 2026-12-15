@@ -381,12 +381,6 @@ impl SingleTableIVM {
             }
             return None;
         }
-        let conformed = if partial {
-            None
-        } else {
-            self.conform(table, row)
-        };
-        let row = conformed.as_ref().unwrap_or(row);
         let frame = self.frames.entry(table.clone()).or_default();
         let (id, shared) = frame.entry(key, || row.clone());
         debug_assert!(

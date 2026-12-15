@@ -24,7 +24,6 @@ fn snapshot_slot_names_fit_and_are_globally_unique() {
     );
     assert_eq!(fields[3].len(), 32);
 }
-use crate::model::DbColumn;
 
 /// A keepalive goes onto the connection settings whole; an idle time
 /// of zero turns the probing off, and a zero interval or count leaves
@@ -122,37 +121,6 @@ fn aliases_flip_only_behind_the_feed() {
     aliases.advance(Position(30));
     assert_eq!(aliases.current.as_ref().map(|a| a.lsn), Some(Position(30)));
     assert!(aliases.waiting.is_empty());
-}
-
-/// A catalog handed in for a position comes into force with the first
-/// alias at or past that position, never with an earlier one, and the
-/// alias and the catalog flip in the same step.
-#[test]
-fn catalogs_come_into_force_with_the_alias_that_reaches_them() {
-    let alias = |lsn: u64| {
-        Arc::new(Alias {
-            snapshot: format!("snap-{lsn}"),
-            lsn: Position(u128::from(lsn)),
-            _minter: ReplicationConnection::detached(),
-        })
-    };
-    let table = |name: &str| DbTable::new(name, ["id"], vec![DbColumn::new("id", ValueType::Int)]);
-    let before = Arc::new(Catalog::new(vec![table("a")]));
-    let after = Arc::new(Catalog::new(vec![table("a"), table("b")]));
-    let mut aliases = Aliases::new(before.clone());
-    aliases.upcoming.push_back((Position(15), after.clone()));
-    aliases.waiting.push_back(alias(10));
-    aliases.waiting.push_back(alias(20));
-    aliases.advance(Position(12));
-    assert_eq!(aliases.current.as_ref().map(|a| a.lsn), Some(Position(10)));
-    assert!(
-        Arc::ptr_eq(&aliases.catalog, &before),
-        "10 is before the change at 15"
-    );
-    aliases.advance(Position(20));
-    assert_eq!(aliases.current.as_ref().map(|a| a.lsn), Some(Position(20)));
-    assert!(Arc::ptr_eq(&aliases.catalog, &after));
-    assert!(aliases.upcoming.is_empty());
 }
 
 /// The text forms the casts produce decode to the engine's values.

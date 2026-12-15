@@ -35,7 +35,6 @@ diesel = ["dep:diesel"]
 # Integer-keyed engine maps hash with one multiply instead of SipHash (see `model::ids`).
 rustc-hash = "2"
 # Every thread reads one catalog that the feed swaps whole, never half-written (see `sync::catalog`).
-arc-swap = "1"
 # Finds padded JSON numbers at the speed of a copy (see `sync::pg::text`).
 memchr = "2"
 # Only `NaiveDate` and `NaiveDateTime`; the default features add a timezone database.

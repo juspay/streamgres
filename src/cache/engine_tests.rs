@@ -62,7 +62,7 @@ fn a_panicking_engine_is_marked_down_and_restarted() {
             shared.write().started(Running {
                 commands,
                 unsubscribe,
-                catalog: Arc::new(CatalogHandle::new(crate::model::Catalog::new(vec![]))),
+                catalog: Arc::new(crate::model::Catalog::new(vec![])),
                 name: "injected".into(),
             });
             panic!("injected engine panic");
