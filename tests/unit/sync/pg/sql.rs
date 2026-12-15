@@ -1,6 +1,6 @@
 use streamgres::model::{
-    ComparisonOperator, Condition, DbTable, Order, SingleTableReadQuery, Timestamp, Value,
-    ValueType, Where,
+    Catalog, ComparisonOperator, Condition, DbTable, MultiTableReadQuery, Order,
+    SingleTableReadQuery, Timestamp, Value, ValueType, Where,
 };
 use streamgres::sync::pg::sql::*;
 
@@ -23,7 +23,7 @@ fn a_qualified_table_is_quoted_part_by_part() {
     assert_eq!(quote_table("billing.invoices"), "\"billing\".\"invoices\"");
     assert_eq!(quote_table("orders"), "\"orders\"");
 }
-use streamgres::model::{DbColumn, OrderBy, SharedSet};
+use streamgres::model::{DbColumn, Join, OrderBy, SharedSet};
 
 /// `tickets(id, status, points)`.
 fn tickets() -> DbTable {
@@ -184,6 +184,90 @@ fn a_long_list_of_pairs_stays_a_row_constructor() {
     assert!(!sql.contains("VALUES"), "{sql}");
 }
 
+/// An `EXISTS` leaf on a composite key, the leaf the parser writes for
+/// a compound `whereExists`, counts through the edge's semi-join like
+/// a plain one: the same SQL as the unnamed edge, conjoined once.
+#[test]
+fn an_exists_leaf_on_a_composite_key_counts_its_semi_join() {
+    let catalog = Catalog::new([tickets(), comments()]);
+    let node = |table: &str, filter: Where| {
+        SingleTableReadQuery::new(table, filter, OrderBy::new("id", Order::Asc), u32::MAX)
+    };
+    let key = streamgres::model::ColumnName::composite(["points", "id"]);
+    let query = MultiTableReadQuery::new(
+        node(
+            "tickets",
+            Where::And(vec![
+                Where::condition("status", ComparisonOperator::Eq, "OPEN"),
+                Where::exists(key.clone(), 0),
+            ]),
+        ),
+        vec![Join::inner(
+            MultiTableReadQuery::single(node("comments", Where::And(Vec::new()))),
+            key,
+            streamgres::model::ColumnName::composite(["ticket", "org"]),
+        )],
+    );
+    let count = count_sql(&query, &catalog, 50).expect("known");
+    assert_eq!(
+        count,
+        "SELECT count(*) FROM (SELECT 1 FROM \"tickets\" AS t0 WHERE (t0.\"status\" = 'OPEN' AND \
+             EXISTS (SELECT 1 FROM \"comments\" AS t1 WHERE (t1.\"ticket\" = t0.\"points\" AND t1.\"org\" = t0.\"id\" AND TRUE))\
+             ) LIMIT 50) AS capped"
+    );
+}
+
+/// Keys of different widths, which only a caller of the model API can
+/// build, join nothing rather than silently joining on a prefix.
+#[test]
+fn a_semi_join_on_keys_of_different_widths_is_false() {
+    let catalog = Catalog::new([tickets(), comments()]);
+    let node = |table: &str, filter: Where| {
+        SingleTableReadQuery::new(table, filter, OrderBy::new("id", Order::Asc), u32::MAX)
+    };
+    let query = MultiTableReadQuery::new(
+        node("tickets", Where::And(Vec::new())),
+        vec![Join::inner(
+            MultiTableReadQuery::single(node("comments", Where::And(Vec::new()))),
+            streamgres::model::ColumnName::composite(["points", "id"]),
+            "ticket",
+        )],
+    );
+    let count = count_sql(&query, &catalog, 50).expect("known");
+    assert_eq!(
+        count,
+        "SELECT count(*) FROM (SELECT 1 FROM \"tickets\" AS t0 WHERE (TRUE AND FALSE) LIMIT 50) AS capped"
+    );
+}
+
+/// A count joins a composite key column by column in its semi-join,
+/// the spelling PostgreSQL gives a row comparison itself.
+#[test]
+fn a_count_joins_a_composite_key_column_by_column() {
+    let catalog = Catalog::new([tickets(), comments()]);
+    let node = |table: &str, filter: Where| {
+        SingleTableReadQuery::new(table, filter, OrderBy::new("id", Order::Asc), u32::MAX)
+    };
+    let query = MultiTableReadQuery::new(
+        node(
+            "tickets",
+            Where::condition("status", ComparisonOperator::Eq, "OPEN"),
+        ),
+        vec![Join::inner(
+            MultiTableReadQuery::single(node("comments", Where::And(Vec::new()))),
+            streamgres::model::ColumnName::composite(["points", "id"]),
+            streamgres::model::ColumnName::composite(["ticket", "org"]),
+        )],
+    );
+    let count = count_sql(&query, &catalog, 50).expect("known");
+    assert_eq!(
+        count,
+        "SELECT count(*) FROM (SELECT 1 FROM \"tickets\" AS t0 WHERE (t0.\"status\" = 'OPEN' AND \
+             EXISTS (SELECT 1 FROM \"comments\" AS t1 WHERE (t1.\"ticket\" = t0.\"points\" AND t1.\"org\" = t0.\"id\" AND TRUE))\
+             ) LIMIT 50) AS capped"
+    );
+}
+
 /// Columns are cast, the filter is parenthesized, and an unbounded
 /// query carries no ORDER BY / LIMIT.
 #[test]
@@ -209,7 +293,10 @@ fn renders_a_filtered_select() {
 /// is FALSE.
 /// The null tests render as SQL's own; an `IS` with another operand
 /// is never true.
-/// A leaf is the bare comparison PostgreSQL can serve from an index: nothing wraps it, and in a plain `SELECT` an `EXISTS` leaf (the engine's own test) is false.
+/// A leaf is the bare comparison PostgreSQL can serve from an index:
+/// nothing wraps it, and in a plain `SELECT` an `EXISTS` leaf (the
+/// engine's own test) is false; a count of a node alone, its
+/// `EXISTS` leaves taken as true beforehand, is the bare filter.
 #[test]
 fn leaves_are_bare_and_a_select_never_joins() {
     let query = SingleTableReadQuery::new(
@@ -228,6 +315,116 @@ fn leaves_are_bare_and_a_select_never_joins() {
     let sql = select_sql(&query, &tickets());
     assert!(!sql.contains("IS TRUE"), "{sql}");
     assert!(sql.contains("(\"status\" = 'OPEN' AND FALSE)"), "{sql}");
+    let alone = SingleTableReadQuery {
+        filter: query
+            .filter
+            .assuming_true(&|leaf| leaf.comparison_operator == ComparisonOperator::Exists),
+        ..query
+    };
+    let catalog = Catalog::new([tickets()]);
+    let count = count_sql(&MultiTableReadQuery::single(alone), &catalog, 100).expect("known");
+    assert_eq!(
+        count,
+        "SELECT count(*) FROM (SELECT 1 FROM \"tickets\" AS t0 WHERE (t0.\"status\" = 'OPEN') LIMIT 100) AS capped"
+    );
+}
+
+/// A count of a tree joins its inner edges: an `EXISTS` leaf is the
+/// correlated `EXISTS` on the sub it names, where the leaf stands (an
+/// `OR` branch here), the sub's own leaves nested the same way, an
+/// inner edge no leaf names conjoined, a LEFT edge left out, each
+/// node under an alias of its own so two nodes on one table stay
+/// apart; a table the catalog lacks is the error.
+#[test]
+fn a_count_joins_the_tree_through_its_exists() {
+    let members = DbTable::new(
+        "members",
+        ["id"],
+        vec![
+            DbColumn::new("id", ValueType::Int),
+            DbColumn::new("teamId", ValueType::Int),
+            DbColumn::new("userId", ValueType::String),
+        ],
+    );
+    let teams = DbTable::new(
+        "teams",
+        ["id"],
+        vec![
+            DbColumn::new("id", ValueType::Int),
+            DbColumn::new("name", ValueType::String),
+        ],
+    );
+    let ticket_teams = DbTable::new(
+        "ticket_teams",
+        ["id"],
+        vec![
+            DbColumn::new("id", ValueType::Int),
+            DbColumn::new("ticketId", ValueType::Int),
+            DbColumn::new("teamId", ValueType::Int),
+        ],
+    );
+    let catalog = Catalog::new([tickets(), teams.clone(), members, ticket_teams]);
+    let node = |table: &str, filter: Where| {
+        SingleTableReadQuery::new(table, filter, OrderBy::new("id", Order::Asc), u32::MAX)
+    };
+    let my_teams = MultiTableReadQuery::new(
+        node("teams", Where::exists("id", 0)),
+        vec![Join::inner(
+            MultiTableReadQuery::single(node(
+                "members",
+                Where::condition("userId", ComparisonOperator::Eq, "me"),
+            )),
+            "id",
+            "teamId",
+        )],
+    );
+    let query = MultiTableReadQuery::new(
+        node(
+            "tickets",
+            Where::Or(vec![
+                Where::condition("status", ComparisonOperator::Eq, "OPEN"),
+                Where::exists("id", 1),
+            ]),
+        ),
+        vec![
+            Join::left(
+                MultiTableReadQuery::single(node("teams", Where::And(Vec::new()))),
+                "id",
+                "id",
+            ),
+            Join::inner(
+                MultiTableReadQuery::single(node(
+                    "ticket_teams",
+                    Where::condition("teamId", ComparisonOperator::Gt, 0),
+                )),
+                "id",
+                "ticketId",
+            ),
+            Join::inner(my_teams, "id", "id"),
+        ],
+    );
+    let count = count_sql(&query, &catalog, 50).expect("known");
+    assert_eq!(
+        count,
+        "SELECT count(*) FROM (SELECT 1 FROM \"tickets\" AS t0 WHERE (\
+             (t0.\"status\" = 'OPEN' OR \
+             EXISTS (SELECT 1 FROM \"teams\" AS t1 WHERE (t1.\"id\" = t0.\"id\" AND \
+             EXISTS (SELECT 1 FROM \"members\" AS t2 WHERE (t2.\"teamId\" = t1.\"id\" AND t2.\"userId\" = 'me'))))) AND \
+             EXISTS (SELECT 1 FROM \"ticket_teams\" AS t3 WHERE (t3.\"ticketId\" = t0.\"id\" AND t3.\"teamId\" > 0))\
+             ) LIMIT 50) AS capped"
+    );
+    let unknown = MultiTableReadQuery::new(
+        node("tickets", Where::exists("id", 0)),
+        vec![Join::inner(
+            MultiTableReadQuery::single(node("nowhere", Where::And(Vec::new()))),
+            "id",
+            "ticketId",
+        )],
+    );
+    assert_eq!(
+        count_sql(&unknown, &catalog, 50).expect_err("unknown table"),
+        "table `nowhere` is not in the catalog"
+    );
 }
 
 /// A time condition compares the bare column, so an index on it answers, against an untyped UTC literal; the projection reads Postgres's own integer.

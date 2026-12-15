@@ -224,7 +224,6 @@ pub struct MultiTableReadQuery {
 
 impl MultiTableReadQuery {
     /// A tree of one node: `main_table` with no joins.
-    #[cfg(feature = "internals")]
     pub fn single(main_table: SingleTableReadQuery) -> Self {
         MultiTableReadQuery {
             main_table,
@@ -242,6 +241,25 @@ impl MultiTableReadQuery {
         }
     }
 
+    /// The node at `path` (the join positions from the root).
+    pub fn node_at(&self, path: &[usize]) -> Option<&MultiTableReadQuery> {
+        let mut node = self;
+        for &step in path {
+            node = &node.joins.get(step)?.sub;
+        }
+        Some(node)
+    }
+
+    /// The positions in `joins` of the node's inner edges, in order: what
+    /// an `EXISTS` leaf's index counts through.
+    pub fn inner_positions(&self) -> impl Iterator<Item = usize> + '_ {
+        self.joins
+            .iter()
+            .enumerate()
+            .filter(|(_, join)| join.is_inner)
+            .map(|(position, _)| position)
+    }
+
     /// The node's `index`-th inner edge: the one an `EXISTS` leaf with
     /// that index names.
     pub fn inner_join(&self, index: usize) -> Option<&Join> {
@@ -251,7 +269,6 @@ impl MultiTableReadQuery {
     /// Every table of the tree, the node's own first and then each sub's
     /// in join order, depth first; a table used by two nodes is listed
     /// twice.
-    #[cfg(feature = "internals")]
     pub fn tables(&self) -> Vec<&TableName> {
         let mut out = vec![&self.main_table.table];
         for join in &self.joins {
@@ -489,7 +506,6 @@ impl Where {
     /// of `AND`s from the root, so no row satisfies the tree without it.
     /// A leaf only found under an `OR` is not required (another branch
     /// may hold instead).
-    #[cfg(feature = "internals")]
     pub fn requires(&self, condition: &Condition) -> bool {
         match self {
             Where::Condition(leaf) => leaf == condition,

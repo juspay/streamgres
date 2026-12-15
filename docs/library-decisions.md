@@ -276,6 +276,21 @@ A query is answered from memory only if every column it returns or compares hold
 
 Joins are translated into the engine's existing join model; no engine, storage or replication change is needed for them. Join results are checked against Postgres cell by cell, for named cases and every two-edge `INNER`/`LEFT`/`RIGHT` chain, star and nested arrangement, before and after inserts, updates and deletes.
 
+**Join planning** (`sync::plan`, ported from main's `client::plan`)
+
+- Every inner edge has a driver: the side whose rows decide which rows of the other side are read. A node nothing drives is read whole.
+- Before a join registers, each node that may be compared is sized twice: alone, on its own filter, and narrowed, with its inner subs applied. A `LIMIT` is left out of both sizes.
+- Sizes are Postgres's `EXPLAIN` estimates and join-column statistics, asked in one batch per tree. A size that cannot be estimated is counted with a capped `count(*)` instead.
+- The tree is sized from the leaves up. A node is read whole or driven by its subs, whichever holds fewer rows; driven, it holds its narrowed size plus what each driving sub holds.
+- A sub named only under an `OR` must drive for the narrowing to count, so one too big to drive leaves the node read whole. A required sub drives when it costs no more than what the node keeps so far, smallest first.
+- A page holds its window at most, is never read whole, and has every bounded sub drive it. A tie reads a node whole, except a page.
+- A node an outer edge drives is already narrowed, so it drives everything below it and is never sized.
+- A tree with no plan within the read row limit (100,000) is refused with the tables named, and the read fails with `Error::Unavailable`; a page is never refused, since its window bounds it.
+- The outcome is remembered per tree, literals included, for 10 minutes, at most 10,000 of them. A failed size is not remembered, so the next read sizes the tree again.
+- Estimate answers are remembered for a day, at most 300,000, and a table's are forgotten as soon as its size in `pg_class` moves (checked every 5 minutes).
+- Planning runs on the engine thread between the cache and the service, so a query without inner joins passes straight through and keeps its order.
+- Main's preferred-side setting is left out: the library has no knob for it, and a tie reads the node whole as main did by default.
+
 ## 10. Engine-side changes in this branch
 
 Brought in, because the library cannot run without them:
@@ -300,6 +315,7 @@ Brought in, because the library cannot run without them:
 | JSON kept as Postgres writes it | It was rewritten into one standard form for comparisons the parser never allows, so a `json` value lost its spelling and a `jsonb` number its scale (`2.50` came back `2.5`). |
 | Exact `numeric` (from main's #43) | A decimal literal is `numeric`, as in Postgres, so `= 0.3` no longer matched `0.30000000000000001` from memory; numeric results are served from memory instead of falling back. |
 | `log_debug!` in the engine-only build | Fallback reads log at debug level. |
+| The join planner, its plan cache and Postgres estimates (from main's `client::plan`) | Without it every inner join was driven from its main table, so a join filtered on its joined table read the main table whole and failed past 100,000 rows. |
 
 Left out, for separate PRs:
 

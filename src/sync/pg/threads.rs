@@ -31,7 +31,7 @@ use super::{Feed, Keepalive, PgStorage, Transport};
 use crate::ivm::MultiTableIVM;
 use crate::model::{Catalog, MultiTableReadQuery, Position};
 use crate::shutdown::Shutdown;
-use crate::sync::{Command, Event, Runtime, Service, Transaction};
+use crate::sync::{Command, Event, Runtime, Service, Transaction, plan};
 
 /// How the engine side reaches its database.
 ///
@@ -297,10 +297,13 @@ pub async fn start(
             .with_read_timeout(settings.read_timeout);
     let (feed, feed_handle) =
         spawn_feed(settings.clone(), catalog.clone(), pg.first_position(), shutdown)?;
+    let limit = pg.read_row_limit() as u64;
     let storage = Rc::new(pg);
     let (sink, events) = mpsc::unbounded_channel();
     let engine = MultiTableIVM::new();
-    let (service, commands) = Service::new(engine, storage, sink);
+    let (service, planned) = Service::new(engine, storage.clone(), sink.clone());
+    let (commands, unplanned) = mpsc::channel(1024);
+    spawn_local(plan::serve(unplanned, planned, sink, storage, limit));
     let service = if settings.settle_reports {
         service.with_settle_reports()
     } else {

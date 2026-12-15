@@ -738,16 +738,7 @@ impl State {
                 self.heard = Some(Instant::now());
                 self.queued = received.elapsed();
             }
-            Event::Hydrated(subs) => {
-                for sub in subs {
-                    if let Some(&id) = self.by_sub.get(&sub) {
-                        self.release(id, config);
-                        if let Some(entry) = self.entries.get_mut(&id) {
-                            entry.fill = Fill::Ready;
-                        }
-                    }
-                }
-            }
+            Event::Hydrated(subs) => self.hydrated(&subs, config),
             Event::Unsettled(subs) => {
                 for sub in subs {
                     if let Some(entry) = self.entry_mut(sub)
@@ -761,6 +752,11 @@ impl State {
                 self.refuse(sub, reason.into(), config.max_entries, config.max_bytes / 8);
                 orphans.push(sub);
             }
+            Event::Unplanned {
+                token,
+                reason,
+                lasting,
+            } => self.unplanned(token, reason, lasting, config),
             Event::Capped { sub } => {
                 self.refuse(
                     sub,
@@ -773,6 +769,28 @@ impl State {
         }
         orphans.extend(self.keep_within(config, counters));
         orphans
+    }
+
+    /// Marks the entries of `subs` ready now that every row of theirs has arrived.
+    fn hydrated(&mut self, subs: &[SubId], config: &CacheConfig) {
+        for sub in subs {
+            if let Some(&id) = self.by_sub.get(sub) {
+                self.release(id, config);
+                if let Some(entry) = self.entries.get_mut(&id) {
+                    entry.fill = Fill::Ready;
+                }
+            }
+        }
+    }
+
+    /// Ends the entry of a query whose join was not planned, remembering why when the refusal lasts.
+    fn unplanned(&mut self, token: u64, reason: String, lasting: bool, config: &CacheConfig) {
+        if lasting {
+            let (capacity, budget) = (config.max_entries, config.max_bytes / 8);
+            self.refuse_entry(token, reason.into(), capacity, budget);
+        } else {
+            self.remove_entry(token);
+        }
     }
 
     fn entry_mut(&mut self, sub: SubId) -> Option<&mut Entry> {
@@ -822,9 +840,13 @@ impl State {
     /// Remembers that `sub`'s query is refused and empties its entry, so
     /// readers waiting on it see the reason.
     fn refuse(&mut self, sub: SubId, reason: Arc<str>, capacity: usize, byte_budget: usize) {
-        let Some(id) = self.by_sub.get(&sub).copied() else {
-            return;
-        };
+        if let Some(id) = self.by_sub.get(&sub).copied() {
+            self.refuse_entry(id, reason, capacity, byte_budget);
+        }
+    }
+
+    /// Remembers that entry `id`'s query is refused and empties the entry, so readers waiting on it see the reason.
+    fn refuse_entry(&mut self, id: u64, reason: Arc<str>, capacity: usize, byte_budget: usize) {
         let Some(query) = self.entries.get(&id).map(|entry| entry.query.clone()) else {
             return;
         };

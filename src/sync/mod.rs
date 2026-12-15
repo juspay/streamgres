@@ -20,6 +20,7 @@ mod local;
 #[cfg(feature = "internals")]
 mod memory;
 pub mod pg;
+pub mod plan;
 mod runtime;
 mod service;
 mod storage;

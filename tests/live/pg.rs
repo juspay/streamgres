@@ -20,7 +20,9 @@ use streamgres::SessionError;
 use streamgres::ivm::{Delta, Engine, Fetch, MultiTableIVM, QueryPart};
 use streamgres::model::*;
 use streamgres::sync::pg::connections::Session;
+use streamgres::sync::pg::estimate_cache::EstimateCache;
 use streamgres::sync::pg::{PgStorage, PgStream};
+use streamgres::sync::plan;
 use streamgres::sync::{Command, Event, Position, Runtime, Service, Storage, SubId, Transaction};
 use tokio::sync::mpsc;
 use tokio::task::{LocalSet, spawn_local};
@@ -520,6 +522,163 @@ fn service_streams_end_to_end() {
     });
 }
 
+/// A join is planned before it registers: the tickets, too many to read whole, are driven by the one user the filter keeps, and a self-join too big on both sides is refused by its token.
+#[test]
+fn a_join_is_planned_so_its_small_side_drives() {
+    let Some(dsn) = dsn() else { return };
+    block_on(async {
+        let names = Names::new("planned");
+        let client = prepare(&dsn, &names).await;
+        client
+            .batch_execute(&format!(
+                "INSERT INTO {t} SELECT g, 'OPEN', g + 1000, g FROM generate_series(4, 300) AS g;
+                 ANALYZE {t}; ANALYZE {u};",
+                t = names.tickets,
+                u = names.users
+            ))
+            .await
+            .expect("fill");
+        let catalog = Arc::new(names.catalog());
+        let mut stream = PgStream::open(&dsn, &names.slot, &names.publication, catalog.clone())
+            .await
+            .expect("open stream");
+        let storage = Rc::new(
+            PgStorage::connect(&dsn, catalog.clone())
+                .await
+                .expect("connect")
+                .with_read_row_limit(100),
+        );
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let (service, planned) =
+            Service::new(MultiTableIVM::new(), storage.clone(), events_tx.clone());
+        let service = spawn_local(service.run());
+        let (commands, inlet) = mpsc::channel(64);
+        spawn_local(plan::serve(inlet, planned, events_tx, storage.clone(), 100));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while storage.floor() == Position(0) {
+            let batch = stream.poll().await.expect("poll");
+            let mut transaction = Transaction::new(
+                batch.writes.into_iter().map(|(write, _)| write).collect(),
+                batch.progress,
+            );
+            transaction.progress = batch.progress;
+            commands
+                .send(Command::Transaction(transaction))
+                .await
+                .expect("send");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(
+                Instant::now() < deadline,
+                "the stream never passed the first alias"
+            );
+        }
+        let poller = spawn_local(stream.run(Duration::from_millis(50), commands.clone()));
+        let all = |table: &str| {
+            SingleTableReadQuery::new(
+                table,
+                Where::And(vec![]),
+                OrderBy::new("id", Order::Asc),
+                u32::MAX,
+            )
+        };
+        let meera = SingleTableReadQuery::new(
+            names.users.as_str(),
+            Where::condition("name", ComparisonOperator::Eq, "meera"),
+            OrderBy::new("id", Order::Asc),
+            u32::MAX,
+        );
+        let joined = MultiTableReadQuery::new(
+            all(&names.tickets),
+            vec![Join::inner_from_main(
+                MultiTableReadQuery::single(meera),
+                "assigned_to",
+                "id",
+            )],
+        );
+        commands
+            .send(Command::Register {
+                query: joined,
+                token: 1,
+            })
+            .await
+            .expect("send");
+        let mut tickets: HashMap<DataFrameKey, DataFrameRow> = HashMap::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while ids(Some(tickets.clone())) != BTreeSet::from([1, 2]) {
+            let event = tokio::time::timeout(Duration::from_millis(200), events.recv()).await;
+            match event {
+                Ok(Some(
+                    Event::Registered { updates, .. }
+                    | Event::Landed { updates }
+                    | Event::Committed { updates, .. },
+                )) => {
+                    for update in updates {
+                        if !update
+                            .targets()
+                            .any(|target| target.part == QueryPart::main())
+                        {
+                            continue;
+                        }
+                        match update.op {
+                            DataFrameOperation::Add(key, row) => {
+                                tickets.insert(key, row);
+                            }
+                            DataFrameOperation::Delete(key, _) => {
+                                tickets.remove(&key);
+                            }
+                        }
+                    }
+                }
+                Ok(Some(Event::Refused { reason, .. } | Event::Unplanned { reason, .. })) => {
+                    panic!("the join was refused: {reason}")
+                }
+                Ok(Some(_)) | Err(_) => {}
+                Ok(None) => panic!("service ended"),
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the tickets never arrived: {:?}",
+                ids(Some(tickets.clone()))
+            );
+        }
+        let tickets_twice = MultiTableReadQuery::new(
+            all(&names.tickets),
+            vec![Join::inner_from_main(
+                MultiTableReadQuery::single(all(&names.tickets)),
+                "points",
+                "id",
+            )],
+        );
+        commands
+            .send(Command::Register {
+                query: tickets_twice,
+                token: 2,
+            })
+            .await
+            .expect("send");
+        let reason = loop {
+            match tokio::time::timeout(Duration::from_secs(20), events.recv()).await {
+                Ok(Some(Event::Unplanned {
+                    token: 2,
+                    reason,
+                    lasting,
+                })) => {
+                    assert!(lasting, "a refusal over the limit lasts");
+                    break reason;
+                }
+                Ok(Some(Event::Registered { token: 2, .. })) => panic!("the self-join registered"),
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => panic!("the self-join was never answered"),
+            }
+        };
+        assert!(reason.contains("holds more than 100"), "{reason}");
+        poller.abort();
+        drop(commands);
+        service.await.expect("service");
+        cleanup(&dsn, &client, &names).await;
+    });
+}
+
 /// A mutation result travels the feed as the client side reads it: the
 /// application server's insert into its results table arrives with the
 /// group, client and mutation and the result as JSON text, and its
@@ -663,6 +822,258 @@ fn reads_queue_at_the_connection_bound() {
         );
         drop(stream);
         drop(storage);
+        cleanup(&dsn, &client, &names).await;
+    });
+}
+
+/// A count runs on the same snapshot a read would, and stops at the cap:
+/// three OPEN tickets count as 2 under a cap of 2 and as 3 under a cap of
+/// 10, so a planner learns whether a side fits without scanning it whole.
+#[test]
+fn a_count_stops_at_the_cap_on_the_snapshot() {
+    let Some(dsn) = dsn() else { return };
+    block_on(async {
+        let names = Names::new("count");
+        let client = prepare(&dsn, &names).await;
+        let catalog = Arc::new(names.catalog());
+        let mut stream = PgStream::open(&dsn, &names.slot, &names.publication, catalog.clone())
+            .await
+            .expect("open stream");
+        let storage = PgStorage::connect(&dsn, catalog.clone())
+            .await
+            .expect("connect");
+        let mut runtime = Runtime::new(MultiTableIVM::new());
+        catch_up(&mut runtime, &mut stream, &[&storage]).await;
+
+        let open = names.spec().main_table;
+        let alone = MultiTableReadQuery::single(open.clone());
+        assert_eq!(storage.count(&alone, 2).await.expect("count"), 2);
+        assert_eq!(storage.count(&alone, 10).await.expect("count"), 3);
+        let none = MultiTableReadQuery::single(SingleTableReadQuery {
+            filter: Where::condition("status", ComparisonOperator::Eq, "GONE"),
+            ..open.clone()
+        });
+        assert_eq!(storage.count(&none, 10).await.expect("count"), 0);
+        let under = |filter: Where, name: &str| {
+            MultiTableReadQuery::new(
+                SingleTableReadQuery {
+                    filter,
+                    ..open.clone()
+                },
+                vec![Join::inner(
+                    MultiTableReadQuery::single(SingleTableReadQuery::new(
+                        names.users.as_str(),
+                        Where::condition("name", ComparisonOperator::Eq, name),
+                        OrderBy::new("id", Order::Asc),
+                        u32::MAX,
+                    )),
+                    "assigned_to",
+                    "id",
+                )],
+            )
+        };
+        let open_and = |name: &str| {
+            under(
+                Where::And(vec![
+                    Where::condition("status", ComparisonOperator::Eq, "OPEN"),
+                    Where::exists("assigned_to", 0),
+                ]),
+                name,
+            )
+        };
+        assert_eq!(
+            storage.count(&open_and("meera"), 10).await.expect("count"),
+            2,
+            "the tree is counted through its EXISTS on the database"
+        );
+        assert_eq!(
+            storage.count(&open_and("arjun"), 10).await.expect("count"),
+            1
+        );
+        assert_eq!(
+            storage.count(&open_and("nobody"), 10).await.expect("count"),
+            0
+        );
+        let points_or = under(
+            Where::Or(vec![
+                Where::condition("points", ComparisonOperator::Eq, 3),
+                Where::exists("assigned_to", 0),
+            ]),
+            "meera",
+        );
+        assert_eq!(
+            storage.count(&points_or, 10).await.expect("count"),
+            3,
+            "an EXISTS under an OR counts where it stands"
+        );
+        let unnamed = under(
+            Where::condition("status", ComparisonOperator::Eq, "OPEN"),
+            "arjun",
+        );
+        assert_eq!(
+            storage.count(&unnamed, 10).await.expect("count"),
+            1,
+            "an inner edge no leaf names is conjoined"
+        );
+        cleanup(&dsn, &client, &names).await;
+    });
+}
+
+/// An estimate executes nothing and sizes a tree as the count does: two
+/// thousand tickets, a third of them `OPEN`, spread over fifty users, the
+/// tables analyzed. Alone, narrowed by an `EXISTS` and with the `EXISTS`
+/// under an `OR`, the estimate lands within half again of the count; the
+/// `OR` shape, which PostgreSQL's own estimate of the counted SQL puts at
+/// half the table, comes out near the tickets it holds; and no estimate
+/// passes the cap.
+#[test]
+fn an_estimate_sizes_a_tree_without_counting_it() {
+    let Some(dsn) = dsn() else { return };
+    block_on(async {
+        let names = Names::new("estimate");
+        let client = prepare(&dsn, &names).await;
+        client
+            .batch_execute(&format!(
+                "INSERT INTO {u} SELECT g, 'u' || g FROM generate_series(9, 60) g;
+                 INSERT INTO {t} SELECT g, CASE WHEN g % 3 = 0 THEN 'OPEN' ELSE 'DONE' END,
+                     7 + g % 50, g % 7 FROM generate_series(4, 2000) g;
+                 ANALYZE {t}; ANALYZE {u};",
+                t = names.tickets,
+                u = names.users,
+            ))
+            .await
+            .expect("seed");
+        let catalog = Arc::new(names.catalog());
+        let mut stream = PgStream::open(&dsn, &names.slot, &names.publication, catalog.clone())
+            .await
+            .expect("open stream");
+        let storage = PgStorage::connect(&dsn, catalog.clone())
+            .await
+            .expect("connect");
+        let mut runtime = Runtime::new(MultiTableIVM::new());
+        catch_up(&mut runtime, &mut stream, &[&storage]).await;
+
+        let tickets = |filter: Where| SingleTableReadQuery {
+            filter,
+            ..names.spec().main_table
+        };
+        let under = |filter: Where| {
+            MultiTableReadQuery::new(
+                tickets(filter),
+                vec![Join::inner(
+                    MultiTableReadQuery::single(SingleTableReadQuery::new(
+                        names.users.as_str(),
+                        Where::condition("name", ComparisonOperator::Eq, "u17"),
+                        OrderBy::new("id", Order::Asc),
+                        u32::MAX,
+                    )),
+                    "assigned_to",
+                    "id",
+                )],
+            )
+        };
+        let open = Where::condition("status", ComparisonOperator::Eq, "OPEN");
+        let shapes = [
+            ("alone", MultiTableReadQuery::single(tickets(open.clone()))),
+            (
+                "narrowed",
+                under(Where::And(vec![open, Where::exists("assigned_to", 0)])),
+            ),
+            (
+                "under an OR",
+                under(Where::Or(vec![
+                    Where::condition("points", ComparisonOperator::Eq, 3),
+                    Where::exists("assigned_to", 0),
+                ])),
+            ),
+        ];
+        for (shape, query) in &shapes {
+            let counted = storage.count(query, 100_000).await.expect("count") as f64;
+            let estimated = storage.estimate(query, 100_000).await.expect("estimate") as f64;
+            let ratio = estimated.max(1.0) / counted.max(1.0);
+            assert!(
+                (1.0 / 1.5..=1.5).contains(&ratio),
+                "{shape}: estimated {estimated} against {counted} counted"
+            );
+        }
+        assert!(
+            storage
+                .estimate(&shapes[2].1, 100_000)
+                .await
+                .expect("estimate")
+                < 600,
+            "not half the table"
+        );
+        assert_eq!(
+            storage.estimate(&shapes[0].1, 10).await.expect("estimate"),
+            10,
+            "capped"
+        );
+        cleanup(&dsn, &client, &names).await;
+    });
+}
+
+/// An estimate is remembered by its statement until its table's
+/// statistics move: twenty thousand tickets added without an `ANALYZE`
+/// (which a fresh `EXPLAIN` would scale its estimate by, the table having
+/// grown) leave the remembered estimate as it was; the `ANALYZE` moves the
+/// table's size, its answers are forgotten, and the estimate follows the
+/// table.
+#[test]
+fn an_estimate_is_remembered_until_its_table_moves() {
+    let Some(dsn) = dsn() else { return };
+    block_on(async {
+        let names = Names::new("estcache");
+        let client = prepare(&dsn, &names).await;
+        client
+            .batch_execute(&format!(
+                "ALTER TABLE {t} SET (autovacuum_enabled = false);
+                 INSERT INTO {t} SELECT g, CASE WHEN g % 3 = 0 THEN 'OPEN' ELSE 'DONE' END,
+                     NULL, g % 7 FROM generate_series(4, 2000) g;
+                 ANALYZE {t};",
+                t = names.tickets,
+            ))
+            .await
+            .expect("seed");
+        let catalog = Arc::new(names.catalog());
+        let storage = PgStorage::connect(&dsn, catalog.clone())
+            .await
+            .expect("connect")
+            .with_estimate_cache(
+                EstimateCache::new(Duration::from_secs(3600), 1_000)
+                    .with_sizes_every(Duration::ZERO),
+            );
+        let open = MultiTableReadQuery::single(SingleTableReadQuery {
+            filter: Where::condition("status", ComparisonOperator::Eq, "OPEN"),
+            ..names.spec().main_table
+        });
+        let first = storage.estimate(&open, 100_000).await.expect("estimate");
+        assert!((400..1_000).contains(&first), "{first} of 666 open");
+        let kept = storage.estimate_cache().len();
+        assert_eq!(kept, 2, "the whole table and the filter");
+        client
+            .batch_execute(&format!(
+                "INSERT INTO {t} SELECT g, CASE WHEN g % 3 = 0 THEN 'OPEN' ELSE 'DONE' END,
+                     NULL, g % 7 FROM generate_series(2001, 22000) g;",
+                t = names.tickets,
+            ))
+            .await
+            .expect("grow");
+        assert_eq!(
+            storage.estimate(&open, 100_000).await.expect("estimate"),
+            first,
+            "remembered: the table's statistics have not moved"
+        );
+        assert_eq!(storage.estimate_cache().len(), kept);
+        client
+            .batch_execute(&format!("ANALYZE {};", names.tickets))
+            .await
+            .expect("analyze");
+        let after = storage.estimate(&open, 100_000).await.expect("estimate");
+        assert!(
+            after > 5 * first,
+            "analyzed: {after} against {first} before"
+        );
         cleanup(&dsn, &client, &names).await;
     });
 }
@@ -823,6 +1234,25 @@ fn a_compound_key_is_served_by_postgres() {
             "the row with a NULL component is `<>` nothing"
         );
 
+        let with_children = MultiTableReadQuery::new(
+            select(Where::exists(key.clone(), 0)),
+            vec![Join::inner(
+                MultiTableReadQuery::single(SingleTableReadQuery::new(
+                    children,
+                    Where::And(Vec::new()),
+                    OrderBy::new("id", Order::Asc),
+                    u32::MAX,
+                )),
+                key.clone(),
+                key,
+            )],
+        );
+        assert_eq!(
+            storage.count(&with_children, 100).await.expect("count"),
+            20,
+            "the EXISTS leaf on the key counts through the semi-join"
+        );
+
         let _ = client
             .batch_execute(&format!(
                 "DROP TABLE IF EXISTS {parents}; DROP TABLE IF EXISTS {children};"
@@ -900,6 +1330,8 @@ fn a_read_past_its_time_is_refused() {
                 .get(0),
             Some("1")
         );
+        let alone = MultiTableReadQuery::single(whole.clone());
+        assert!(quick.count(&alone, 10).await.expect("an ordinary count") > 0);
         let again = slow.select(&whole).await.expect_err("and again");
         assert!(again.refusal().is_some(), "{again}");
         cleanup(&dsn, &client, &names).await;

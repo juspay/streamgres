@@ -165,6 +165,11 @@ exactly: filters, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, and `INNER`, `LEFT`
 and `RIGHT` joins on equality keys, over integer, boolean, text, UUID, enum,
 float, `numeric`, date and time, and JSON columns.
 
+Before a join is kept, Streamgres sizes each side with Postgres's estimates and
+lets the smaller side drive, so a join filtered on its joined table reads only the
+rows it needs. A join that would hold more than 100,000 rows of one table returns
+`Error::Unavailable`, naming the tables.
+
 A query it can never serve, such as one using `GROUP BY` or a function, returns
 `Error::Unsupported` instead of silently going to Postgres. A read also does not
 see your own write until the change feed has applied it. The full details are in

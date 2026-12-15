@@ -129,6 +129,7 @@ impl Transaction {
 ///   storage reads for, so their rows are incomplete until they are
 ///   `Hydrated` again. It comes before the step's own event, so a consumer
 ///   never takes the step's rows as complete.
+/// - `Unplanned`: a [`Command::Register`] that never became a subscription, because its join could not be planned; `lasting` when no plan stays within a read's rows.
 /// - `Capped`: a page of the subscription stopped reaching past the rows
 ///   its join gate rejects, so it holds fewer rows than asked for: a
 ///   query to report by name. The subscription stays.
@@ -145,6 +146,11 @@ pub enum Event {
     Refused {
         sub: SubId,
         reason: String,
+    },
+    Unplanned {
+        token: u64,
+        reason: String,
+        lasting: bool,
     },
     Committed {
         updates: Vec<Delta>,

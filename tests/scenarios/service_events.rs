@@ -95,6 +95,7 @@ fn shapes(events: &[Event]) -> Vec<&'static str> {
             Event::Unsettled(_) => "unsettled",
             Event::Landed { .. } => "landed",
             Event::Refused { .. } => "refused",
+            Event::Unplanned { .. } => "unplanned",
             Event::Committed { .. } => "committed",
             Event::Capped { .. } => "capped",
         })
@@ -107,9 +108,11 @@ fn updates_of(event: &Event) -> &[streamgres::ivm::Delta] {
         Event::Registered { updates, .. }
         | Event::Landed { updates }
         | Event::Committed { updates, .. } => updates,
-        Event::Hydrated(_) | Event::Unsettled(_) | Event::Refused { .. } | Event::Capped { .. } => {
-            &[]
-        }
+        Event::Hydrated(_)
+        | Event::Unsettled(_)
+        | Event::Refused { .. }
+        | Event::Unplanned { .. }
+        | Event::Capped { .. } => &[],
     }
 }
 

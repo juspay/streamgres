@@ -6,6 +6,7 @@
 
 - Reads come only from memory by default. A read of a query still loading, or of an engine not ready, waits up to 5 seconds and then fails with `Error::NotReady`; a read over a budget fails with the new `Error::Unavailable`. `Config::fallback_to_postgres(true)` sends them to Postgres as before.
 - A query settling after a change answers with its rows as they last were exact, instead of going to Postgres.
+- A join is planned before it is kept: each side is sized with Postgres's estimates and the smaller side drives, so a join filtered on its joined table reads only the matching rows of its main table instead of all of them. A join whose every plan holds more than 100,000 rows of one table fails with `Error::Unavailable` naming the tables.
 
 ### Added
 

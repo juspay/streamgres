@@ -134,7 +134,8 @@ pub use window::{order_cmp, order_rows};
 #[cfg(feature = "internals")]
 pub use multi::MultiTableUpdate;
 #[cfg(feature = "internals")]
-pub use predicate::{eval_condition, evaluate_with};
+pub use predicate::eval_condition;
+pub use predicate::evaluate_with;
 #[cfg(feature = "internals")]
 pub use update::Target;
 #[cfg(feature = "internals")]
