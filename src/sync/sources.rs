@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::pg::PgStorage;
 use super::storage::{MemoryStorage, Storage, StorageError};
 use crate::model::{
-    Catalog, MultiTableReadQuery, Order, OrderBy, Position, SingleTableReadQuery, Snapshot,
+    Catalog, Order, OrderBy, Position, SingleTableReadQuery, Snapshot,
     TableName, Where, WriteQuery,
 };
 
@@ -144,33 +144,7 @@ impl Storage for Sources {
         }
     }
 
-    /// The count from the mirror when it holds every table of the tree,
-    /// from Postgres (which holds them all) otherwise.
-    async fn count(&self, query: &MultiTableReadQuery, cap: u64) -> Result<u64, StorageError> {
-        if query
-            .tables()
-            .into_iter()
-            .all(|table| self.is_cached(table))
-        {
-            self.memory.count(query, cap).await
-        } else {
-            self.pg.count(query, cap).await
-        }
-    }
 
-    /// The exact count from the mirror when it holds every table of the
-    /// tree, Postgres's estimate otherwise.
-    async fn estimate(&self, query: &MultiTableReadQuery, cap: u64) -> Result<u64, StorageError> {
-        if query
-            .tables()
-            .into_iter()
-            .all(|table| self.is_cached(table))
-        {
-            self.memory.count(query, cap).await
-        } else {
-            self.pg.estimate(query, cap).await
-        }
-    }
 
     /// Both sources move.
     fn advance(&self, feed: Position) {

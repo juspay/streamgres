@@ -63,49 +63,7 @@ pub fn select_sql(query: &SingleTableReadQuery, table: &DbTable) -> String {
     sql
 }
 
-/// `SELECT count(*)` of the rows of `query`'s main table matching its
-/// filter, stopping at `cap`: the count runs over `LIMIT cap` rows, so
-/// the scan ends as soon as the cap is reached. Every node is aliased
-/// (`t0` the main, then one per sub in the order they are reached), an
-/// `EXISTS` leaf naming an inner edge is the correlated `EXISTS` on the
-/// sub's table under the sub's own filter, rendered the same way all the
-/// way down, an inner edge no leaf names is conjoined the same, an
-/// `EXISTS` naming no inner edge is false and an outer edge is left out;
-/// `ORDER BY` and `LIMIT` play no part. A table the catalog does not
-/// describe is the error.
-pub fn count_sql(
-    query: &MultiTableReadQuery,
-    catalog: &Catalog,
-    cap: u64,
-) -> Result<String, String> {
-    if let Some(missing) = query
-        .tables()
-        .into_iter()
-        .find(|table| catalog.table(table.as_str()).is_none())
-    {
-        return Err(format!("table `{missing}` is not in the catalog"));
-    }
-    let aliases = Cell::new(0);
-    let scope = Scope::counted(query, catalog, &aliases)
-        .ok_or_else(|| format!("table `{}` is not in the catalog", query.main_table.table))?;
-    Ok(format!(
-        "SELECT count(*) FROM (SELECT 1 FROM {} AS {} WHERE {} LIMIT {cap}) AS capped",
-        quote_table(query.main_table.table.as_str()),
-        scope.alias,
-        scope.render_node()
-    ))
-}
 
-/// `EXPLAIN (FORMAT JSON)` of the rows of `name` matching `filter`, rendered as a plain `SELECT` renders it (an
-/// `EXISTS` leaf is false): PostgreSQL's estimate of the rows, nothing
-/// read.
-pub fn explain_sql(name: &str, filter: &Where) -> String {
-    format!(
-        "EXPLAIN (FORMAT JSON) SELECT 1 FROM {} WHERE {}",
-        quote_table(name),
-        render_where(filter, &Scope::plain())
-    )
-}
 
 /// What a filter's columns refer to while it is rendered: in a count, the alias the columns are
 /// qualified with, the node whose inner edges an `EXISTS` leaf may name,
