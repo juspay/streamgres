@@ -136,13 +136,11 @@ impl PgConfig {
             read_connections: self.read_connections,
             read_idle_connections: self.read_connections,
             read_timeout: self.read_timeout,
-            read_threads: 2,
             keepalive: Keepalive {
                 idle: Duration::from_secs(30),
                 interval: Duration::from_secs(10),
                 retries: 3,
             },
-            watched: Vec::new(),
             shapes,
             settle_reports: true,
         }
@@ -205,19 +203,15 @@ impl PgEngine {
             &settings,
             catalog.clone(),
             reads,
-            1,
             failing.clone(),
         )
         .await?;
         let Started {
             commands,
-            mut events,
+            events,
             feed,
             ..
         } = started;
-        let events = events
-            .pop()
-            .ok_or_else(|| "the engine gave no event stream".to_owned())?;
         let (samples, source) = mpsc::unbounded_channel();
         // Its own connection to the source, so a saturated pool cannot
         // starve the freshness samples and push every read to the fallback.

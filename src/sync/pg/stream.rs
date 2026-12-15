@@ -582,8 +582,7 @@ impl Transport {
     /// Run until `out` has no receiver or the connection ends: decode
     /// every event as it arrives through `feed`, confirm the position it
     /// brought to the slot, and send each transaction on (its writes, its
-    /// position, the feed's progress and the writes on the `watched`
-    /// tables, once per commit). Once every `every` the engine is told
+    /// position and the feed's progress, once per commit). Once every `every` the engine is told
     /// the feed's position without a transaction to carry it
     /// ([`Committed::mark`]): that is how it learns of a keepalive, and
     /// what lets a snapshot minted while nothing was being written become
@@ -595,11 +594,10 @@ impl Transport {
         self,
         every: Duration,
         feed: &mut Feed,
-        watched: &[TableName],
         out: mpsc::Sender<Committed>,
     ) -> Result<(), StorageError> {
         let (_stop, stop_rx) = watch::channel(false);
-        self.stream_with_shutdown(every, feed, watched, out, stop_rx)
+        self.stream_with_shutdown(every, feed, out, stop_rx)
             .await
     }
 
@@ -610,7 +608,6 @@ impl Transport {
         mut self,
         every: Duration,
         feed: &mut Feed,
-        watched: &[TableName],
         out: mpsc::Sender<Committed>,
         mut shutdown: watch::Receiver<bool>,
     ) -> Result<(), StorageError> {
@@ -656,17 +653,10 @@ impl Transport {
             let Some(transaction) = transaction else {
                 continue;
             };
-            let watched_writes: Vec<WriteQuery> = transaction
-                .writes
-                .iter()
-                .filter(|write| watched.contains(write.table()))
-                .cloned()
-                .collect();
             let committed = Committed {
                 writes: transaction.writes,
                 at: transaction.at,
                 progress: feed.progress(),
-                watched: watched_writes,
                 received: Instant::now(),
                 committed_at_micros: transaction.committed_at_micros,
             };
@@ -956,7 +946,7 @@ impl PgStream {
             }
         };
         tokio::select! {
-            outcome = transport.stream(every, &mut feed, &[], out) => {
+            outcome = transport.stream(every, &mut feed, out) => {
                 if let Err(error) = outcome {
                     eprintln!("change feed decoding failed: {error}");
                 }

@@ -425,7 +425,6 @@ fn service_streams_end_to_end() {
                     writes: Vec::new(),
                     at: batch.progress,
                     progress: batch.progress,
-                    watched: Vec::new(),
                     received: Instant::now(),
                     committed_at_micros: 0,
                 }))
@@ -446,7 +445,6 @@ fn service_streams_end_to_end() {
 
         commands
             .send(Command::Register {
-                sink: 0,
                 query: names.spec(),
                 token: 1,
             })
@@ -958,9 +956,8 @@ fn an_idle_feed_brings_the_first_snapshot_into_use() {
         let feeding = spawn_local(stream.run(Duration::from_millis(50), commands.clone()));
         let covered = tokio::time::timeout(Duration::from_secs(10), async {
             while let Some(event) = events.recv().await {
-                if let Event::Committed {
-                    position, floor, ..
-                } = event
+                let floor = pg.floor();
+                if let Event::Committed { position, .. } = event
                     && floor > Position(0)
                     && position >= floor
                 {

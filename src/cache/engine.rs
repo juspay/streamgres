@@ -270,7 +270,6 @@ async fn rehydrate(
             id
         };
         let register = Command::Register {
-            sink: 0,
             query: select.query.clone(),
             token: id,
         };

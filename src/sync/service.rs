@@ -12,22 +12,12 @@
 //! and to acknowledge without touching the runtime: which subscription a
 //! registration became, when a subscription's first rows have all
 //! arrived, when a read landed, and where the stream is after each
-//! transaction, with the writes on the tables the consumer watches for
-//! itself. Everything a consumer learns arrives on that one stream, so a
+//! transaction. Everything a consumer learns arrives on that one stream, so a
 //! subscription is always named before anything about it is: no consumer
-//! ever meets a [`SubId`] it has not been told about. The consumer may be
-//! several ([`Service::with_sinks`]): a registration says which sink asked
-//! for it, the service remembers the sink of every subscription, and what
-//! concerns a subscription (its deltas, its refusal, its completion) goes
-//! to that sink alone, each delta cut down to the subscriptions the sink
-//! owns; what concerns everyone (a commit) goes to every sink. The engine
-//! under the service never learns of clients or sinks: it names
-//! subscriptions, and this is where a subscription finds its way home.
+//! ever meets a [`SubId`] it has not been told about.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-
 
 /// PostgreSQL's epoch (2000-01-01) in microseconds since the Unix epoch.
 const PG_EPOCH_UNIX_MICROS: i64 = 946_684_800_000_000;
@@ -37,7 +27,7 @@ use tokio::task::spawn_local;
 
 use super::runtime::{Runtime, Step};
 use super::storage::{Storage, StorageError};
-use crate::ivm::{Audience, Delta, Engine, Fetch, FetchId, Subs};
+use crate::ivm::{Delta, Engine, Fetch, FetchId};
 use crate::model::frame::SharedRow;
 use crate::model::{
     DataFrameKey, DataFrameRow, IdMap, Position, Snapshot, SubId, WriteQuery,
@@ -45,29 +35,23 @@ use crate::model::{
 
 /// What a client of the service can ask.
 ///
-/// - `Register`: subscribe, on behalf of sink `sink` (the index of the
-///   asking consumer among [`Service::with_sinks`]'s; zero when there is
-///   one); the subscription's id comes back to that sink as
+/// - `Register`: subscribe; the subscription's id comes back as
 ///   [`Event::Registered`] carrying `token` unchanged, before any event
 ///   about that subscription, and its first rows arrive as updates like
 ///   every other change.
 /// - `Unregister`: unsubscribe one subscription.
-/// - `UnregisterAll`: unsubscribe several in one step (a client group
-///   that went away names its own).
 /// - `Transaction`: one committed transaction, which the feed normally
 ///   delivers on its own channel ([`Service::with_feed`]) and a caller
 ///   without a feed hands in here.
 pub enum Command<Q> {
-    Register { sink: usize, query: Q, token: u64 },
+    Register { query: Q, token: u64 },
     Unregister(SubId),
-    UnregisterAll(Vec<SubId>),
     Transaction(Transaction),
 }
 
 /// One committed transaction as the feed delivers it: every write of it,
 /// the location of its commit record, the position the feed has delivered
-/// everything up to once it is applied, the writes among them on the
-/// tables the consumer watches for itself, and the
+/// everything up to once it is applied, and the
 /// instant the feed decoded it (where the server's own clock on it
 /// starts). A transaction is one step of the engine, so nothing can be
 /// interleaved inside it: a read that lands while it is being routed is
@@ -78,7 +62,6 @@ pub struct Transaction {
     pub writes: Vec<WriteQuery>,
     pub at: Position,
     pub progress: Position,
-    pub watched: Vec<WriteQuery>,
     pub received: Instant,
     pub committed_at_micros: i64,
 }
@@ -110,13 +93,12 @@ impl Transaction {
     }
 
     /// A transaction of `writes` committed at `at`, the feed's progress
-    /// mark being that same location, with nothing watched, received now.
+    /// mark being that same location, received now.
     pub fn new(writes: Vec<WriteQuery>, at: Position) -> Self {
         Transaction {
             writes,
             at,
             progress: at,
-            watched: Vec::new(),
             received: Instant::now(),
             committed_at_micros: 0,
         }
@@ -126,25 +108,18 @@ impl Transaction {
 
 /// What the service tells its consumer. Every step's deltas (folded per
 /// client and row) travel inside the event that ends the step, so a
-/// consumer never sees half a step, and a transaction's rows and its
-/// watched writes are one event.
+/// consumer never sees half a step.
 ///
 /// - `Registered`: the subscription a [`Command::Register`] became, with
-///   that command's `token`, the rows it was served at once (a twin's) and
-///   `reads`, how many storage reads the registration issued (zero when
-///   the frames already held answered it). It precedes every other event
-///   about the subscription.
+///   that command's `token` and the rows it was served at once (a twin's).
+///   It precedes every other event about the subscription.
 /// - `Landed`: a storage read landed, with the deltas it produced.
 /// - `Refused`: a storage read the subscription depended on was refused
 ///   (it returned more rows than a read may), so the subscription is gone;
 ///   `reason` is what the client can be told.
 /// - `Committed`: a transaction was applied: its deltas for this
-///   consumer, the engine's position, the storage floor, the transaction's
-///   writes on the watched tables, and two instants for the consumer's
-///   clock, when the feed decoded the transaction and when the engine
-///   finished with it. A consumer serves once the position covers the
-///   floor. With several consumers, one already serving hears only the
-///   commits with deltas for it or watched writes.
+///   consumer, the engine's position, and when the feed decoded the
+///   transaction.
 /// - `Hydrated`: subscriptions whose first rows have all arrived (every
 ///   part of their tree is live), each named once; with settle reports
 ///   ([`Service::with_settle_reports`]), named again each time they settle
@@ -162,7 +137,6 @@ pub enum Event {
         token: u64,
         sub: SubId,
         updates: Vec<Delta>,
-        reads: usize,
     },
     Landed {
         updates: Vec<Delta>,
@@ -174,10 +148,7 @@ pub enum Event {
     Committed {
         updates: Vec<Delta>,
         position: Position,
-        floor: Position,
-        watched: Vec<WriteQuery>,
         received: Instant,
-        routed: Instant,
     },
     Hydrated(Vec<SubId>),
     Unsettled(Vec<SubId>),
@@ -189,18 +160,13 @@ pub enum Event {
 /// How a step ended: what its deltas travel inside of.
 enum Outcome {
     Registered {
-        sink: usize,
         token: u64,
         sub: SubId,
-        reads: usize,
     },
     Landed,
     Committed {
         position: Position,
-        floor: Position,
-        watched: Vec<WriteQuery>,
         received: Instant,
-        routed: Instant,
     },
     Nothing,
 }
@@ -212,10 +178,9 @@ pub struct Service<E: Engine, S: Storage> {
     storage: Rc<S>,
     commands: mpsc::Receiver<Command<E::Query>>,
     feed: Option<mpsc::Receiver<Transaction>>,
-    sinks: Vec<mpsc::UnboundedSender<Event>>,
-    /// The sink every live subscription belongs to: where its deltas and
-    /// whatever else concerns it are sent.
-    owners: IdMap<SubId, usize>,
+    events: mpsc::UnboundedSender<Event>,
+    /// The live subscriptions: nothing is said about one once it is gone.
+    live: IdMap<SubId, ()>,
     /// Subscriptions registered but not yet reported hydrated.
     awaiting: IdMap<SubId, ()>,
     /// When every awaited subscription was last checked for completion;
@@ -226,13 +191,6 @@ pub struct Service<E: Engine, S: Storage> {
     /// costs the engine its bookkeeping and not the allocator's work.
     reaper: std::sync::mpsc::Sender<Dead>,
     lag_warned: Option<Instant>,
-    /// Whether every sink has been sent a commit whose position covers the
-    /// storage floor, the one it starts serving on (every sink not yet
-    /// serving hears every commit, so they all get that one together).
-    /// From then on, with several sinks, a sink hears a commit only when
-    /// the commit has deltas for it or watched writes: each send wakes its
-    /// thread.
-    serving: bool,
     /// Whether consumers are told when a subscription's rows become
     /// incomplete and complete again.
     settle_reports: bool,
@@ -260,13 +218,12 @@ where
             storage,
             commands,
             feed: None,
-            sinks: vec![events],
-            owners: IdMap::default(),
+            events,
+            live: IdMap::default(),
             awaiting: IdMap::default(),
             swept: Instant::now(),
             reaper: spawn_reaper(),
             lag_warned: None,
-            serving: false,
             settle_reports: false,
             results,
             report,
@@ -277,15 +234,6 @@ where
     /// Take the committed transactions from `feed` as well.
     pub fn with_feed(mut self, feed: mpsc::Receiver<Transaction>) -> Self {
         self.feed = Some(feed);
-        self
-    }
-
-    /// Deliver the events to `sinks` instead (at least one): a
-    /// subscription's go to the sink its registration named.
-    pub fn with_sinks(mut self, sinks: Vec<mpsc::UnboundedSender<Event>>) -> Self {
-        if !sinks.is_empty() {
-            self.sinks = sinks;
-        }
         self
     }
 
@@ -336,14 +284,11 @@ where
                             log::warn!("storage read {} refused: {reason}", id.0);
                             for sub in self.runtime.refused(id) {
                                 self.awaiting.remove(&sub);
-                                if let Some(sink) = self.owners.remove(&sub) {
-                                    self.send_to(
-                                        sink,
-                                        Event::Refused {
-                                            sub,
-                                            reason: reason.to_owned(),
-                                        },
-                                    );
+                                if self.live.remove(&sub).is_some() {
+                                    self.send(Event::Refused {
+                                        sub,
+                                        reason: reason.to_owned(),
+                                    });
                                 }
                             }
                         } else {
@@ -362,36 +307,23 @@ where
     /// Apply one command to the runtime and dispatch what it produced.
     fn handle(&mut self, command: Command<E::Query>) {
         match command {
-            Command::Register { sink, query, token } => {
-                let sink = sink.min(self.sinks.len() - 1);
+            Command::Register { query, token } => {
                 let (sub, step) = self.runtime.register(query);
-                let reads = step.selects.len();
-                self.owners.insert(sub, sink);
+                self.live.insert(sub, ());
                 self.awaiting.insert(sub, ());
-                self.dispatch(
-                    step,
-                    Outcome::Registered {
-                        sink,
-                        token,
-                        sub,
-                        reads,
-                    },
-                );
+                self.dispatch(step, Outcome::Registered { token, sub });
                 self.settle(&[sub]);
             }
-            Command::Unregister(sub) => self.unregister(&[sub]),
-            Command::UnregisterAll(subs) => self.unregister(&subs),
+            Command::Unregister(sub) => self.unregister(sub),
             Command::Transaction(transaction) => self.commit(transaction),
         }
     }
 
-    /// Unsubscribe `subs` as one step.
-    fn unregister(&mut self, subs: &[SubId]) {
-        for sub in subs {
-            self.runtime.unregister(*sub);
-            self.awaiting.remove(sub);
-            self.owners.remove(sub);
-        }
+    /// Unsubscribe `sub`.
+    fn unregister(&mut self, sub: SubId) {
+        self.runtime.unregister(sub);
+        self.awaiting.remove(&sub);
+        self.live.remove(&sub);
         self.reap();
     }
 
@@ -406,7 +338,6 @@ where
             writes,
             at,
             progress,
-            watched,
             received,
             committed_at_micros,
         } = transaction;
@@ -423,7 +354,6 @@ where
         step.selects.extend(moved.selects);
         self.moved();
         let position = self.runtime.position();
-        let floor = self.runtime.floor();
         let routed = Instant::now();
         if !mark {
             if committed_at_micros > 0 {
@@ -457,13 +387,7 @@ where
         }
         self.dispatch(
             step,
-            Outcome::Committed {
-                position,
-                floor,
-                watched,
-                received,
-                routed,
-            },
+            Outcome::Committed { position, received },
         );
         self.reap();
     }
@@ -482,68 +406,8 @@ where
         }
     }
 
-    fn send_to(&self, sink: usize, event: Event) {
-        if let Some(sink) = self.sinks.get(sink) {
-            let _ = sink.send(event);
-        }
-    }
-
-    /// One step's deltas split by sink: each delta goes to the sinks that
-    /// own any of its subscriptions, its audiences cut down to those. A
-    /// tree's shared list is split once per step, however many of the
-    /// step's deltas carry it; with one sink nothing is split at all.
-    fn partition(&self, updates: Vec<Delta>) -> Vec<Vec<Delta>> {
-        if self.sinks.len() == 1 {
-            return vec![updates];
-        }
-        let sinks = self.sinks.len();
-        let mut batches: Vec<Vec<Delta>> = (0..sinks).map(|_| Vec::new()).collect();
-        let mut split: HashMap<usize, Vec<Option<Subs>>> = HashMap::new();
-        for delta in updates {
-            let mut audiences: Vec<Vec<Audience>> = (0..sinks).map(|_| Vec::new()).collect();
-            for audience in &delta.audiences {
-                match &audience.subs {
-                    Subs::One(sub) => {
-                        if let Some(&sink) = self.owners.get(sub) {
-                            audiences[sink].push(audience.clone());
-                        }
-                    }
-                    Subs::Many(list) => {
-                        let parts = split.entry(list.as_ptr() as usize).or_insert_with(|| {
-                            let mut owned: Vec<Vec<SubId>> =
-                                (0..sinks).map(|_| Vec::new()).collect();
-                            for sub in list.iter() {
-                                if let Some(&sink) = self.owners.get(sub) {
-                                    owned[sink].push(*sub);
-                                }
-                            }
-                            owned
-                                .into_iter()
-                                .map(|subs| (!subs.is_empty()).then(|| Subs::of(&subs)))
-                                .collect()
-                        });
-                        for (sink, subs) in parts.iter().enumerate() {
-                            if let Some(subs) = subs {
-                                audiences[sink].push(Audience {
-                                    part: audience.part,
-                                    subs: subs.clone(),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-            for (sink, audiences) in audiences.into_iter().enumerate() {
-                if !audiences.is_empty() {
-                    batches[sink].push(Delta {
-                        table: delta.table.clone(),
-                        op: delta.op.clone(),
-                        audiences,
-                    });
-                }
-            }
-        }
-        batches
+    fn send(&self, event: Event) {
+        let _ = self.events.send(event);
     }
 
     /// The stream moved: tell the storage, and learn its floor.
@@ -553,64 +417,29 @@ where
     }
 
     /// Deliver a step's deltas inside the event its `outcome` calls for
-    /// (a registration's to its client's sink; a landing's to the sinks
-    /// with any; a commit's to every sink, empty or not, except that with
-    /// several sinks one already serving is not woken for a commit with
-    /// nothing for it, no delta and no watched write), start each of
-    /// its reads as a task, and name the subscriptions that became
-    /// hydrated.
+    /// (a landing's only when it has any), start each of its reads as a
+    /// task, and name the subscriptions that became hydrated.
     fn dispatch(&mut self, step: Step, outcome: Outcome) {
         let Step { updates, selects } = step;
         if self.settle_reports {
             self.unsettle(&selects);
         }
         match outcome {
-            Outcome::Registered {
-                sink,
+            Outcome::Registered { token, sub } => self.send(Event::Registered {
                 token,
                 sub,
-                reads,
-            } => {
-                self.send_to(
-                    sink,
-                    Event::Registered {
-                        token,
-                        sub,
-                        updates,
-                        reads,
-                    },
-                );
-            }
+                updates,
+            }),
             Outcome::Landed => {
-                for (sink, batch) in self.sinks.iter().zip(self.partition(updates)) {
-                    if !batch.is_empty() {
-                        let _ = sink.send(Event::Landed { updates: batch });
-                    }
+                if !updates.is_empty() {
+                    self.send(Event::Landed { updates });
                 }
             }
-            Outcome::Committed {
+            Outcome::Committed { position, received } => self.send(Event::Committed {
+                updates,
                 position,
-                floor,
-                watched,
                 received,
-                routed,
-            } => {
-                let skip_empty = self.serving && self.sinks.len() > 1 && watched.is_empty();
-                for (sink, batch) in self.sinks.iter().zip(self.partition(updates)) {
-                    if skip_empty && batch.is_empty() {
-                        continue;
-                    }
-                    let _ = sink.send(Event::Committed {
-                        updates: batch,
-                        position,
-                        floor,
-                        watched: watched.clone(),
-                        received,
-                        routed,
-                    });
-                }
-                self.serving |= floor.0 != 0 && position >= floor;
-            }
+            }),
             Outcome::Nothing => {
                 debug_assert!(updates.is_empty(), "a parked read has no deltas");
             }
@@ -619,8 +448,8 @@ where
             self.spawn(fetch);
         }
         for sub in self.runtime.take_capped() {
-            if let Some(&sink) = self.owners.get(&sub) {
-                self.send_to(sink, Event::Capped { sub });
+            if self.live.contains_key(&sub) {
+                self.send(Event::Capped { sub });
             }
         }
         if self.swept.elapsed() >= Duration::from_secs(1) {
@@ -630,57 +459,46 @@ where
         }
     }
 
-    /// Name, to the sink of each, the settled subscriptions `reads` were
-    /// issued for, and await them again.
+    /// Name the settled subscriptions `reads` were issued for, and await them again.
     fn unsettle(&mut self, reads: &[Fetch]) {
-        let mut per_sink: Vec<Vec<SubId>> = (0..self.sinks.len()).map(|_| Vec::new()).collect();
+        let mut unsettled = Vec::new();
         for read in reads {
             for sub in self.runtime.engine().waiting_on(read) {
-                if self.awaiting.contains_key(&sub) {
+                if self.awaiting.contains_key(&sub) || !self.live.contains_key(&sub) {
                     continue;
                 }
-                let Some(&sink) = self.owners.get(&sub) else {
-                    continue;
-                };
                 self.awaiting.insert(sub, ());
-                per_sink[sink].push(sub);
+                unsettled.push(sub);
             }
         }
-        for (sink, subs) in self.sinks.iter().zip(per_sink) {
-            if !subs.is_empty() {
-                let _ = sink.send(Event::Unsettled(subs));
-            }
+        if !unsettled.is_empty() {
+            self.send(Event::Unsettled(unsettled));
         }
     }
 
     /// Name those of `candidates` that are awaited and whose first rows
-    /// have all arrived, each to the sink that owns it, and forget them.
+    /// have all arrived, and forget them.
     /// A step names the subscriptions it could have completed (the one it
     /// registered, the ones waiting on the read it landed); every awaited
     /// subscription is checked at most once a second besides, so the check
     /// never grows with the number still hydrating.
     fn settle(&mut self, candidates: &[SubId]) {
-        let hydrated: Vec<(SubId, usize)> = candidates
+        let hydrated: Vec<SubId> = candidates
             .iter()
-            .filter_map(|sub| {
-                self.awaiting.get(sub)?;
-                let sink = *self.owners.get(sub)?;
-                self.runtime.engine().hydrated(*sub).then_some((*sub, sink))
+            .copied()
+            .filter(|sub| {
+                self.awaiting.contains_key(sub)
+                    && self.live.contains_key(sub)
+                    && self.runtime.engine().hydrated(*sub)
             })
             .collect();
         if hydrated.is_empty() {
             return;
         }
-        let mut per_sink: Vec<Vec<SubId>> = (0..self.sinks.len()).map(|_| Vec::new()).collect();
-        for (sub, sink) in hydrated {
-            self.awaiting.remove(&sub);
-            per_sink[sink].push(sub);
+        for sub in &hydrated {
+            self.awaiting.remove(sub);
         }
-        for (sink, subs) in self.sinks.iter().zip(per_sink) {
-            if !subs.is_empty() {
-                let _ = sink.send(Event::Hydrated(subs));
-            }
-        }
+        self.send(Event::Hydrated(hydrated));
     }
 
     /// Run one read as its own task, reporting the result into the loop.

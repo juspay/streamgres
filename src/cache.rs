@@ -668,7 +668,6 @@ impl Cache {
             let _ = unsubscribe.send(sub);
         }
         let register = Command::Register {
-            sink: 0,
             query: select.query.clone(),
             token: id,
         };

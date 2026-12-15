@@ -153,7 +153,6 @@ fn a_registration_is_named_before_its_rows() {
 
         commands
             .send(Command::Register {
-                sink: 0,
                 query: open_tickets(),
                 token: 7,
             })
@@ -194,7 +193,6 @@ fn a_twin_registration_completes_without_a_read() {
 
         commands
             .send(Command::Register {
-                sink: 0,
                 query: open_tickets(),
                 token: 1,
             })
@@ -211,7 +209,6 @@ fn a_twin_registration_completes_without_a_read() {
 
         commands
             .send(Command::Register {
-                sink: 0,
                 query: open_tickets(),
                 token: 2,
             })
@@ -253,7 +250,6 @@ fn a_commit_arrives_as_one_batch() {
 
         commands
             .send(Command::Register {
-                sink: 0,
                 query: open_tickets(),
                 token: 1,
             })
@@ -291,11 +287,9 @@ fn a_commit_arrives_as_one_batch() {
     });
 }
 
-/// A committed transaction reports where the engine now is (the feed's
-/// progress mark) and carries the watched writes it held, which is what a
-/// consumer batching per transaction flushes on.
+/// A committed transaction reports where the engine now is: the feed's progress mark.
 #[test]
-fn a_commit_reports_the_position_and_the_watched_writes() {
+fn a_commit_reports_the_position() {
     block_on(async {
         let storage = Rc::new(MemoryStorage::new());
         let (commands, mut events) = start(storage);
@@ -305,7 +299,6 @@ fn a_commit_reports_the_position_and_the_watched_writes() {
                 writes: vec![insert(1, "OPEN")],
                 at: Position(42),
                 progress: Position(50),
-                watched: vec![insert(1, "OPEN")],
                 received: std::time::Instant::now(),
                 committed_at_micros: 0,
             }))
@@ -314,15 +307,13 @@ fn a_commit_reports_the_position_and_the_watched_writes() {
         let seen = drain(&mut events).await;
 
         let committed = seen.iter().find_map(|event| match event {
-            Event::Committed {
-                position, watched, ..
-            } => Some((*position, watched.len())),
+            Event::Committed { position, .. } => Some(*position),
             _ => None,
         });
         assert_eq!(
             committed,
-            Some((Position(50), 1)),
-            "the progress mark and the watched write are reported, got {:?}",
+            Some(Position(50)),
+            "the progress mark is reported, got {:?}",
             shapes(&seen)
         );
         assert!(
@@ -373,7 +364,6 @@ fn a_refused_read_unregisters_the_subscription_and_says_why() {
         spawn_local(service.run());
         commands
             .send(Command::Register {
-                sink: 0,
                 query: open_tickets(),
                 token: 3,
             })
@@ -448,7 +438,6 @@ fn a_twin_joining_a_read_in_flight_completes_when_it_lands() {
         for token in [1u64, 2] {
             commands
                 .send(Command::Register {
-                    sink: 0,
                     query: open_tickets(),
                     token,
                 })
@@ -490,89 +479,6 @@ fn a_twin_joining_a_read_in_flight_completes_when_it_lands() {
     });
 }
 
-/// Two consumers, one tree: subscriptions of one query registered from two
-/// sinks share the engine's tree, and each sink hears of its own alone.
-/// A registration is answered to the sink that asked; a write's delta
-/// reaches both, each copy naming only that sink's subscriptions (three
-/// of them on the first sink, as one shared list); a subscription let go
-/// hears nothing more; and a group of subscriptions released together
-/// leaves its sink silent while the other still hears.
-#[test]
-fn deltas_reach_the_sink_that_owns_each_subscription() {
-    block_on(async {
-        let storage = Rc::new(MemoryStorage::new());
-        storage.apply(&insert(1, "OPEN"));
-        let (first_tx, mut first) = mpsc::unbounded_channel();
-        let (second_tx, mut second) = mpsc::unbounded_channel();
-        let (service, commands) =
-            Service::new(MultiTableIVM::new(), storage.clone(), first_tx.clone());
-        spawn_local(service.with_sinks(vec![first_tx, second_tx]).run());
-
-        let mut owned: Vec<Vec<SubId>> = vec![Vec::new(), Vec::new()];
-        for (token, sink) in [(1u64, 0usize), (2, 0), (3, 0), (4, 1)] {
-            commands
-                .send(Command::Register {
-                    sink,
-                    query: open_tickets(),
-                    token,
-                })
-                .await
-                .expect("send");
-            let (mine, other) = if sink == 0 {
-                (&mut first, &mut second)
-            } else {
-                (&mut second, &mut first)
-            };
-            let seen = drain(mine).await;
-            let (answered, sub) = registered(&seen).expect("answered to the sink that asked");
-            assert_eq!(answered, token);
-            assert_eq!(ids(&seen), vec![1], "with its row");
-            assert!(
-                registered(&drain(other).await).is_none(),
-                "the other sink hears nothing of it"
-            );
-            owned[sink].push(sub);
-        }
-
-        storage.apply(&insert(2, "OPEN"));
-        commands
-            .send(Command::Transaction(Transaction::new(
-                vec![insert(2, "OPEN")],
-                Position(1),
-            )))
-            .await
-            .expect("send");
-        for (sink, events) in [(0usize, &mut first), (1, &mut second)] {
-            let seen = drain(events).await;
-            let deltas: Vec<_> = seen.iter().flat_map(updates_of).collect();
-            assert_eq!(deltas.len(), 1, "one delta for the one row, sink {sink}");
-            let mut named: Vec<SubId> = deltas[0].targets().map(|target| target.sub).collect();
-            named.sort();
-            assert_eq!(named, owned[sink], "naming that sink's subscriptions alone");
-        }
-
-        commands
-            .send(Command::UnregisterAll(owned[0].clone()))
-            .await
-            .expect("send");
-        storage.apply(&insert(3, "OPEN"));
-        commands
-            .send(Command::Transaction(Transaction::new(
-                vec![insert(3, "OPEN")],
-                Position(2),
-            )))
-            .await
-            .expect("send");
-        let quiet = drain(&mut first).await;
-        assert!(
-            quiet.iter().flat_map(updates_of).next().is_none(),
-            "the released sink has nothing left to hear"
-        );
-        let heard = drain(&mut second).await;
-        assert_eq!(ids(&heard), vec![3], "the other still hears");
-    });
-}
-
 /// A feed that reopens its slot is sent again the transactions the server
 /// had not seen confirmed. The driver applies each transaction once: one
 /// that committed at or below where the engine already is goes by
@@ -588,7 +494,6 @@ fn a_transaction_the_feed_repeats_is_applied_once() {
         spawn_local(service.with_feed(transactions).run());
         commands
             .send(Command::Register {
-                sink: 0,
                 query: open_tickets(),
                 token: 1,
             })
@@ -637,70 +542,3 @@ fn a_transaction_the_feed_repeats_is_applied_once() {
     });
 }
 
-/// With several consumers, a commit wakes only those with something to
-/// hear once they are serving: the first commit reaches every consumer (it
-/// is the one they start serving on), a later one with deltas for one
-/// consumer reaches that one alone, and a watched write reaches them all.
-#[test]
-fn a_serving_consumer_is_not_woken_for_nothing() {
-    block_on(async {
-        let storage = Rc::new(MemoryStorage::new());
-        let (owner_tx, mut owner) = mpsc::unbounded_channel();
-        let (other_tx, mut other) = mpsc::unbounded_channel();
-        let (service, commands) =
-            Service::new(MultiTableIVM::new(), storage, owner_tx.clone());
-        let service = service.with_sinks(vec![owner_tx, other_tx]);
-        spawn_local(service.run());
-
-        let transaction = |id: i64, at: u64, watched: bool| {
-            let write = insert(id, "OPEN");
-            Transaction {
-                watched: if watched { vec![write.clone()] } else { Vec::new() },
-                writes: vec![write],
-                at: Position(u128::from(at)),
-                progress: Position(u128::from(at)),
-                received: std::time::Instant::now(),
-                committed_at_micros: 0,
-            }
-        };
-
-        commands
-            .send(Command::Transaction(transaction(1, 10, false)))
-            .await
-            .expect("send");
-        let (first_owner, first_other) = (drain(&mut owner).await, drain(&mut other).await);
-        assert_eq!(shapes(&first_owner), vec!["committed"]);
-        assert_eq!(shapes(&first_other), vec!["committed"], "every consumer starts serving");
-
-        commands
-            .send(Command::Register {
-                sink: 0,
-                query: open_tickets(),
-                token: 1,
-            })
-            .await
-            .expect("send");
-        drain(&mut owner).await;
-        commands
-            .send(Command::Transaction(transaction(2, 20, false)))
-            .await
-            .expect("send");
-        let (owner_seen, other_seen) = (drain(&mut owner).await, drain(&mut other).await);
-        assert_eq!(shapes(&owner_seen), vec!["committed"]);
-        assert_eq!(ids(&owner_seen), vec![2]);
-        assert!(other_seen.is_empty(), "nothing for it: {:?}", shapes(&other_seen));
-
-        commands
-            .send(Command::Transaction(transaction(3, 30, true)))
-            .await
-            .expect("send");
-        let other_seen = drain(&mut other).await;
-        assert!(
-            matches!(other_seen.as_slice(), [Event::Committed { updates, watched, .. }]
-                if updates.is_empty() && watched.len() == 1),
-            "a watched write reaches every consumer: {:?}",
-            shapes(&other_seen)
-        );
-        assert_eq!(ids(&drain(&mut owner).await), vec![3]);
-    });
-}

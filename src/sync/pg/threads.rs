@@ -18,12 +18,6 @@
 //! `inactive_since` timestamp makes that cleanup safe across restarts.
 //! A table whose shape changes stops the feed, and the engine restarts on
 //! the new schema.
-//!
-//! A consumer that must read some rows for itself (an application's
-//! mutation-id table, say) names those tables in [`Settings::watched`].
-//! Their writes travel inside the transaction that carried them and reach
-//! the consumer in its [`Event::Committed`], so a mutation's rows and its
-//! id are one poke and no later transaction's id rides out early.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -35,7 +29,7 @@ use tokio::task::spawn_local;
 
 use super::{Feed, Keepalive, PgStorage, Transport};
 use crate::ivm::MultiTableIVM;
-use crate::model::{Catalog, MultiTableReadQuery, Position, TableName};
+use crate::model::{Catalog, MultiTableReadQuery, Position};
 use crate::shutdown::Shutdown;
 use crate::sync::{Command, Event, Runtime, Service, Sources, Transaction};
 
@@ -56,11 +50,8 @@ use crate::sync::{Command, Event, Runtime, Service, Sources, Transaction};
 ///   reuse after their reads finish.
 /// - `read_timeout`: how long one storage read may take before it is
 ///   given up and refused; zero for no limit.
-/// - `read_threads`: how many threads the reads pool runs on.
 /// - `keepalive`: how the kernel probes a silent connection to the
 ///   database so that nothing between drops it ([`Keepalive`]).
-/// - `watched`: tables whose writes are copied to the consumer as they
-///   are decoded, besides being routed like every other write.
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub dsn: String,
@@ -75,9 +66,7 @@ pub struct Settings {
     pub read_connections: usize,
     pub read_idle_connections: usize,
     pub read_timeout: Duration,
-    pub read_threads: usize,
     pub keepalive: Keepalive,
-    pub watched: Vec<TableName>,
     /// The table shapes the engine started with; the feed stops when one changes.
     pub shapes: Arc<super::Shapes>,
     /// Whether the service tells its consumer when a subscription's rows
@@ -105,13 +94,10 @@ const POSITION_EVERY: Duration = Duration::from_millis(200);
 /// budget; Kubernetes retains five seconds of a 30-second grace period.
 const FEED_STOP_GRACE: Duration = Duration::from_secs(4);
 
-/// The running engine side: commands in, one event stream per consumer
-/// (the consumer of a client being the one at its id modulo their count),
-/// and the storage handle for the reads that are not the engine's (a
-/// planner's counts, a connect-time query).
+/// The running engine side: commands in, events out, and the storage handle.
 pub struct Started {
     pub commands: mpsc::Sender<Command<MultiTableReadQuery>>,
-    pub events: Vec<mpsc::UnboundedReceiver<Event>>,
+    pub events: mpsc::UnboundedReceiver<Event>,
     pub storage: Arc<PgStorage>,
     pub feed: FeedHandle,
 }
@@ -182,7 +168,6 @@ fn spawn_feed(
                                 .stream_with_shutdown(
                                     POSITION_EVERY,
                                     &mut feed,
-                                    &settings.watched,
                                     out.clone(),
                                     stop_rx.clone(),
                                 )
@@ -279,12 +264,11 @@ pub async fn stop_feed(mut feed: FeedHandle) -> Result<(), String> {
 /// made to exist, the storage over `settings` (its reads running on
 /// `reads`) with its first snapshot minted, the feed thread started at
 /// that snapshot's point, and the service, keeping `catalog` current,
-/// delivering its events to `consumers` streams. Must run inside a `LocalSet`.
+/// delivering its events to one stream. Must run inside a `LocalSet`.
 pub async fn start(
     settings: &Settings,
     catalog: Arc<Catalog>,
     reads: tokio::runtime::Handle,
-    consumers: usize,
     shutdown: Shutdown,
 ) -> Result<(Started, ServiceTask), String> {
     Transport::cleanup_inactive_slots(&settings.dsn, settings.slot_cleanup_age)
@@ -323,23 +307,15 @@ pub async fn start(
             .map_err(|error| format!("warming the memory tables: {error}"))?;
         log::info!("memory tables warmed with {rows} rows");
     }
-    let (sinks, events): (Vec<_>, Vec<_>) = (0..consumers.max(1))
-        .map(|_| mpsc::unbounded_channel())
-        .unzip();
-    let first = sinks[0].clone();
+    let (sink, events) = mpsc::unbounded_channel();
     let engine = MultiTableIVM::new().with_row_limit(super::read_row_limit());
-    let (service, commands) = Service::new(engine, storage, first);
+    let (service, commands) = Service::new(engine, storage, sink);
     let service = if settings.settle_reports {
         service.with_settle_reports()
     } else {
         service
     };
-    let service = spawn_local(
-        service
-            .with_feed(feed)
-            .with_sinks(sinks)
-            .run(),
-    );
+    let service = spawn_local(service.with_feed(feed).run());
     Ok((
         Started {
             commands,
