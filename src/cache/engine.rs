@@ -117,6 +117,8 @@ const LAST_BACKOFF: Duration = Duration::from_secs(30);
 const STEADY: Duration = Duration::from_secs(60);
 /// How often the kept queries are swept ([`super::state::State::sweep`]).
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
+/// The most notices absorbed before Watches move, so a long burst still lets them move, and readers in, along the way.
+const ABSORB_BATCH_MAX: usize = 256;
 
 /// Starts the supervisor thread, or leaves the cache down with the reason when the thread cannot start.
 pub(super) fn spawn(shared: Arc<Shared>) -> Option<std::thread::JoinHandle<()>> {
@@ -304,7 +306,7 @@ async fn serve(shared: &Shared, instance: Instance) -> Result<(), String> {
                 let Some(event) = event else {
                     return Err("the engine's events ended".to_owned());
                 };
-                let ended = shared.write().absorb(event, config, &shared.counters);
+                let ended = absorb(shared, event, &mut events);
                 shared.notify();
                 super::watch::advance(shared);
                 ended
@@ -338,6 +340,23 @@ async fn serve(shared: &Shared, instance: Instance) -> Result<(), String> {
             }
         }
     }
+}
+
+/// Absorbs `first` and the notices already queued behind it, at most [`ABSORB_BATCH_MAX`], so a burst of commits costs a Watch one new view, not one per commit.
+fn absorb(
+    shared: &Shared,
+    first: Notice,
+    events: &mut mpsc::UnboundedReceiver<Notice>,
+) -> Vec<SubId> {
+    let (config, counters) = (&shared.config, &shared.counters);
+    let mut ended = shared.write().absorb(first, config, counters);
+    for _ in 1..ABSORB_BATCH_MAX {
+        let Ok(event) = events.try_recv() else {
+            break;
+        };
+        ended.extend(shared.write().absorb(event, config, counters));
+    }
+    ended
 }
 
 #[cfg(test)]

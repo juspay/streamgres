@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use super::event::{self, Delivery, Event};
-use super::key::KeyRule;
-use super::merge::Pending;
+use super::key::{Key, KeyRule};
+use super::merge::{Net, Pending};
 use super::status::{SubscriptionKind, SubscriptionState, SubscriptionStatus, WatchStatus};
-use super::view::View;
+use super::view::{Shape, View};
 use crate::cache::rows::{self, CachedColumn};
 use crate::cache::state::{Fill, Shared};
 use crate::cache::{Bind, CatalogVersion, Error, Refusal, Ttl};
@@ -314,6 +314,7 @@ fn live(subscriber: &Weak<Subscriber>) -> bool {
 /// A view newer than the Watch's, with the entry, generation and position it was taken at.
 struct Next {
     view: View,
+    changes: Vec<(Key, Net)>,
     entry: (u64, u64),
     position: Position,
 }
@@ -351,16 +352,14 @@ fn next_view(shared: &Shared, name: &Name, watch: &mut Watch) -> Result<Option<N
         return Ok(None);
     };
     let tables_of = table_list(&watch.select, &catalog)?;
-    let view = build(shared, &watch.select, &watch.rule, &tables_of, tables)
-        .map_err(Error::Unavailable)?;
-    if view.columns != watch.view.columns {
-        return Err(Error::SchemaChanged(format!(
-            "the columns of `{}` changed",
-            name.0
-        )));
-    }
+    let (view, changes) =
+        build(shared, watch, &tables_of, tables, position).map_err(|error| match error {
+            Built::Columns => Error::SchemaChanged(format!("the columns of `{}` changed", name.0)),
+            Built::Failed(reason) => Error::Unavailable(reason),
+        })?;
     Ok(Some(Next {
         view,
+        changes,
         entry,
         position,
     }))
@@ -425,7 +424,7 @@ fn refresh_select(shared: &Shared, name: &Name, watch: &mut Watch) -> Result<(),
 /// Sends the changes from the Watch's view to `next` to every subscriber.
 fn publish(watch: &mut Watch, next: Next) {
     assert!(next.position >= watch.position, "views move forward");
-    let changes = watch.view.diff(&next.view, next.position);
+    let changes = next.changes;
     if !changes.is_empty() {
         for subscriber in watch.subscribers.iter().filter_map(Weak::upgrade) {
             let mut inbox = subscriber.inbox();
@@ -470,42 +469,65 @@ fn table_list<'c>(
         .collect()
 }
 
-/// The view of `select` over the held rows `tables`, as a read of it would answer.
+/// Why a Watch's next view could not be built.
+enum Built {
+    /// The statement now returns other columns, which no change from the last view describes.
+    Columns,
+    Failed(String),
+}
+
+/// The view of `watch`'s statement over the held rows `tables` at `at`, as a read of it would answer, and the changes from the Watch's view to it.
 fn build(
     shared: &Shared,
-    select: &Select,
-    rule: &KeyRule,
+    watch: &Watch,
     table_list: &[&DbTable],
     tables: Tables,
-) -> Result<View, String> {
+    at: Position,
+) -> Result<(View, Vec<(Key, Net)>), Built> {
+    let select = &watch.select;
     let config = &shared.config;
     let max_bytes = config.max_entry_bytes.min(config.max_bytes);
-    let ordered = compose::compose(
+    let joined = compose::join(
         tables,
         select,
-        table_list,
+        table_list.len(),
         max_bytes,
         config.max_rows_per_query,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| Built::Failed(error.to_string()))?;
     if select.projection == Projection::CountStar {
-        let count = i64::try_from(ordered.len()).map_err(|_| "the count is out of range")?;
-        let projected = rows::project_count(count);
-        let (columns, all) = projected.parts();
-        let bytes = projected.bytes();
-        return View::new(columns, all, 0..1, vec![super::key::Key::constant()], bytes);
+        let count = i64::try_from(joined.len())
+            .map_err(|_| Built::Failed("the count is out of range".to_owned()))?;
+        let (columns, all) = rows::project_count(count).parts();
+        same_columns(watch, &columns)?;
+        let values = all.first().cloned().expect("a count has one row");
+        return watch
+            .view
+            .counted(columns, values, at)
+            .map_err(Built::Failed);
     }
-    let projected =
-        rows::project(&ordered, select, table_list, max_bytes).map_err(|r| r.to_string())?;
-    let (columns, all) = projected.parts();
-    let window = compose::window(all.len(), select);
-    let keys = ordered
-        .get(window.clone())
-        .unwrap_or_default()
-        .iter()
-        .map(|joined| rule.key_of(joined, table_list))
-        .collect::<Result<Vec<_>, _>>()?;
-    View::new(columns, all, window, keys, projected.bytes())
+    let (projected, columns) = rows::projected_columns(select, table_list)
+        .map_err(|refusal| Built::Failed(refusal.to_string()))?;
+    let columns: Arc<[CachedColumn]> = columns.into();
+    same_columns(watch, &columns)?;
+    let shape = Shape {
+        columns,
+        select,
+        projected: &projected,
+        rule: &watch.rule,
+        tables: table_list,
+        max_bytes,
+    };
+    watch.view.next(&shape, joined, at).map_err(Built::Failed)
+}
+
+/// Refuses `columns` when the Watch's view, if it has any rows or columns, returned others.
+fn same_columns(watch: &Watch, columns: &Arc<[CachedColumn]>) -> Result<(), Built> {
+    if watch.view.columns.is_empty() || watch.view.columns == *columns {
+        Ok(())
+    } else {
+        Err(Built::Columns)
+    }
 }
 
 /// Subscribes to the Watch of `sql` with `binds` under `label`, making it from the query's exact rows when there is none; `Filling` while they are not exact.
@@ -531,20 +553,29 @@ pub(crate) fn subscribe(
         }
         (state.tables_of(entry, select), (id, entry.generation))
     };
-    let rule = KeyRule::of(select, table_list);
-    let view =
-        Arc::new(build(shared, select, &rule, table_list, tables).map_err(Refusal::Unavailable)?);
-    let watch = Watch {
+    let mut watch = Watch {
         select: select.clone(),
         version: version.clone(),
-        rule,
-        view,
+        rule: KeyRule::of(select, table_list),
+        view: Arc::new(View::empty()),
         entry: Some(entry),
         position: crate::model::Position(0),
         resync: false,
         renewing: None,
         subscribers: Vec::new(),
     };
+    let (view, _) = build(
+        shared,
+        &watch,
+        table_list,
+        tables,
+        crate::model::Position(0),
+    )
+    .map_err(|error| match error {
+        Built::Columns => Refusal::Filling,
+        Built::Failed(reason) => Refusal::Unavailable(reason),
+    })?;
+    watch.view = Arc::new(view);
     install(shared, name, watch, label)
 }
 

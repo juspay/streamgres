@@ -1,6 +1,6 @@
 //! Joins, orders and windows a query's held rows into the statement's answer, with the engine's value comparisons.
 use crate::ivm::order_cmp;
-use crate::model::{ColumnName, DataFrameRow, DbTable, Order, RowData, Value};
+use crate::model::{ColumnName, DataFrameRow, DbTable, RowData, Value};
 use crate::parser::Select;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -29,7 +29,6 @@ pub(crate) type Joined = Box<[Option<Arc<DataFrameRow>>]>;
 pub(crate) type Tables = Vec<Vec<Arc<DataFrameRow>>>;
 
 /// The statement's joined rows in its order, ties broken by primary key so a repeated read returns them the same way.
-#[allow(clippy::too_many_lines)]
 pub(crate) fn compose(
     kept: Tables,
     select: &Select,
@@ -37,7 +36,26 @@ pub(crate) fn compose(
     max_bytes: usize,
     max_rows: usize,
 ) -> Result<Arc<[Joined]>, Error> {
-    let count = tables.len();
+    let mut joined = join(kept, select, tables.len(), max_bytes, max_rows)?;
+    let order = Order::of(select, tables);
+    let mut places: Vec<usize> = (0..joined.len()).collect();
+    order.sort(&joined, &mut places);
+    let mut slots: Vec<Option<Joined>> = joined.drain(..).map(Some).collect();
+    Ok(places
+        .into_iter()
+        .map(|place| slots[place].take().expect("each row is placed once"))
+        .collect())
+}
+
+/// The statement's joined rows in no particular order, refused past `max_rows` or `max_bytes`.
+pub(crate) fn join(
+    kept: Tables,
+    select: &Select,
+    count: usize,
+    max_bytes: usize,
+    max_rows: usize,
+) -> Result<Vec<Joined>, Error> {
+    assert_eq!(count, select.nodes.len(), "one table per node");
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
     for (index, node) in select.nodes.iter().enumerate() {
         if let Some(edge) = &node.edge {
@@ -98,41 +116,95 @@ pub(crate) fn compose(
             },
         )?;
     }
-    let key_order: Vec<(usize, ColumnName)> = tables
-        .iter()
-        .enumerate()
-        .flat_map(|(node, table)| table.pkey.iter().map(move |column| (node, column.clone())))
-        .collect();
-    let value = |row: &Joined, node: usize, column: &ColumnName| -> Value {
-        row.get(node)
-            .and_then(Option::as_ref)
-            .and_then(|row| row.data.get(column).cloned())
-            .unwrap_or(Value::Null)
-    };
-    joined.sort_unstable_by(|a, b| {
-        for clause in &select.order {
-            let ordering = order_cmp(
-                &value(a, clause.node, &clause.column),
-                &value(b, clause.node, &clause.column),
-            );
-            let ordering = match clause.direction {
-                Order::Asc => ordering,
-                Order::Desc => ordering.reverse(),
-            };
-            if ordering.is_ne() {
-                return ordering;
-            }
-        }
-        for (node, column) in &key_order {
-            let ordering = order_cmp(&value(a, *node, column), &value(b, *node, column));
-            if ordering.is_ne() {
-                return ordering;
-            }
-        }
-        std::cmp::Ordering::Equal
-    });
-    Ok(joined.into())
+    Ok(joined)
 }
+
+/// The statement's order over joined rows: its `ORDER BY`, then every table's primary key, so no two rows tie.
+pub(crate) struct Order<'a> {
+    columns: Vec<(usize, &'a ColumnName, crate::model::Order)>,
+}
+
+impl<'a> Order<'a> {
+    pub(crate) fn of(select: &'a Select, tables: &[&'a DbTable]) -> Order<'a> {
+        let columns = select
+            .order
+            .iter()
+            .map(|clause| (clause.node, &clause.column, clause.direction))
+            .chain(tables.iter().enumerate().flat_map(|(node, table)| {
+                table
+                    .pkey
+                    .iter()
+                    .map(move |column| (node, column, Order::ASC))
+            }))
+            .collect();
+        Order { columns }
+    }
+
+    /// How `a` and `b` compare in the statement's order.
+    pub(crate) fn cmp(&self, a: &Joined, b: &Joined) -> std::cmp::Ordering {
+        self.columns
+            .iter()
+            .map(|&(node, column, direction)| {
+                directed(
+                    order_cmp(value(a, node, column), value(b, node, column)),
+                    direction,
+                )
+            })
+            .find(|ordering| ordering.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    }
+
+    /// Sorts `places`, indexes into `rows`, in the statement's order; each row's sort values are read once, not at every comparison.
+    pub(crate) fn sort(&self, rows: &[Joined], places: &mut [usize]) {
+        let width = self.columns.len();
+        if width == 0 || places.len() < 2 {
+            return;
+        }
+        let mut values: Vec<&Value> = Vec::with_capacity(places.len().saturating_mul(width));
+        for &place in places.iter() {
+            let row = &rows[place];
+            values.extend(
+                self.columns
+                    .iter()
+                    .map(|&(node, column, _)| value(row, node, column)),
+            );
+        }
+        assert_eq!(values.len(), places.len() * width);
+        let mut order: Vec<usize> = (0..places.len()).collect();
+        order.sort_unstable_by(|&a, &b| {
+            let (a, b) = (&values[a * width..][..width], &values[b * width..][..width]);
+            a.iter()
+                .zip(b)
+                .zip(&self.columns)
+                .map(|((a, b), &(_, _, direction))| directed(order_cmp(a, b), direction))
+                .find(|ordering| ordering.is_ne())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let sorted: Vec<usize> = order.into_iter().map(|at| places[at]).collect();
+        places.copy_from_slice(&sorted);
+    }
+
+    const ASC: crate::model::Order = crate::model::Order::Asc;
+}
+
+/// `ordering` in `direction`.
+fn directed(ordering: std::cmp::Ordering, direction: crate::model::Order) -> std::cmp::Ordering {
+    match direction {
+        crate::model::Order::Asc => ordering,
+        crate::model::Order::Desc => ordering.reverse(),
+    }
+}
+
+/// The value of `column` of `node`'s row in `row`, `NULL` where the row or the column is missing.
+fn value<'r>(row: &'r Joined, node: usize, column: &ColumnName) -> &'r Value {
+    row.get(node)
+        .and_then(Option::as_ref)
+        .and_then(|row| row.data.get(column))
+        .unwrap_or(&NULL)
+}
+
+/// The value of a column a row lacks, as SQL reads it.
+static NULL: Value = Value::Null;
 
 /// Extends `partial` with every combination of rows `node`'s children join, as SQL's `INNER` and `LEFT` joins would.
 fn expand(

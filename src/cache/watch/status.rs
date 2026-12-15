@@ -29,7 +29,7 @@ pub struct SubscriptionStatus {
     pub position: Position,
     /// Keys whose change waits to be taken.
     pub pending_changes: usize,
-    /// Commits the pending changes cover.
+    /// Times the view changed in the pending changes; commits the engine applied together count once.
     pub pending_commits: u64,
     /// How long the oldest pending change has waited.
     pub oldest_pending: Option<Duration>,

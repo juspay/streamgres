@@ -180,7 +180,7 @@ impl<R> Event<R> {
         self.to
     }
 
-    /// How many commits changed the view since the event before; more than one when they were merged.
+    /// How many times the view changed since the event before; more than one when they were merged, and commits the engine applied together count once.
     pub fn txns(&self) -> u64 {
         self.txns
     }

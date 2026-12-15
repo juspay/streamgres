@@ -1,18 +1,9 @@
-use std::sync::Arc;
-
 use super::*;
 use crate::model::Value;
 
-fn rows(values: &[i64]) -> Arc<[Box<[Value]>]> {
-    values
-        .iter()
-        .map(|value| vec![Value::Int(*value)].into_boxed_slice())
-        .collect()
-}
-
 /// A row holding `value`, alone in its version.
 fn row(value: i64) -> RowRef {
-    RowRef::test(rows(&[value]), 0)
+    RowRef::new(vec![Value::Int(value)])
 }
 
 fn at(position: u128) -> Position {
