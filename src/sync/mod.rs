@@ -15,6 +15,7 @@
 //! runtime, the engine's rules, and both drivers are shared.
 
 pub mod embed;
+#[cfg(feature = "internals")]
 mod local;
 pub mod pg;
 mod runtime;
@@ -22,10 +23,19 @@ mod service;
 mod sources;
 mod storage;
 
+#[cfg(feature = "internals")]
 pub use crate::model::SubId;
+#[cfg(feature = "internals")]
 pub use crate::model::{Position, Snapshot};
+#[cfg(feature = "internals")]
 pub use local::Local;
-pub use runtime::{Runtime, Step, SyncStats};
+pub use runtime::Runtime;
+#[cfg(feature = "internals")]
+pub use runtime::{Step, SyncStats};
 pub use service::{Command, Event, Service, Transaction};
-pub use sources::{MEMORY_TABLES_VAR, Sources};
-pub use storage::{MemoryStorage, Storage, StorageError};
+pub use sources::Sources;
+#[cfg(feature = "internals")]
+pub use sources::MEMORY_TABLES_VAR;
+pub use storage::StorageError;
+#[cfg(feature = "internals")]
+pub use storage::{MemoryStorage, Storage};

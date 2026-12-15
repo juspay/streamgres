@@ -218,6 +218,7 @@ impl TableIndex {
 
     /// Detach `subscriber` from one disjunct, dropping the counter and its
     /// condition links once no subscriber remains.
+    #[cfg(feature = "internals")]
     fn detach(&mut self, disjunct: &Disjunct, subscriber: SubId) {
         if let Some(own) = self.by_subscriber.get_mut(&subscriber) {
             own.retain(|candidate| candidate != disjunct);
@@ -254,6 +255,7 @@ impl TableIndex {
     /// stored filter and the held rows in step. Sound whenever the edit
     /// preserves the filter's DNF shape, which holds for a plain leaf
     /// condition.
+    #[cfg(feature = "internals")]
     pub(super) fn update_condition(
         &mut self,
         subscriber: SubId,

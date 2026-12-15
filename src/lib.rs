@@ -54,7 +54,7 @@
 //! hidden from these docs and are not part of the supported API.
 
 // Temporary while the dead code the gate exposed is removed, commit by commit.
-#![cfg_attr(not(feature = "internals"), allow(dead_code, unused_imports, clippy::upper_case_acronyms))]
+#![cfg_attr(not(feature = "internals"), allow(clippy::upper_case_acronyms))]
 
 mod cache;
 pub use cache::{

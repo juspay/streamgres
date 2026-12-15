@@ -166,6 +166,7 @@ impl MemoryStorage {
     }
 
     /// The location the store was last advanced to.
+    #[cfg(feature = "internals")]
     pub fn position(&self) -> Position {
         self.position.get()
     }

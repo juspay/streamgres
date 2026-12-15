@@ -116,6 +116,7 @@ pub struct DataFrameRow {
 
 impl DataFrameRow {
     /// Builds a row image from `(column, value)` pairs.
+    #[cfg(feature = "internals")]
     pub fn new(pairs: impl IntoIterator<Item = (impl Into<ColumnName>, Value)>) -> Self {
         DataFrameRow::from(
             pairs
@@ -128,6 +129,7 @@ impl DataFrameRow {
     /// An image the change feed left the other columns out of
     /// ([`RowData::partial`]), from the `(column, value)` pairs it did
     /// carry.
+    #[cfg(feature = "internals")]
     pub fn partial(pairs: impl IntoIterator<Item = (impl Into<ColumnName>, Value)>) -> Self {
         DataFrameRow::from(RowData::partial(
             pairs
@@ -242,6 +244,7 @@ impl Holders {
     }
 
     /// How many hold the row.
+    #[cfg(feature = "internals")]
     pub fn len(&self) -> usize {
         self.0.len()
     }
@@ -294,6 +297,7 @@ impl TableFrame {
     }
 
     /// Every row the frame holds, with its id, in no particular order.
+    #[cfg(feature = "internals")]
     pub fn rows(&self) -> impl Iterator<Item = (RowId, &SharedRow)> {
         self.rows.iter().map(|(id, row)| (*id, row))
     }
@@ -445,11 +449,13 @@ impl TableFrame {
     }
 
     /// Whether the frame holds no rows.
+    #[cfg(feature = "internals")]
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
 
     /// How many rows the frame holds.
+    #[cfg(feature = "internals")]
     pub fn len(&self) -> usize {
         self.rows.len()
     }
@@ -457,6 +463,7 @@ impl TableFrame {
 
 impl DataFrameKey {
     /// Builds a row identity from `(primary-key column, value)` pairs.
+    #[cfg(feature = "internals")]
     pub fn new(pkey_value: impl IntoIterator<Item = (impl Into<ColumnName>, Value)>) -> Self {
         DataFrameKey::from(
             pkey_value

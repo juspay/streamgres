@@ -98,7 +98,6 @@ const FEED_STOP_GRACE: Duration = Duration::from_secs(4);
 pub struct Started {
     pub commands: mpsc::Sender<Command<MultiTableReadQuery>>,
     pub events: mpsc::UnboundedReceiver<Event>,
-    pub storage: Arc<PgStorage>,
     pub feed: FeedHandle,
 }
 
@@ -320,7 +319,6 @@ pub async fn start(
         Started {
             commands,
             events,
-            storage: pg,
             feed: feed_handle,
         },
         service,

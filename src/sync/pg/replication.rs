@@ -33,6 +33,7 @@ use crate::sync::storage::StorageError;
 enum Socket {
     Tcp(TcpStream),
     Unix(UnixStream),
+    #[cfg(test)]
     Detached,
 }
 
@@ -42,6 +43,7 @@ impl Socket {
         match self {
             Socket::Tcp(stream) => stream.read_buf(buffer).await,
             Socket::Unix(stream) => stream.read_buf(buffer).await,
+            #[cfg(test)]
             Socket::Detached => Err(io::ErrorKind::NotConnected.into()),
         }
     }
@@ -51,6 +53,7 @@ impl Socket {
         match self {
             Socket::Tcp(stream) => stream.write_all(bytes).await,
             Socket::Unix(stream) => stream.write_all(bytes).await,
+            #[cfg(test)]
             Socket::Detached => Err(io::ErrorKind::NotConnected.into()),
         }
     }
@@ -68,6 +71,7 @@ impl ReplicationConnection {
     /// A connection that was never opened: every use fails with
     /// `NotConnected`. Lets tests build an [`super::Alias`] without a
     /// server.
+    #[cfg(test)]
     pub fn detached() -> Self {
         ReplicationConnection {
             socket: Socket::Detached,

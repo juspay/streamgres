@@ -154,23 +154,15 @@ impl<E: Engine> Runtime<E> {
 
     /// The engine, for direct maintenance calls; run [`Runtime::pump`]
     /// afterwards to pick up any reads they asked for.
+    #[cfg(feature = "internals")]
     pub fn engine_mut(&mut self) -> &mut E {
         &mut self.engine
     }
 
     /// The runtime's counters.
+    #[cfg(feature = "internals")]
     pub fn stats(&self) -> &SyncStats {
         &self.stats
-    }
-
-    /// The engine's routing counters.
-    pub fn engine_footprint(&self) -> crate::ivm::Footprint {
-        self.engine.footprint()
-    }
-
-    /// The engine's own counters.
-    pub fn engine_stats(&self) -> &crate::ivm::IvmStats {
-        self.engine.stats()
     }
 
     /// Where the engine is: the location of the last write routed or
@@ -181,16 +173,19 @@ impl<E: Engine> Runtime<E> {
 
     /// The lowest location a read issued from now on can be positioned
     /// at, as last told by the driver.
+    #[cfg(feature = "internals")]
     pub fn floor(&self) -> Position {
         self.floor
     }
 
     /// How many delivered writes are kept for bringing reads up.
+    #[cfg(feature = "internals")]
     pub fn buffered(&self) -> usize {
         self.recent.len()
     }
 
     /// How many reads are out (parked ones included).
+    #[cfg(feature = "internals")]
     pub fn outstanding(&self) -> usize {
         self.in_flight.len()
     }
@@ -290,13 +285,6 @@ impl<E: Engine> Runtime<E> {
         std::mem::take(&mut self.landed)
     }
 
-    /// The table read `id` is on, while the runtime waits for it.
-    pub fn reading(&self, id: FetchId) -> Option<TableName> {
-        self.in_flight
-            .get(&id)
-            .map(|flight| flight.fetch.query.table.clone())
-    }
-
     /// The subscriptions whose hydration may complete when read `id`
     /// lands; nothing when the runtime is not waiting for it.
     pub fn waiting_on(&self, id: FetchId) -> Vec<SubId> {
@@ -331,6 +319,7 @@ impl<E: Engine> Runtime<E> {
 
     /// Pick up reads the engine asked for outside a runtime call (a
     /// maintenance seam used directly).
+    #[cfg(feature = "internals")]
     pub fn pump(&mut self) -> Step {
         let mut step = Step::default();
         self.collect(&mut step);

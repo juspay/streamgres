@@ -150,6 +150,7 @@ impl Join {
     }
 
     /// A RIGHT edge: the sub rows drive and stand on their own.
+    #[cfg(feature = "internals")]
     pub fn right(
         sub: MultiTableReadQuery,
         main_table_column: impl Into<ColumnName>,
@@ -160,6 +161,7 @@ impl Join {
 
     /// An INNER edge evaluated from the sub: the sub rows drive and are
     /// shown only under a shown main row (`whereExists`).
+    #[cfg(feature = "internals")]
     pub fn inner(
         sub: MultiTableReadQuery,
         main_table_column: impl Into<ColumnName>,
@@ -179,6 +181,7 @@ impl Join {
     }
 
     /// Whether the main rows drive the edge (the sub is the driven side).
+    #[cfg(feature = "internals")]
     pub fn main_drives(&self) -> bool {
         self.driver == Driver::Main
     }
@@ -221,6 +224,7 @@ pub struct MultiTableReadQuery {
 
 impl MultiTableReadQuery {
     /// A tree of one node: `main_table` with no joins.
+    #[cfg(feature = "internals")]
     pub fn single(main_table: SingleTableReadQuery) -> Self {
         MultiTableReadQuery {
             main_table,
@@ -238,39 +242,6 @@ impl MultiTableReadQuery {
         }
     }
 
-    /// The node at `path` (the join positions from the root).
-    pub fn node_at(&self, path: &[usize]) -> Option<&MultiTableReadQuery> {
-        let mut node = self;
-        for &step in path {
-            node = &node.joins.get(step)?.sub;
-        }
-        Some(node)
-    }
-
-    /// The node at `path` (the join positions from the root), mutably.
-    pub fn node_at_mut(&mut self, path: &[usize]) -> Option<&mut MultiTableReadQuery> {
-        let mut node = self;
-        for &step in path {
-            node = &mut node.joins.get_mut(step)?.sub;
-        }
-        Some(node)
-    }
-
-    /// Whether the tree has any edge.
-    pub fn has_joins(&self) -> bool {
-        !self.joins.is_empty()
-    }
-
-    /// The positions in `joins` of the node's inner edges, in order: what
-    /// an `EXISTS` leaf's index counts through.
-    pub fn inner_positions(&self) -> impl Iterator<Item = usize> + '_ {
-        self.joins
-            .iter()
-            .enumerate()
-            .filter(|(_, join)| join.is_inner)
-            .map(|(position, _)| position)
-    }
-
     /// The node's `index`-th inner edge: the one an `EXISTS` leaf with
     /// that index names.
     pub fn inner_join(&self, index: usize) -> Option<&Join> {
@@ -280,6 +251,7 @@ impl MultiTableReadQuery {
     /// Every table of the tree, the node's own first and then each sub's
     /// in join order, depth first; a table used by two nodes is listed
     /// twice.
+    #[cfg(feature = "internals")]
     pub fn tables(&self) -> Vec<&TableName> {
         let mut out = vec![&self.main_table.table];
         for join in &self.joins {
@@ -491,17 +463,20 @@ impl Where {
     }
 
     /// `column IS NULL`.
+    #[cfg(feature = "internals")]
     pub fn is_null(column: impl Into<ColumnName>) -> Self {
         Where::condition(column, ComparisonOperator::IS, Value::Null)
     }
 
     /// `column IS NOT NULL`.
+    #[cfg(feature = "internals")]
     pub fn is_not_null(column: impl Into<ColumnName>) -> Self {
         Where::condition(column, ComparisonOperator::IS_NOT, Value::Null)
     }
 
     /// The existence test of the node's `index`-th inner edge, on the
     /// node's join column `column`; see [`ComparisonOperator::EXISTS`].
+    #[cfg(feature = "internals")]
     pub fn exists(column: impl Into<ColumnName>, index: usize) -> Self {
         Where::condition(column, ComparisonOperator::EXISTS, Value::Int(index as i64))
     }
@@ -517,6 +492,7 @@ impl Where {
     /// of `AND`s from the root, so no row satisfies the tree without it.
     /// A leaf only found under an `OR` is not required (another branch
     /// may hold instead).
+    #[cfg(feature = "internals")]
     pub fn requires(&self, condition: &Condition) -> bool {
         match self {
             Where::Condition(leaf) => leaf == condition,
@@ -598,18 +574,6 @@ impl Where {
                 }
                 Some(Where::OR(kept))
             }
-        }
-    }
-
-    /// Can this tree evaluate to `true` with *zero* leaf conditions
-    /// matching? True for `AND(vec![])` (no filter at all) and for shapes
-    /// like `x OR TRUE`. Equivalent to `to_dnf` containing an empty
-    /// disjunct, without building the DNF.
-    pub fn vacuously_satisfiable(&self) -> bool {
-        match self {
-            Where::Condition(_) => false,
-            Where::AND(children) => children.iter().all(Where::vacuously_satisfiable),
-            Where::OR(children) => children.iter().any(Where::vacuously_satisfiable),
         }
     }
 

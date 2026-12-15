@@ -62,6 +62,8 @@ diesel = { version = "=2.3.14", default-features = false, features = ["postgres_
 [dev-dependencies]
 # The synchronous Diesel test writes through `diesel::PgConnection`, which links libpq.
 diesel = { version = "=2.3.14", features = ["postgres"] }
+# Every test build sees the engine's modules.
+streamgres = { path = ".", features = ["internals"] }
 
 # Limited debug info in the release binary, so a profile's frames name
 # the functions inlined into their callers by their full paths
@@ -78,24 +80,20 @@ required-features = ["internals"]
 [[test]]
 name = "unit"
 path = "tests/unit/main.rs"
-required-features = ["internals"]
 
 [[test]]
 name = "scenarios"
 path = "tests/scenarios/main.rs"
-required-features = ["internals"]
 
 [[test]]
 name = "conformance"
 path = "tests/conformance/main.rs"
-required-features = ["internals"]
 
 # tests/live: one binary per file, needing Postgres (`STREAMGRES_PG_DSN`); separate so their setups never race.
 
 [[test]]
 name = "live_pg"
 path = "tests/live/pg.rs"
-required-features = ["internals"]
 
 [[test]]
 name = "live_library"

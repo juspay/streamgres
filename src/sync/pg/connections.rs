@@ -146,11 +146,13 @@ pub trait Session: Send {
 
     /// Runs statements that return no rows, `;`-separated, in one round
     /// trip.
+    #[cfg(feature = "internals")]
     fn execute<'a>(&'a mut self, sql: &'a str) -> ConnectionFuture<'a, Result<(), SessionError>>;
 }
 
 /// An application's checked-out connection. Dropping it returns it to its
 /// pool.
+#[cfg(feature = "internals")]
 pub trait Connection: Session + 'static {
     /// Removes this connection from the pool and closes it. It may have an
     /// unfinished query or transaction and must not be handed to anyone.
@@ -265,6 +267,7 @@ const FALLBACK_TIMEOUTS: &str = "SELECT pg_catalog.set_config(name,
     FROM pg_catalog.pg_settings
     WHERE name IN ('statement_timeout', 'idle_in_transaction_session_timeout')";
 
+#[cfg(feature = "internals")]
 async fn fallback_sequential(
     session: &mut dyn Session,
     sql: &str,
@@ -292,11 +295,13 @@ impl Session for tokio_postgres::Client {
         })
     }
 
+    #[cfg(feature = "internals")]
     fn execute<'a>(&'a mut self, sql: &'a str) -> ConnectionFuture<'a, Result<(), SessionError>> {
         Box::pin(async move { self.batch_execute(sql).await.map_err(SessionError::from) })
     }
 }
 
+#[cfg(feature = "internals")]
 impl Connection for tokio_postgres::Client {
     fn discard(self: Box<Self>) {
         drop(self);
@@ -310,11 +315,13 @@ pub struct Lease {
 }
 
 enum LeasedConnection {
+    #[cfg(feature = "internals")]
     Application(Box<dyn Connection>),
     BuiltIn(Pooled),
 }
 
 impl Lease {
+    #[cfg(feature = "internals")]
     pub fn new(connection: impl Connection) -> Self {
         Self {
             connection: Some(LeasedConnection::Application(Box::new(connection))),
@@ -334,6 +341,7 @@ impl Lease {
 
     fn session(&mut self) -> &mut dyn Session {
         match self.connection() {
+            #[cfg(feature = "internals")]
             LeasedConnection::Application(connection) => connection.as_mut(),
             LeasedConnection::BuiltIn(connection) => connection,
         }
@@ -353,6 +361,7 @@ impl Lease {
             LeasedConnection::BuiltIn(connection) => {
                 connection.fallback_read(sql, binds, millis, reuse).await
             }
+            #[cfg(feature = "internals")]
             LeasedConnection::Application(connection) => {
                 let rows = fallback_sequential(connection.as_mut(), sql, binds, millis).await?;
                 Ok(Ok(rows))
@@ -370,6 +379,7 @@ impl Session for Lease {
         self.session().query(sql, binds)
     }
 
+    #[cfg(feature = "internals")]
     fn execute<'a>(&'a mut self, sql: &'a str) -> ConnectionFuture<'a, Result<(), SessionError>> {
         self.session().execute(sql)
     }
@@ -378,6 +388,7 @@ impl Session for Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         match self.connection.take() {
+            #[cfg(feature = "internals")]
             Some(LeasedConnection::Application(connection)) => connection.discard(),
             Some(LeasedConnection::BuiltIn(mut connection)) => {
                 connection.client.take();
@@ -562,6 +573,7 @@ impl Session for Pooled {
         Session::query(self.client(), sql, binds)
     }
 
+    #[cfg(feature = "internals")]
     fn execute<'a>(&'a mut self, sql: &'a str) -> ConnectionFuture<'a, Result<(), SessionError>> {
         Session::execute(self.client(), sql)
     }
@@ -643,6 +655,7 @@ impl Connections for OnRuntime {
 }
 
 /// A `text` bind.
+#[cfg(feature = "internals")]
 pub fn text(value: &str) -> Bind {
     Bind {
         type_oid: oid::TEXT,
@@ -736,11 +749,13 @@ impl TextRow {
     }
 
     /// How many cells the row has.
+    #[cfg(feature = "internals")]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
     /// Whether the row has no cells.
+    #[cfg(feature = "internals")]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

@@ -223,8 +223,8 @@ use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::engine::Footprint;
 use super::predicate::{evaluate, evaluate_with};
+#[cfg(feature = "internals")]
 use super::stats::IvmStats;
 use super::update::{Audience, Raw, Subs, fold};
 use super::window::PageSpec;
@@ -1489,6 +1489,7 @@ impl MultiTableIVM {
     /// served that is not yet live and has no read left out, continue the
     /// registration walk from it. A read for parts that are gone lands as
     /// nothing.
+    #[cfg(feature = "internals")]
     pub fn land_fetch(
         &mut self,
         fetch: &Fetch,
@@ -1829,6 +1830,7 @@ impl MultiTableIVM {
     /// The rows currently shown for one part of a subscription — key →
     /// image, the client's view of the part; an inspection seam for tests
     /// and debugging. `None` for unknown ids or parts.
+    #[cfg(feature = "internals")]
     pub fn rows_for(
         &self,
         sub: SubId,
@@ -1852,6 +1854,7 @@ impl MultiTableIVM {
     }
 
     /// The inner engine's routing counters.
+    #[cfg(feature = "internals")]
     pub fn stats(&self) -> &IvmStats {
         self.single.stats()
     }
@@ -1859,6 +1862,7 @@ impl MultiTableIVM {
     /// A subscription's tree in words, one line per part: what is behind
     /// it (its inner parts, the rows each shows, whether a read is out)
     /// and the counts on the edge above it. A test and debugging seam.
+    #[cfg(feature = "internals")]
     pub fn describe(&self, sub: SubId) -> Vec<String> {
         let Some(tree) = self.by_sub.get(&sub).and_then(|id| self.trees.get(id)) else {
             return Vec::new();
@@ -1894,6 +1898,7 @@ impl MultiTableIVM {
     }
 
     /// One inner part in words, for [`Self::describe`].
+    #[cfg(feature = "internals")]
     fn describe_inner(&self, inner: SubId, value: Option<&Value>) -> String {
         let rows = self.single.rows_for(inner).map_or(0, |rows| rows.len());
         let page = self
@@ -1930,6 +1935,7 @@ impl MultiTableIVM {
     /// (no candidate left, every admitted row's gate open, every row kept
     /// apart closed) with its view the first `L` admitted rows. A test
     /// seam; nothing in the engine reads it.
+    #[cfg(feature = "internals")]
     pub fn audit(&self) -> Vec<String> {
         let mut problems = Vec::new();
         for (&tree_id, tree) in self.trees.iter() {
@@ -3449,14 +3455,6 @@ impl Engine for MultiTableIVM {
         self.unregister_query(sub);
     }
 
-    /// What the engine holds: its subscriptions, its trees and the rows
-    /// in its frames per table.
-    fn footprint(&self) -> Footprint {
-        let mut footprint = self.single.footprint();
-        footprint.trees = self.trees.len() as u64;
-        footprint
-    }
-
     /// [`SingleTableIVM::take_dead`] of the inner engine.
     fn take_dead(&mut self) -> Vec<SharedRow> {
         self.single.take_dead()
@@ -3540,6 +3538,7 @@ impl Engine for MultiTableIVM {
     }
 
     /// The inner engine's routing counters.
+    #[cfg(feature = "internals")]
     fn stats(&self) -> &IvmStats {
         self.single.stats()
     }

@@ -104,6 +104,7 @@ pub struct IvmStats {
 impl IvmStats {
     /// Counter movement since `earlier` — the cost of the work done between
     /// the two snapshots.
+    #[cfg(feature = "internals")]
     pub fn diff(&self, earlier: &IvmStats) -> IvmStats {
         IvmStats {
             queries_registered: self.queries_registered - earlier.queries_registered,
@@ -133,22 +134,6 @@ impl IvmStats {
         }
     }
 
-    /// Compact single-line rendering of the routing counters, used by the
-    /// demo for per-write output.
-    pub fn routing_summary(&self) -> String {
-        format!(
-            "{} columns probed, {} conds matched, {} disjunct bumps, {} fired, membership {}/{} hit, {} impacted, ops +{}/-{}",
-            self.columns_probed,
-            self.conditions_evaluated,
-            self.disjunct_increments,
-            self.disjuncts_fired,
-            self.membership_hits,
-            self.membership_probes,
-            self.queries_impacted,
-            self.ops_add,
-            self.ops_delete,
-        )
-    }
 }
 
 impl fmt::Display for IvmStats {

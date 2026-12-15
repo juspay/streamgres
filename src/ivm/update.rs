@@ -45,6 +45,7 @@ impl QueryPart {
     }
 
     /// The root's `index`-th join.
+    #[cfg(feature = "internals")]
     pub fn join(index: usize) -> Self {
         QueryPart::main().child(index)
     }
@@ -69,6 +70,7 @@ impl QueryPart {
     ///
     /// When the path nests deeper than [`QueryPart::MAX_DEPTH`] or a step
     /// is past 255 (a tree the translation would have refused).
+    #[cfg(feature = "internals")]
     pub fn new(path: &[usize]) -> Self {
         Self::try_new(path).expect("a query part within the engine's depth and width")
     }
@@ -79,12 +81,14 @@ impl QueryPart {
     }
 
     /// Whether this is the root.
+    #[cfg(feature = "internals")]
     pub fn is_main(&self) -> bool {
         self.len == 0
     }
 
     /// The join index of a first-level part; `None` for the root and for
     /// nested parts.
+    #[cfg(feature = "internals")]
     pub fn join_index(&self) -> Option<usize> {
         (self.len == 1).then_some(self.path[0] as usize)
     }
@@ -155,6 +159,7 @@ impl Subs {
     }
 
     /// How many subscriptions.
+    #[cfg(feature = "internals")]
     pub fn len(&self) -> usize {
         match self {
             Subs::One(_) => 1,
@@ -163,6 +168,7 @@ impl Subs {
     }
 
     /// Whether there is none.
+    #[cfg(feature = "internals")]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -210,6 +216,7 @@ impl Delta {
     }
 
     /// How many (subscription, part) pairs the delta applies to.
+    #[cfg(feature = "internals")]
     pub fn target_count(&self) -> usize {
         self.audiences
             .iter()

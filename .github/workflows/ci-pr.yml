@@ -51,7 +51,10 @@ jobs:
       - name: Install rust cache
         uses: Swatinem/rust-cache@f0deed1e0edfc6a9be95417288c0e1099b1eeec3 # v2.7.7
 
-      - name: Clippy, the library alone (default features)
+      - name: Clippy, the library alone, so code only tests reach is reported dead
+        run: cargo clippy --lib --locked -- -D warnings
+
+      - name: Clippy, the library and its tests (default features)
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Clippy, the library's Diesel adapter and the ticket desk example

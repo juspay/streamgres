@@ -150,6 +150,7 @@ impl SingleTableIVM {
     /// the subscription from donating a twin snapshot until it lands), a
     /// prune of what narrowed out in the same call. Unknown subscriptions
     /// and identical conditions are no-ops.
+    #[cfg(feature = "internals")]
     pub fn replace_condition(&mut self, sub: SubId, old: &Condition, new: Condition) {
         let Some(query) = self.select_queries.get_mut(&sub) else {
             return;
@@ -314,6 +315,7 @@ impl SingleTableIVM {
     /// gap permanently. The table must stay the same (a cross-table swap
     /// is refused); unknown subscriptions and identical queries are
     /// no-ops.
+    #[cfg(feature = "internals")]
     pub fn replace_query(&mut self, sub: SubId, select_query: SingleTableReadQuery) {
         let Some(existing) = self.select_queries.get_mut(&sub) else {
             return;
@@ -359,6 +361,7 @@ impl SingleTableIVM {
 
     /// Re-key `sub` in the query-keyed index after its stored query
     /// changed shape (a swap or a literal in-place edit).
+    #[cfg(feature = "internals")]
     fn move_query_key(
         &mut self,
         sub: SubId,

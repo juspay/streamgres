@@ -20,6 +20,7 @@ impl Lsn {
 
     /// The location a position stands for; `None` for one no WAL
     /// location is.
+    #[cfg(feature = "internals")]
     pub fn of(position: Position) -> Option<Lsn> {
         u64::try_from(position.0).ok().map(Lsn)
     }
@@ -50,6 +51,7 @@ pub fn wal(position: Position) -> u64 {
 }
 
 /// A position written as Postgres writes the WAL location it stands for.
+#[cfg(feature = "internals")]
 pub fn text(position: Position) -> String {
     match Lsn::of(position) {
         Some(lsn) => lsn.to_string(),

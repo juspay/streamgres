@@ -59,6 +59,7 @@ impl Shutdown {
     }
 
     /// A receiver for tasks that need to react directly to shutdown.
+    #[cfg(feature = "internals")]
     pub fn subscribe(&self) -> watch::Receiver<bool> {
         self.requested.subscribe()
     }

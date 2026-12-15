@@ -202,6 +202,7 @@ impl SingleTableIVM {
     /// republished. Returns those subscriptions' `Add`s and evictions; no
     /// other is touched. A read whose subscriptions are all gone lands as
     /// nothing.
+    #[cfg(feature = "internals")]
     pub fn land_fetch(
         &mut self,
         fetch: &Fetch,
@@ -444,6 +445,7 @@ impl SingleTableIVM {
 
     /// Untag every row `sub` holds whose `column` equals one of `values`.
     /// Returns the `Delete` operations.
+    #[cfg(feature = "internals")]
     pub fn delete_rows(
         &mut self,
         sub: SubId,
@@ -628,6 +630,7 @@ impl SingleTableIVM {
     /// The subscriptions currently holding one shared row — its subscriber
     /// tags, in sorted order; empty when the row is not materialized. The
     /// "which query sets is this row subscribed to" inspection view.
+    #[cfg(feature = "internals")]
     pub fn holders_of(&self, table: &TableName, key: &DataFrameKey) -> Vec<SubId> {
         self.frames
             .get(table)
@@ -640,6 +643,7 @@ impl SingleTableIVM {
 /// The worst of `rows` under the read's order when the read came back
 /// full (as many rows as it asked for): what a caller that lands a
 /// result as storage returned it passes for the read's coverage.
+#[cfg(feature = "internals")]
 pub(super) fn worst_of_full(
     fetch: &Fetch,
     rows: &[(DataFrameKey, DataFrameRow)],

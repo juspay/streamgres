@@ -72,7 +72,9 @@ use crate::model::{
     Catalog, ColumnName, DataFrameKey, DataFrameRow, DbTable, DeleteQuery, InsertQuery, Numeric, Position,
     RowData, TableName, UpdateQuery, Value, ValueType, WriteQuery,
 };
-use crate::sync::service::{Command, Transaction as Committed};
+use crate::sync::service::Transaction as Committed;
+#[cfg(feature = "internals")]
+use crate::sync::service::Command;
 use crate::sync::storage::StorageError;
 
 /// The message set the feed asks for: text values, whole transactions
@@ -86,6 +88,7 @@ type Columns = TupleData<BinaryValueTraitOff>;
 
 /// How long a poll waits for the feed to reach the server's position
 /// before failing.
+#[cfg(feature = "internals")]
 const POLL_WAIT: Duration = Duration::from_secs(10);
 
 /// How long the feed may hear nothing before the server is asked whether
@@ -101,6 +104,7 @@ const ASK_WAIT: Duration = Duration::from_secs(5);
 /// order, each at its position; and the position the feed is known to
 /// have delivered everything up to.
 #[derive(Debug)]
+#[cfg(feature = "internals")]
 pub struct Batch {
     pub writes: Vec<(WriteQuery, Position)>,
     pub progress: Position,
@@ -165,6 +169,7 @@ impl Decoder {
     }
 
     /// The catalog as the feed has it.
+    #[cfg(feature = "internals")]
     pub fn catalog(&self) -> &Arc<Catalog> {
         &self.catalog
     }
@@ -332,6 +337,7 @@ impl Decoder {
 /// ([`PgStream::split`]) so both halves run on a thread of their own
 /// ([`Transport::stream`]) and hand decoded transactions to the engine
 /// over a channel.
+#[cfg(feature = "internals")]
 pub struct PgStream {
     transport: Transport,
     feed: Feed,
@@ -590,6 +596,7 @@ impl Transport {
     /// reopens the slot), and so does one that has gone silent while the
     /// server no longer holds the slot for it (see the module docs); a
     /// decoding failure ends it with the error.
+    #[cfg(feature = "internals")]
     pub async fn stream(
         self,
         every: Duration,
@@ -815,6 +822,7 @@ impl Feed {
 
     /// A decoder for `catalog`, at position zero until the first event,
     /// hearing of no schema change.
+    #[cfg(feature = "internals")]
     pub fn new(catalog: Arc<Catalog>) -> Self {
         Feed {
             decoder: Decoder::new(catalog),
@@ -823,6 +831,7 @@ impl Feed {
     }
 
     /// The catalog as the feed has it.
+    #[cfg(feature = "internals")]
     pub fn catalog(&self) -> &Arc<Catalog> {
         self.decoder.catalog()
     }
@@ -849,10 +858,12 @@ impl Feed {
     }
 }
 
+#[cfg(feature = "internals")]
 impl PgStream {
     /// Open the feed of `slot` at `dsn`, streaming `publication` and
     /// decoding with `catalog`; the slot and the publication are created
     /// first when missing ([`Transport::prepare`]).
+    #[cfg(feature = "internals")]
     pub async fn open(
         dsn: &str,
         slot: &str,
@@ -871,11 +882,13 @@ impl PgStream {
     }
 
     /// The two halves, to run on separate threads.
+    #[cfg(feature = "internals")]
     pub fn split(self) -> (Transport, Feed) {
         (self.transport, self.feed)
     }
 
     /// Drop `slot` and `publication`.
+    #[cfg(feature = "internals")]
     pub async fn drop_slot(dsn: &str, slot: &str, publication: &str) -> Result<(), StorageError> {
         Transport::drop_slot_only(dsn, slot).await?;
         let config: tokio_postgres::Config = dsn.parse()?;
@@ -898,6 +911,7 @@ impl PgStream {
     /// change ([`PgStream::open`]); the schema changes a feed opened with
     /// [`PgStream::open_with`] hears travel with its transactions
     /// ([`Transport::stream`]), not with a batch.
+    #[cfg(feature = "internals")]
     pub async fn poll(&mut self) -> Result<Batch, StorageError> {
         let target = server_position(&self.client).await?;
         let deadline = Instant::now() + POLL_WAIT;
@@ -931,6 +945,7 @@ impl PgStream {
     /// Run on one thread until `commands` has no receiver or the
     /// connection ends: [`Transport::stream`], each transaction and each
     /// position mark going out as one [`Command::Transaction`].
+    #[cfg(feature = "internals")]
     pub async fn run<Q>(self, every: Duration, commands: mpsc::Sender<Command<Q>>) {
         let (transport, mut feed) = self.split();
         let (out, mut transactions) = mpsc::channel(64);
@@ -960,6 +975,7 @@ impl PgStream {
 /// positions are on: the flushed end on a primary (a transaction is
 /// acknowledged once its commit record is flushed, and the feed is sent
 /// flushed log only), the replayed end on a standby.
+#[cfg(feature = "internals")]
 async fn server_position(client: &Client) -> Result<Position, StorageError> {
     let row = client
         .query_one(
@@ -1027,6 +1043,7 @@ static PARTIAL_IMAGES: AtomicU64 = AtomicU64::new(0);
 
 /// How many row images the feed has decoded with a column left out as
 /// unchanged ([`RowData::partial`]).
+#[cfg(feature = "internals")]
 pub fn partial_images() -> u64 {
     PARTIAL_IMAGES.load(Ordering::Relaxed)
 }

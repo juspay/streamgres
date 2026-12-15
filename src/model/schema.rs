@@ -345,12 +345,14 @@ impl PutPlan {
     }
 
     /// `{"op":"put","tableName":…,"value":{`.
+    #[cfg(feature = "internals")]
     pub fn head(&self) -> &[u8] {
         &self.head
     }
 
     /// Per column of the row layout, in its order: the JSON key bytes
     /// written before the value, and the type the column declares.
+    #[cfg(feature = "internals")]
     pub fn columns(&self) -> &[(Box<[u8]>, ValueType)] {
         &self.columns
     }
@@ -528,18 +530,13 @@ impl DbTable {
         &self.declared
     }
 
-    /// The bytes and types the transport writes around the values of a
-    /// row on [`DbTable::row_schema`].
-    pub fn put_plan(&self) -> &PutPlan {
-        &self.put_plan
-    }
-
     /// The definition of column `name`, if the table declares it.
     pub fn column(&self, name: &str) -> Option<&DbColumn> {
         self.columns.get(name)
     }
 
     /// Is `name` one of the primary-key columns?
+    #[cfg(feature = "internals")]
     pub fn is_pkey(&self, name: &str) -> bool {
         self.pkey.iter().any(|key| key == name)
     }

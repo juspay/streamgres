@@ -46,6 +46,7 @@ use crate::model::{
 pub enum Command<Q> {
     Register { query: Q, token: u64 },
     Unregister(SubId),
+    #[cfg(feature = "internals")]
     Transaction(Transaction),
 }
 
@@ -315,6 +316,7 @@ where
                 self.settle(&[sub]);
             }
             Command::Unregister(sub) => self.unregister(sub),
+            #[cfg(feature = "internals")]
             Command::Transaction(transaction) => self.commit(transaction),
         }
     }

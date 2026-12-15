@@ -86,6 +86,7 @@ impl Sources {
     }
 
     /// The memory mirror.
+    #[cfg(feature = "internals")]
     pub fn memory(&self) -> &Rc<MemoryStorage> {
         &self.memory
     }

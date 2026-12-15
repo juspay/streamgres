@@ -79,8 +79,12 @@ use replication::ReplicationConnection;
 
 pub use catalog::{Shapes, load_catalog, load_shapes};
 pub use lsn::Lsn;
-pub use stream::{Batch, Feed, PgStream, Transport};
-pub use threads::{Settings, Started};
+pub use stream::{Feed, Transport};
+#[cfg(feature = "internals")]
+pub use stream::{Batch, PgStream};
+pub use threads::Settings;
+#[cfg(feature = "internals")]
+pub use threads::Started;
 
 /// How many minted aliases wait for the stream to pass them before the
 /// minter pauses (each holds a slot and a connection).
@@ -387,6 +391,7 @@ impl Drop for PgStorage {
 
 impl PgStorage {
     /// Connect on the current runtime; see [`PgStorage::connect_on`].
+    #[cfg(feature = "internals")]
     pub async fn connect(dsn: &str, catalog: Arc<Catalog>) -> Result<Self, StorageError> {
         Self::connect_on(dsn, catalog, Handle::current()).await
     }
@@ -396,6 +401,7 @@ impl PgStorage {
     /// [`Storage::advance`] past its point) and keep minting one every
     /// [`PgStorage::with_rotation`] interval (250 ms by default). Every
     /// read and mint from then on runs as a task of `runtime`.
+    #[cfg(feature = "internals")]
     pub async fn connect_on(
         dsn: &str,
         catalog: Arc<Catalog>,
@@ -407,6 +413,7 @@ impl PgStorage {
     /// Connect as [`PgStorage::connect_on`] does, from a `config` already
     /// parsed and, say, given a [`Keepalive`]. Reads and snapshot minting
     /// both use this endpoint.
+    #[cfg(feature = "internals")]
     pub async fn connect_configured(
         config: Config,
         catalog: Arc<Catalog>,
@@ -453,12 +460,14 @@ impl PgStorage {
 
     /// Refuse a read past `limit` rows instead of the environment's budget
     /// (tests; at least one).
+    #[cfg(feature = "internals")]
     pub fn with_read_row_limit(self, limit: usize) -> Self {
         self.pool.row_limit.store(limit.max(1), Ordering::Relaxed);
         self
     }
 
     /// Hold every snapshot open for `delay` before reading (tests).
+    #[cfg(feature = "internals")]
     pub fn with_read_delay(mut self, delay: Duration) -> Self {
         self.delay = Some(delay);
         self
@@ -534,6 +543,7 @@ impl PgStorage {
     /// its rows as text; for the few reads that are not the engine's (a
     /// client's mutation ids at connect time). With a timeout, use a
     /// transaction so the server-side limit ends with this read.
+    #[cfg(feature = "internals")]
     pub async fn simple_query(&self, sql: &str) -> Result<Vec<TextRow>, StorageError> {
         let pool = self.pool.clone();
         let sql = sql.to_owned();

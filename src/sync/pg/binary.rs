@@ -15,7 +15,6 @@ use crate::model::{Day, DbColumn, Numeric, Time, Timestamp, Value, ValueType};
 /// The OIDs of the built-in types the codec knows.
 pub mod oid {
     pub const BOOL: u32 = 16;
-    pub const BYTEA: u32 = 17;
     pub const CHAR: u32 = 18;
     pub const NAME: u32 = 19;
     pub const INT8: u32 = 20;

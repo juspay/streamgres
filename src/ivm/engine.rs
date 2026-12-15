@@ -103,10 +103,6 @@ pub trait Engine {
         Vec::new()
     }
 
-    /// What the engine holds right now: its subscriptions, its shared
-    /// trees and the rows in its frames per table.
-    fn footprint(&self) -> Footprint;
-
     /// Route one write to every subscription it affects, grouped per
     /// client.
     fn route(&mut self, write: &WriteQuery) -> Vec<Delta>;
@@ -138,14 +134,6 @@ pub trait Engine {
     fn hydrated(&self, sub: SubId) -> bool;
 
     /// The engine's routing counters.
+    #[cfg(feature = "internals")]
     fn stats(&self) -> &super::IvmStats;
-}
-
-/// What an engine holds: subscriptions (parts, for a multi-table
-/// engine), shared trees, and the rows in the shared frames per table.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Footprint {
-    pub subscriptions: u64,
-    pub trees: u64,
-    pub rows_by_table: Vec<(String, u64)>,
 }

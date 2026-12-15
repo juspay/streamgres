@@ -175,6 +175,7 @@ pub(super) enum Round {
 /// The rows a page holds, by what the gate has made of them, and its
 /// rounds: an audit's and a description's view of the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(feature = "internals")]
 pub(super) struct PageState {
     pub whole: bool,
     pub candidates: HashSet<DataFrameKey>,
@@ -1035,6 +1036,7 @@ impl Window {
 
     /// The page's state, for an audit or a description; `None` for a
     /// window that is not a page.
+    #[cfg(feature = "internals")]
     pub(super) fn page_state(&self) -> Option<PageState> {
         self.page.as_ref().map(|page| PageState {
             whole: page.whole,
@@ -1289,6 +1291,7 @@ impl SingleTableIVM {
     /// frontier, whether a read is out): what an audit of the join layer
     /// compares its gates with. `None` for a subscription that is not a
     /// page.
+    #[cfg(feature = "internals")]
     pub(super) fn page_state(&self, sub: SubId) -> Option<(PageState, String)> {
         let window = self.windows.get(&sub)?;
         Some((

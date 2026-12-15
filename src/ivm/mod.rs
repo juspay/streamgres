@@ -126,12 +126,20 @@ mod update;
 mod window;
 
 pub use crate::model::SubId;
-pub use engine::{Engine, Fetch, FetchId, FetchKind, Footprint};
-pub use multi::{MultiTableIVM, MultiTableUpdate};
-pub use predicate::{eval_condition, evaluate, evaluate_with};
+pub use engine::{Engine, Fetch, FetchId, FetchKind};
+pub use multi::MultiTableIVM;
+pub use predicate::evaluate;
 pub use stats::IvmStats;
-pub use update::{Audience, Delta, QueryPart, Subs, Target};
-pub use window::{PAGE_FIRST_BATCH, PAGE_ROUNDS, PageSpec, order_cmp, order_rows};
+pub use update::{Audience, Delta, QueryPart, Subs};
+pub use window::{order_cmp, order_rows};
+#[cfg(feature = "internals")]
+pub use multi::MultiTableUpdate;
+#[cfg(feature = "internals")]
+pub use predicate::{eval_condition, evaluate_with};
+#[cfg(feature = "internals")]
+pub use update::Target;
+#[cfg(feature = "internals")]
+pub use window::{PAGE_FIRST_BATCH, PAGE_ROUNDS, PageSpec};
 
 /// The most rows one batch of a page reads when no other limit is set:
 /// the same number the server's `STREAMGRES_ROW_LIMIT` defaults to.
@@ -309,6 +317,7 @@ impl SingleTableIVM {
     ///
     /// Returns subscription ids in deterministic (sorted) order. Records
     /// routing counters in [`SingleTableIVM::stats`].
+    #[cfg(feature = "internals")]
     pub fn search_impacted_queries(&mut self, write_query: &WriteQuery) -> Vec<SubId> {
         self.analyze(
             write_query.table(),
@@ -491,20 +500,11 @@ impl SingleTableIVM {
         )
     }
 
-    /// Number of registered subscriptions.
-    pub fn query_count(&self) -> usize {
-        self.select_queries.len()
-    }
-
     /// The engine's operation counters, accumulated since creation or the
     /// last [`SingleTableIVM::reset_stats`].
+    #[cfg(feature = "internals")]
     pub fn stats(&self) -> &IvmStats {
         &self.stats
-    }
-
-    /// Reset all operation counters to zero; sync state is untouched.
-    pub fn reset_stats(&mut self) {
-        self.stats = IvmStats::default();
     }
 
     /// The single source of truth for "is this subscription impacted, and
@@ -655,22 +655,6 @@ impl Engine for SingleTableIVM {
         self.readers_of(fetch)
     }
 
-    /// What the engine holds: its subscriptions, its trees and the rows
-    /// in its frames per table.
-    fn footprint(&self) -> Footprint {
-        let mut rows_by_table: Vec<(String, u64)> = self
-            .frames
-            .iter()
-            .map(|(table, frame)| (table.to_string(), frame.len() as u64))
-            .collect();
-        rows_by_table.sort();
-        Footprint {
-            subscriptions: self.select_queries.len() as u64,
-            trees: 0,
-            rows_by_table,
-        }
-    }
-
     /// The rows dropped since the last call, to be freed elsewhere.
     fn take_dead(&mut self) -> Vec<SharedRow> {
         std::mem::take(&mut self.graveyard)
@@ -714,6 +698,7 @@ impl Engine for SingleTableIVM {
     }
 
     /// [`SingleTableIVM::stats`].
+    #[cfg(feature = "internals")]
     fn stats(&self) -> &IvmStats {
         &self.stats
     }
