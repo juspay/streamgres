@@ -55,12 +55,12 @@ async fn start(dsn: &str, schema: &str) -> Streamgres {
         .expect("start")
 }
 
-/// A connection holding an exclusive lock on `table` until it rolls back, so every read of the table waits.
-/// A bind value over the evaluation budget: a read carrying it is the fallback's.
+/// A bind value over the evaluation budget: memory will not answer a read carrying it.
 fn oversized() -> String {
     "x".repeat(2 << 20)
 }
 
+/// A connection holding an exclusive lock on `table` until it rolls back, so every read of the table waits.
 async fn lock(dsn: &str, table: &str) -> tokio_postgres::Client {
     let client = admin(dsn).await;
     client
@@ -395,8 +395,8 @@ async fn reads_are_traced_and_counted_in_the_status() {
     let large = Sql::new(r#"SELECT "rates"."id" FROM "lib_inspect"."rates" WHERE "rates"."code" <> $1"#)
         .bind(oversized());
     let (rows, trace) = lib.load_live(large).with_trace().await;
-    assert_eq!(rows.expect("read").len(), 2);
-    assert_eq!(trace.served, Served::Postgres, "{trace}");
+    assert!(matches!(rows, Err(Error::Unavailable(_))), "memory will not answer it, and Postgres is not allowed");
+    assert_eq!(trace.served, Served::Failed, "{trace}");
     assert!(
         trace
             .reason
@@ -413,7 +413,7 @@ async fn reads_are_traced_and_counted_in_the_status() {
     assert!(status.running);
     assert!(status.slot.is_some());
     assert!(status.queries >= 1 && status.memory_bytes > 0, "{status:?}");
-    assert!(status.memory_hits >= 2 && status.fallbacks >= 1, "{status:?}");
+    assert!(status.memory_hits >= 2 && status.fallbacks == 0, "{status:?}");
 
     lib.shutdown().await;
     clean(&dsn, "lib_inspect").await;
@@ -490,7 +490,9 @@ async fn cancelled_fallback_keeps_its_concurrency_permit() {
         "CREATE TABLE lib_cancel.t (id bigint PRIMARY KEY, name text);",
     )
     .await;
-    let lib = start(&dsn, "lib_cancel").await;
+    let lib = Streamgres::start(Config::new(&dsn).schemas(["lib_cancel"]).fallback_to_postgres(true))
+        .await
+        .expect("start");
     let held = lock(&dsn, "lib_cancel.t").await;
     // A read with an oversized bind goes to Postgres, where the lock holds it; eight of them take every fallback turn.
     let fallback = |id: i64| {
@@ -620,7 +622,7 @@ async fn unsupported_policy_does_not_depend_on_engine_readiness() {
     clean(&dsn, "lib_unready").await;
 }
 
-/// A publication that leaves out a schema's table fails `start()` with the SQL to fix it; an engine not ready in time still starts, with reads going to Postgres.
+/// A publication that leaves out a schema's table fails `start()` with the SQL to fix it; an engine not ready in time still starts, and a read waits for it, then fails rather than going to Postgres.
 #[tokio::test(flavor = "multi_thread")]
 async fn startup_refuses_a_partial_publication_and_does_not_wait_for_readiness() {
     let Some(dsn) = dsn() else { return };
@@ -652,8 +654,10 @@ async fn startup_refuses_a_partial_publication_and_does_not_wait_for_readiness()
         .load_live(Sql::new("SELECT id FROM lib_ready.t"))
         .with_trace()
         .await;
-    assert_eq!(read.expect("Postgres answers").len(), 0);
-    assert_eq!(trace.served, Served::Postgres, "{trace}");
+    // A start timeout of zero also keeps the engine from starting, so the read waits for it and fails.
+    assert!(matches!(read, Err(Error::NotReady(_))), "{read:?}");
+    assert_eq!(trace.served, Served::Failed, "{trace}");
+    assert!(trace.took >= Duration::from_secs(5), "the read waited for the engine: {trace}");
     unready.shutdown().await;
     let lib = Streamgres::start(config)
         .await
@@ -748,9 +752,7 @@ async fn blocking_operations_work_on_a_current_thread_runtime() {
     clean(&dsn, "lib_block").await;
 }
 
-/// Bind values too large for the cache's budget never decide whether a
-/// statement may reach Postgres: an unsupported one is still an error,
-/// and only a supported one falls back.
+/// Bind values too large for the cache's budget never decide whether a statement is supported: an unsupported one is still unsupported, a supported one is unavailable from memory.
 #[tokio::test(flavor = "multi_thread")]
 async fn oversized_binds_do_not_bypass_the_unsupported_policy() {
     let Some(dsn) = dsn() else { return };
@@ -792,8 +794,8 @@ async fn oversized_binds_do_not_bypass_the_unsupported_policy() {
 
     let supported = Sql::new("SELECT id FROM lib_budget.t WHERE name = $1").bind(large.as_str());
     let (read, trace) = lib.load_live(supported).with_trace().await;
-    assert_eq!(read.expect("Postgres answers").len(), 0);
-    assert_eq!(trace.served, Served::Postgres);
+    assert!(matches!(read, Err(Error::Unavailable(_))), "over the budget, and Postgres is not allowed: {read:?}");
+    assert_eq!(trace.served, Served::Failed);
 
     lib.shutdown().await;
     clean(&dsn, "lib_budget").await;
@@ -877,7 +879,9 @@ async fn fallback_timeouts_are_structured_in_the_public_error() {
         "CREATE TABLE lib_origin.t (id bigint PRIMARY KEY, name text);",
     )
     .await;
-    let lib = start(&dsn, "lib_origin").await;
+    let lib = Streamgres::start(Config::new(&dsn).schemas(["lib_origin"]).fallback_to_postgres(true))
+        .await
+        .expect("start");
     let held = lock(&dsn, "lib_origin.t").await;
     let read = lib
         .load_live(Sql::new("SELECT id FROM lib_origin.t WHERE name <> $1").bind(oversized()))

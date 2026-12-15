@@ -69,14 +69,15 @@ let cfg: Vec<MerchantConfig> = merchant_config::table
 | Case | What happens |
 |---|---|
 | The query is kept and its rows are ready | Answered from memory: no I/O, no thread hop. |
-| The query is not kept | Registered with the engine; this read goes to the fallback. |
-| The query is still loading | The fallback answers. A read never waits. |
+| The query is not kept | Registered with the engine; this read waits for it to load (up to 5 s, then `Error::NotReady`). |
+| The query is still loading | The read waits for it, as above. |
+| The query is settling after a change | Answered from memory with its rows as they last were exact (section 7). |
 | The statement cannot be answered from memory against the current catalog: SQL Streamgres does not parse, an unknown table or column, a column it does not hold exactly, a table the reader check excludes | `Error::Unsupported(reason)`; nothing is sent to Postgres and the query is not registered. |
-| The engine cannot answer this read (too many rows or too heavy, a value it cannot encode yet) | Fallback. Engine query refusals are remembered for 60 s. Result-composition and encoding refusals use a separate bounded memo keyed by SQL, binds, catalog, query id and row generation; they expire after 60 s or cease to match after those rows or the catalog change. Different projections and sort orders remain independent. Result-refusal bookkeeping is capped at 256 entries (also limited by the 10 000-query bound) and at the smaller of 1 MiB or 1/64 of `max_memory`; under pressure older refusals may be retried sooner. |
-| The engine is not ready (starting, restarting, behind by more than the 2 s lag bound, rows settling after a change) | Fallback |
+| The engine cannot answer this read (too many rows or too heavy, a value it cannot encode yet) | `Error::Unavailable`, or the fallback when allowed. Engine query refusals are remembered for 60 s. Result-composition and encoding refusals use a separate bounded memo keyed by SQL, binds, catalog, query id and row generation; they expire after 60 s or cease to match after those rows or the catalog change. Different projections and sort orders remain independent. Result-refusal bookkeeping is capped at 256 entries (also limited by the 10 000-query bound) and at the smaller of 1 MiB or 1/64 of `max_memory`; under pressure older refusals may be retried sooner. |
+| The engine is not ready (starting, restarting, behind by more than the 2 s lag bound) | The read waits up to 5 s, then `Error::NotReady`; the fallback when allowed. After `shutdown()`, it fails at once. |
 
 - Unsupported is decided from the statement and the catalog, not from load or lag, so it is reported as an error rather than hidden behind Postgres. It changes only when the catalog does: a column added or dropped, row-level security turned on or off, a grant.
-- Every other refusal is a run-time condition and goes to the fallback (section 7).
+- Every other refusal is a run-time condition: the read waits or fails, and goes to Postgres only when the fallback is allowed (section 7).
 
 - The return is the rows only: `Rows` in core, `Vec<U>` in Diesel. How a read went comes through `.with_trace()` (section 8).
 - The caller needs no runtime of its own (section 6, Runtime):
@@ -96,13 +97,14 @@ let cfg: Vec<MerchantConfig> = merchant_config::table
 | `.max_memory(bytes)` | 256 MiB | What all kept rows may weigh together. |
 | `.default_ttl(ttl)` | 5 min | The ttl of a read that names none. |
 | `.start_timeout(d)` | 30 s | How long `start()` waits for readiness, and how long one engine may take to start. |
+| `.fallback_to_postgres(b)` | false | Whether a read memory cannot answer goes to Postgres instead of failing (section 7). |
 
 - Setup is an administrator's job, done once: `CREATE PUBLICATION streamgres FOR TABLES IN SCHEMA …` over every schema in `schemas([..])`, with `publish_via_partition_root = true` when a schema has partitioned tables. The library installs nothing in the database except its own replication slot, and needs no DDL event trigger.
 - Unlogged tables are left out with a warning, as tables without a primary key are: Postgres never publishes them, so the feed could never keep them current, and their reads are unsupported.
 - `Streamgres::start(config)` connects, checks the publication, starts the engine and waits up to `start_timeout` for it to be ready:
   - a missing `streamgres` publication, one that leaves out a table of the schemas, one that sends a partitioned table's changes under its partitions' names (a root's result would never change), or one that streams a table through a row filter or a column list (memory would hold an incomplete table), is `Error::Setup` naming the SQL to run; no wait mends it;
   - one deadline, `start_timeout`, covers the publication check, the readiness wait and initial type discovery. If no time remains for type discovery, the background watcher retries it once the catalog is available;
-  - an engine not ready in time does not fail the start: `start()` returns, and reads go to Postgres until the engine is ready.
+  - an engine not ready in time does not fail the start: `start()` returns, and reads wait for the engine (section 7).
 - A failed `start()` returns at its deadline and leaves cleanup to the supervisor.
 - `shutdown().await` stops the engine and waits for cleanup, including dropping its replication slot. Concurrent shutdown calls wait for the same supervisor join. Dropping the last handle starts the same cleanup in the background without waiting; process exit can cut it short.
 - Every engine start drops this library's replication slots that have been inactive for 10 minutes, the slots a crashed process left behind. It needs PostgreSQL 17 or later (`inactive_since`); on older servers it logs a warning and skips.
@@ -112,7 +114,8 @@ let cfg: Vec<MerchantConfig> = merchant_config::table
 |---|---|
 | Publication | `streamgres` |
 | Lag bound | 2 s: the engine answers only while it is this close to Postgres |
-| One query at most | 32 MiB and 100 000 rows; a larger query goes to the fallback |
+| One query at most | 32 MiB and 100 000 rows; a larger query is `Error::Unavailable`, or the fallback's when allowed |
+| A read waits for memory at most | 5 s (`fill_timeout`): a loading query or an engine not ready |
 | Fallback | 8 reads at once, waiting at most 1 s for a turn and taking at most 10 s |
 | Unsupported statements | an error, never sent to Postgres |
 | Inactive slots dropped after | 10 min (PostgreSQL 17+) |
@@ -142,9 +145,9 @@ let cfg: Vec<MerchantConfig> = merchant_config::table
 | Limit | When it is hit |
 |---|---|
 | `max_memory` | The least recently read queries go first. `Ttl::Forever` queries are eligible too, after every other. About 1/16 of the queries go per pass until the total fits. |
-| One query's size (32 MiB, 100 000 rows) | That query is refused (remembered for 60 s) and served by the fallback. |
+| One query's size (32 MiB, 100 000 rows) | That query is refused (remembered for 60 s): `Error::Unavailable`, or the fallback when allowed. |
 
-- An evicted query is unsubscribed from the engine. Its next read registers it again, and that read goes to the fallback.
+- An evicted query is unsubscribed from the engine. Its next read registers it again and waits for it to load.
 - A kept result is identified by its node layout, root, full ordering, post-filters, projection and catalog. Queries that differ only in projection share the underlying rows and one composed ordering.
 
 ## 5. Freshness and schema changes
@@ -206,8 +209,10 @@ Diesel reads continue to return `QueryResult`. Known SQLSTATE values map to the 
 
 ## 7. Fallback
 
-- A read of a query whose rows are not exact never goes to Postgres, which may be at a different state. A query loading for the first time is waited for, up to `fill_timeout` (5 s), then the read is `Error::NotReady`. A query settling after a change (a storage read out, such as a `LIMIT` window's refill) answers with its rows as they last were exact: the cache holds its changes back and applies them, in order, once it settles. Past `max_lag` settling, or past the row limit in held-back changes, they are applied and reads wait as for a first load. So a query's answers never go back in time and never show a state that did not exist.
-- Postgres answers every other read memory cannot answer at run time (not ready, budgets, values not yet encodable) over a checkout of Streamgres's pool. At most 8 run at once; a read waits up to 1 s for a turn (else `Error::Busy`) and takes up to 10 s (else `Error::Origin`). The rows are Postgres's own binary bytes.
+- Memory is the only source by default: every answer is a state the cache held exactly, and a query's answers never go back in time. Postgres is at another state, and no position from a Postgres read tells which (visibility order is not commit order, and the write location trails visible commits under asynchronous commit), so the two cannot be mixed safely. A read memory cannot answer waits, then fails: a loading query or an engine not ready waits up to 5 s, then `Error::NotReady`; a read over a budget, a refused query or a value that does not encode is `Error::Unavailable` at once. An engine not ready still checks the statement against the database's catalog first, so an unsupported one is `Error::Unsupported` without waiting.
+- `Config::fallback_to_postgres(true)` gives up that promise for availability: those reads go to Postgres instead of failing, and an answer may then be newer than the next one from memory. Each reason a read cannot come from memory is a defect to drive down, not a reason to fall back (`roadmap.md`).
+- A read of a query whose rows are not exact never goes to Postgres, even with the fallback allowed. A query loading for the first time is waited for, up to `fill_timeout` (5 s), then the read is `Error::NotReady`. A query settling after a change (a storage read out, such as a `LIMIT` window's refill) answers with its rows as they last were exact: the cache holds its changes back and applies them, in order, once it settles. Past `max_lag` settling, or past the row limit in held-back changes, they are applied and reads wait as for a first load. So a query's answers never go back in time and never show a state that did not exist.
+- With the fallback allowed, Postgres answers every other read memory cannot answer at run time (not ready, budgets, values not yet encodable) over a checkout of Streamgres's pool. At most 8 run at once; a read waits up to 1 s for a turn (else `Error::Busy`) and takes up to 10 s (else `Error::Origin`). The rows are Postgres's own binary bytes.
 - An unsupported statement is always an error and never reaches Postgres; the trace says `Unsupported`.
 - A budget decides only whether memory answers, never whether a statement may reach Postgres. A statement whose bind values exceed the evaluation budget (the smaller of 1 MiB and 1/16 of the entry budget) is classified by its SQL shape, bind count and types, and the reader's permissions. Admission skips bound parsing for oversized values. The debug log still fingerprints the binds. Only an admitted statement falls back.
 
@@ -288,6 +293,7 @@ Brought in, because the library cannot run without them:
 | The publication check refuses partition names, row filters and column lists; unlogged tables are left out (from main's #48) | A partitioned table's result never changed, a filtered table was held incomplete, and an unlogged table made `start()` fail for good. |
 | Exact times (from main's #43) | Timestamps were held as milliseconds, so ordering and equality below a millisecond were wrong, and one `timestamp 'infinity'` kept its table from ever loading. Dates and times are now served from memory. |
 | The feed reads a `float4` as the `float4` its text names | Its shortest text widened as a `float8` named a different number, so every read of the column fell back after the first write. |
+| No fallback to Postgres by default (`Config::fallback_to_postgres` opts in) | Postgres is at another state than the cache, and no position from its read says which, so mixing the two let a query's answers go back in time. |
 | Reads wait for a loading query, and a settling query answers with its last exact rows | A read of either went to Postgres, which may be ahead of the cache, so one query's answers could go back in time, and differ from what `on_change` will describe. |
 | A window refills when held rows worsen in place past its frontier | Only a removal asked for a refill, so updates pushing rows down could leave a `LIMIT` query showing rows past better ones still in storage, answered from memory with no read out. Every shown top-`L` is now asserted exact whenever no read is out. |
 | `sync::pg::binary` for the exact types only | Decodes binds and encodes rows. |
@@ -318,7 +324,7 @@ Left out, for separate PRs:
 ## 12. Known limits of v1
 
 - `.wait()` is for synchronous code. Inside a `LocalSet` on a multi-thread Tokio runtime, a read that must wait (a miss) panics: Tokio cannot move a `LocalSet`'s pinned tasks off the thread, so it forbids blocking there. A memory hit returns before any blocking and works anywhere. Async code, a `LocalSet` included, uses `.await`.
-- A query's reads until it has loaded go to the fallback.
+- Every reason a read cannot come from memory fails it by default: an engine restart for a schema change (section 5) is a read outage until the engine is back; reads over a budget fail rather than run on Postgres.
 - A schema change is noticed only at the next write to the changed table (section 5).
 - On an idle database the engine is ready only once the feed reports a position past the latest sample, which can take until the server's next keepalive; `start()` may wait for most of `start_timeout`.
 - Not yet covered: JSON value exactness.

@@ -14,8 +14,10 @@ invalidation code to write.
 
 It is:
 
-* **Fresh**: memory answers only while it is caught up with Postgres. When it
-  is not, Postgres answers.
+* **Consistent**: every answer is a state memory held exactly, caught up with
+  Postgres, and a query's answers never go back in time. When memory cannot
+  answer, the read waits briefly and then fails; it goes to Postgres only if you
+  allow it with `Config::fallback_to_postgres(true)`.
 
 * **Efficient**: a write is routed only to the queries it matches, however many
   queries are kept. No query is ever re-run.
@@ -42,7 +44,7 @@ use streamgres::{Config, Sql, Streamgres};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sg = Streamgres::start(Config::new("postgres://app@localhost/app")).await?;
 
-    // The first read goes to Postgres; the ones after it come from memory.
+    // The first read waits for the query to load; every read comes from memory.
     let rows = sg
         .load_live(Sql::new("SELECT id, status FROM tickets WHERE org_id = $1").bind(7i64))
         .await?;

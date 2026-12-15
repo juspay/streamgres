@@ -49,7 +49,7 @@ async fn admin(dsn: &str) -> tokio_postgres::Client {
     client
 }
 
-async fn prepare(dsn: &str) -> Streamgres {
+async fn prepare(dsn: &str, fallback: bool) -> Streamgres {
     admin(dsn)
         .await
         .batch_execute(&format!(
@@ -63,7 +63,7 @@ async fn prepare(dsn: &str) -> Streamgres {
         ))
         .await
         .expect("prepare");
-    Streamgres::start(Config::new(dsn).schemas([SCHEMA]))
+    Streamgres::start(Config::new(dsn).schemas([SCHEMA]).fallback_to_postgres(fallback))
         .await
         .expect("start")
 }
@@ -237,7 +237,7 @@ async fn converged(lib: &Streamgres, dsn: &str, limit: Duration) {
 async fn diesel_readers_and_a_writer_never_see_a_torn_transaction() {
     let Some(dsn) = dsn() else { return };
     let _serial = SERIAL.lock().await;
-    let lib = prepare(&dsn).await;
+    let lib = prepare(&dsn, false).await;
     let seen = Arc::new(Seen::default());
     let stop = Arc::new(AtomicBool::new(false));
     let _stop = StopOnDrop(stop.clone());
@@ -262,7 +262,7 @@ async fn diesel_readers_and_a_writer_never_see_a_torn_transaction() {
 async fn diesel_reads_survive_killed_connections() {
     let Some(dsn) = dsn() else { return };
     let _serial = SERIAL.lock().await;
-    let lib = prepare(&dsn).await;
+    let lib = prepare(&dsn, false).await;
     converged(&lib, &dsn, Duration::from_secs(10)).await;
     let client = admin(&dsn).await;
     let seen = Arc::new(Seen::default());
@@ -320,7 +320,7 @@ async fn diesel_reads_survive_killed_connections() {
 async fn diesel_shutdown_under_load_hands_reads_to_postgres() {
     let Some(dsn) = dsn() else { return };
     let _serial = SERIAL.lock().await;
-    let lib = prepare(&dsn).await;
+    let lib = prepare(&dsn, true).await;
     converged(&lib, &dsn, Duration::from_secs(10)).await;
     let seen = Arc::new(Seen::default());
     let stop = Arc::new(AtomicBool::new(false));

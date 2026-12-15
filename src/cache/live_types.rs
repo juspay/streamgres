@@ -158,7 +158,9 @@ async fn custom_type_binds_keep_their_oid_on_the_default_pool() {
          INSERT INTO lib_oid.t VALUES (1, 'open', 'a'), (2, 'closed', 'b');",
     )
     .await;
-    let lib = start(&dsn, "lib_oid").await;
+    let lib = Streamgres::start(Config::new(&dsn).schemas(["lib_oid"]).fallback_to_postgres(true))
+        .await
+        .expect("start");
     let (state, _) = lib
         .type_oids("state", Some("lib_oid"))
         .expect("the enum's OIDs");

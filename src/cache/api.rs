@@ -39,8 +39,10 @@ pub enum Error {
     Busy,
     /// The fallback's read of Postgres failed: a Postgres error with its SQLSTATE, a timeout or cancellation, or the connection.
     Origin(SessionError),
-    /// The engine is not ready and the statement could not be checked against the database.
+    /// Memory could not answer in time: the engine was not ready, or the query's rows were still loading.
     NotReady(String),
+    /// Memory will not answer this statement as it stands: a budget was exceeded, the engine refused its query, or a value would not encode; the message says which.
+    Unavailable(String),
     /// The publication is missing or does not cover the schemas; the message names the SQL to run.
     Setup(String),
     /// Streamgres could not start, or has stopped.
@@ -54,6 +56,7 @@ impl std::fmt::Display for Error {
             Error::Busy => write!(f, "the fallback is busy"),
             Error::Origin(reason) => write!(f, "the fallback read failed: {reason}"),
             Error::NotReady(reason) => write!(f, "not ready: {reason}"),
+            Error::Unavailable(reason) => write!(f, "not answered from memory: {reason}"),
             Error::Setup(reason) => write!(f, "not set up: {reason}"),
             Error::Stopped(reason) => write!(f, "stopped: {reason}"),
         }
@@ -207,6 +210,7 @@ pub struct Config {
     pg: PgConfig,
     cache: CacheConfig,
     max_connections: usize,
+    fallback: bool,
 }
 
 impl std::fmt::Debug for Config {
@@ -225,7 +229,14 @@ impl Config {
             pg: PgConfig::new(database_url),
             cache: CacheConfig::default(),
             max_connections: 8,
+            fallback: false,
         }
+    }
+
+    /// Whether a read memory cannot answer goes to Postgres instead of failing (default false); its answer may then be newer than the next one from memory.
+    pub fn fallback_to_postgres(mut self, allowed: bool) -> Self {
+        self.fallback = allowed;
+        self
     }
 
     /// How many connections Streamgres's own pool opens at most for loads, fallback reads and catalog queries (default 8); replication and lag sampling use a few more.
@@ -252,7 +263,7 @@ impl Config {
         self
     }
 
-    /// How long [`Streamgres::start`] waits for the engine to be ready before it returns with reads going to Postgres (default 30 seconds).
+    /// How long [`Streamgres::start`] waits for the engine to be ready before it returns anyway (default 30 seconds).
     pub fn start_timeout(mut self, timeout: Duration) -> Self {
         self.cache.start_timeout = timeout;
         self
@@ -282,6 +293,8 @@ pub struct Streamgres {
 
 struct Inner {
     cache: Arc<Cache>,
+    /// Whether a read memory cannot answer goes to Postgres.
+    fallback: bool,
     /// The fallback's turns on Postgres.
     permits: Arc<Semaphore>,
     /// Streamgres's own connection as checked against the catalog served by now.
@@ -309,7 +322,7 @@ struct TypeRegistry {
 }
 
 impl Streamgres {
-    /// Starts Streamgres with `config`, waiting up to its start timeout for the engine; an unready engine still starts with reads going to Postgres, a missing or partial publication is [`Error::Setup`], and a wrong password or a missing role or database is [`Error::Stopped`].
+    /// Starts Streamgres with `config`, waiting up to its start timeout for the engine; an unready engine still starts, its reads waiting for it, a missing or partial publication is [`Error::Setup`], and a wrong password or a missing role or database is [`Error::Stopped`].
     pub fn start(config: Config) -> Op<'static, Result<Streamgres, Error>> {
         Op::new(async move {
             let io = Arc::new(Io::new().map_err(Error::Stopped)?);
@@ -325,6 +338,7 @@ impl Streamgres {
 
     /// Starts Streamgres on `io`, which it then runs on, its own pool included.
     async fn start_on(config: Config, io: Arc<Io>) -> Result<Streamgres, Error> {
+        let fallback = config.fallback;
         let pool = OwnPool::new(&config.pg.dsn, config.max_connections).map_err(Error::Stopped)?;
         // A configuration that can never connect fails the start; a database that is only not up yet does not.
         if let Ok(Some(reason)) = tokio::time::timeout(config.cache.start_timeout, pool.refused_for_good()).await {
@@ -347,13 +361,14 @@ impl Streamgres {
         match ready {
             Ok(()) => {}
             Err(reason @ Error::NotReady(_)) => {
-                log_warn!("Streamgres started before its engine was ready, reads go to Postgres until it is: {reason}");
+                log_warn!("Streamgres started before its engine was ready, reads wait for it: {reason}");
             }
             Err(reason) => return Err(reason),
         }
         let lib = Streamgres {
             inner: Arc::new(Inner {
                 cache,
+                fallback,
                 permits: Arc::new(Semaphore::new(FALLBACK_CONCURRENCY)),
                 reader: Mutex::new(None),
                 types: RwLock::new(TypeRegistry::default()),
@@ -374,15 +389,11 @@ impl Streamgres {
         Ok(lib)
     }
 
-    /// The rows of `sql`. When the engine keeps its query they come from
-    /// memory. When it does not yet, the query is registered and this read
-    /// goes to the fallback, as does every read until the query has
-    /// loaded; from then on the engine keeps its rows current and reads
-    /// come from memory, until the query has gone unread for its ttl
-    /// ([`LoadLive::ttl`]). A read while the engine is not ready goes to
-    /// the fallback; a statement Streamgres can never answer, such as one
-    /// with `GROUP BY` or a function, is [`Error::Unsupported`] and never
-    /// reaches Postgres.
+    /// The rows of `sql`, always from memory unless [`Config::fallback_to_postgres`] allows Postgres.
+    ///
+    /// A query not kept yet is registered and the read waits for its rows to load; from then on the engine keeps them current until the query has gone unread for its ttl ([`LoadLive::ttl`]).
+    /// A read waits up to 5 seconds for a loading query or an engine that is not ready, then is [`Error::NotReady`]; one over a budget is [`Error::Unavailable`].
+    /// A statement Streamgres can never answer, such as one with `GROUP BY` or a function, is [`Error::Unsupported`] and never reaches Postgres.
     #[track_caller]
     pub fn load_live(&self, sql: Sql) -> LoadLive<'_> {
         LoadLive {
@@ -625,23 +636,7 @@ impl Streamgres {
                 },
             },
         };
-        let refusal = match refusal {
-            Refusal::Filling => match self.await_rows(&sql, ttl).await {
-                Ok(rows) => return (Ok(rows), Served::Memory, None),
-                Err(Refusal::Filling) => {
-                    let reason = format!(
-                        "the query's rows were not ready within {:?}",
-                        self.inner.cache.fill_timeout()
-                    );
-                    return (Err(Error::NotReady(reason.clone())), Served::Failed, Some(reason));
-                }
-                Err(refusal) => match self.unsupported(refusal) {
-                    Ok(outcome) => return outcome,
-                    Err(refusal) => refusal,
-                },
-            },
-            refusal => refusal,
-        };
+        // An engine not ready cannot classify the statement, so the database's catalog does first.
         if matches!(refusal, Refusal::NotReady(_))
             && let Err(admission) = self.validate_degraded(&sql).await
         {
@@ -653,6 +648,30 @@ impl Streamgres {
                     Some(reason.to_string()),
                 ),
             };
+        }
+        let refusal = if self.waits(&refusal) {
+            match self.await_rows(&sql, ttl).await {
+                Ok(rows) => return (Ok(rows), Served::Memory, None),
+                Err(refusal) => match self.unsupported(refusal) {
+                    Ok(outcome) => return outcome,
+                    Err(refusal) => refusal,
+                },
+            }
+        } else {
+            refusal
+        };
+        if !self.inner.fallback {
+            let reason = refusal.to_string();
+            let error = match refusal {
+                Refusal::Unavailable(why) => Error::Unavailable(why),
+                Refusal::NotReady(why) => Error::NotReady(why),
+                Refusal::Filling => Error::NotReady(format!(
+                    "the query's rows were not ready within {:?}",
+                    self.inner.cache.fill_timeout()
+                )),
+                Refusal::Unsupported(why) => Error::Unsupported(why),
+            };
+            return (Err(error), Served::Failed, Some(reason));
         }
         let reason = refusal.to_string();
         let read = self.fall_back(sql).await;
@@ -720,22 +739,34 @@ impl Streamgres {
         (read, Some(trace))
     }
 
-    /// Waits up to `fill_timeout` for the query's rows to be exact and reads them from memory; `Filling` when they never were.
+    /// Whether a read refused for `refusal` waits for memory: always for a loading query, and for an engine not ready unless Postgres may answer.
+    fn waits(&self, refusal: &Refusal) -> bool {
+        match refusal {
+            Refusal::Filling => true,
+            Refusal::NotReady(_) => !self.inner.fallback,
+            Refusal::Unsupported(_) | Refusal::Unavailable(_) => false,
+        }
+    }
+
+    /// Reads from memory, waiting up to `fill_timeout` while it cannot answer yet; the last refusal when it never could.
     async fn await_rows(&self, sql: &Sql, ttl: Option<Ttl>) -> Result<Rows, Refusal> {
         let deadline = Instant::now() + self.inner.cache.fill_timeout();
         let mut changes = self.inner.cache.changes();
         loop {
             changes.borrow_and_update();
-            match self.read_cache(sql, ttl).await {
-                Err(Refusal::Filling) => {}
+            let refusal = match self.read_cache(sql, ttl).await {
+                Err(refusal) if self.waits(&refusal) => refusal,
                 read => return read,
+            };
+            if self.inner.cache.stopped() {
+                return Err(refusal);
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                return Err(Refusal::Filling);
+                return Err(refusal);
             };
             match tokio::time::timeout(left, changes.changed()).await {
                 Ok(Ok(())) => {}
-                Ok(Err(_)) | Err(_) => return Err(Refusal::Filling),
+                Ok(Err(_)) | Err(_) => return Err(refusal),
             }
         }
     }

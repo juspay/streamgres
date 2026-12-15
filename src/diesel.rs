@@ -16,14 +16,14 @@
 //!
 //! The query is rendered and its binds collected exactly as Diesel would
 //! send them, and handed to [`Streamgres::load_live`]. The rows come
-//! back in Postgres's binary format, whether from memory or from the
+//! back in Postgres's binary format, from memory or, when allowed, from the
 //! fallback's read of Postgres, and are read through the same `FromSql`
 //! as a row from Postgres. It needs no connection of the application's:
 //! the same call serves Diesel and `diesel-async` code alike.
 //!
 //! Synchronous Diesel code ends the same read with [`Load::wait`]
 //! instead of `.await`: `query.load_live(&sg).wait()`. The thread
-//! sleeps while Postgres answers, as it would on `libpq`.
+//! sleeps until the rows are here, as it would on `libpq`.
 //!
 //! What stays on Diesel: every write, every read inside a transaction
 //! (the transaction's own writes and snapshot are on its connection, not

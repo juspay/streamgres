@@ -186,6 +186,11 @@ impl Cache {
         self.shared.changes()
     }
 
+    /// Whether the cache was stopped for good.
+    pub fn stopped(&self) -> bool {
+        matches!(self.shared.read().phase, Phase::Stopped)
+    }
+
     /// How long a read waits for its query's rows to be exact.
     pub fn fill_timeout(&self) -> Duration {
         self.shared.config.fill_timeout

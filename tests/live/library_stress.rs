@@ -531,7 +531,9 @@ async fn shutdown_under_load_hands_reads_to_postgres() {
     let _serial = SERIAL.lock().await;
     let schema = "stress_shutdown";
     prepare(&dsn, schema).await;
-    let lib = start(&dsn, schema).await;
+    let lib = Streamgres::start(Config::new(&dsn).schemas([schema]).fallback_to_postgres(true))
+        .await
+        .expect("start");
     converged(&lib, &dsn, schema, Duration::from_secs(10)).await;
 
     let seen = Arc::new(Seen::default());

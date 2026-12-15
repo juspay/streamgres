@@ -10,7 +10,7 @@
 //! # async fn run() -> Result<(), streamgres::Error> {
 //! let sg = Streamgres::start(Config::new("postgres://app@localhost/app")).await?;
 //!
-//! // The first read goes to Postgres; the ones after it come from memory.
+//! // The first read waits for the query to load; every read comes from memory.
 //! let rows = sg
 //!     .load_live(Sql::new("SELECT id, status FROM tickets WHERE org_id = $1").bind(7i64))
 //!     .await?;
