@@ -26,6 +26,8 @@ const SLOT_CLEANUP_AGE: Duration = Duration::from_secs(600);
 /// How often the source's WAL position is sampled.
 const SAMPLE_EVERY: Duration = Duration::from_millis(200);
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How many samples may wait for the cache, a few seconds' worth at [`SAMPLE_EVERY`].
+const SAMPLES_MAX: usize = 16;
 
 /// Where the engine streams from and how it reads.
 #[derive(Clone)]
@@ -192,7 +194,7 @@ impl PgEngine {
             feed,
             ..
         } = started;
-        let (samples, source) = mpsc::unbounded_channel();
+        let (samples, source) = mpsc::channel(SAMPLES_MAX);
         // A connection of its own, so a saturated pool cannot starve the freshness samples and send every read to the fallback.
         let sampler: Arc<dyn Connections> = Arc::new(
             connections::OwnPool::new(&config.dsn, 1)
@@ -621,7 +623,7 @@ fn encode_rows(raw: connections::RawRows) -> Rows {
 /// Samples the source's written WAL end every [`SAMPLE_EVERY`], timed from before each round trip so network delay never looks fresh.
 async fn sample_source(
     connections: Arc<dyn Connections>,
-    samples: mpsc::UnboundedSender<(Position, Instant)>,
+    samples: mpsc::Sender<(Position, Instant)>,
 ) {
     let mut tick = tokio::time::interval(SAMPLE_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -653,7 +655,8 @@ async fn sample_source(
                 continue;
             }
         };
-        if samples.send((position, sampled)).is_err() {
+        // A full channel drops the sample, which can only make a read wait for the next one.
+        if let Err(mpsc::error::TrySendError::Closed(_)) = samples.try_send((position, sampled)) {
             return;
         }
     }

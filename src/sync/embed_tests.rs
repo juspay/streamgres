@@ -61,7 +61,7 @@ async fn source_sampling_retries_after_a_stalled_checkout() {
             std::future::pending::<Result<connections::Lease, String>>().await
         }
     });
-    let (sender, receiver) = mpsc::unbounded_channel();
+    let (sender, receiver) = mpsc::channel(16);
     let sampling = sample_source(connections, sender);
     tokio::pin!(sampling);
     tokio::select! {

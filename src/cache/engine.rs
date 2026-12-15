@@ -33,7 +33,7 @@ pub(crate) struct Instance {
     /// The catalog the instance reads by, as it follows schema changes.
     pub catalog: Arc<Catalog>,
     /// Where the source is, sampled apart from the change feed, with the instant just before each sample was asked.
-    pub source: mpsc::UnboundedReceiver<(Position, Instant)>,
+    pub source: mpsc::Receiver<(Position, Instant)>,
     /// Ends when the instance fails, with why.
     pub failed: LocalFuture<'static, String>,
     /// What logs and metrics call this instance (a replication slot).
@@ -275,6 +275,7 @@ async fn serve(shared: &Shared, instance: Instance) -> Result<(), String> {
         mut failed,
         name,
     } = instance;
+    // Unbounded because a reader holding the state's lock cannot wait, and each id is an entry it dropped, of at most `max_entries`.
     let (unsubscribe, mut unsubscribed) = mpsc::unbounded_channel();
     let carried = {
         let mut state = shared.write();

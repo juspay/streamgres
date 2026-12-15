@@ -17,6 +17,9 @@ use crate::model::{
     DataFrameKey, DataFrameRow, IdMap, Position, Fetched, SubId, WriteQuery,
 };
 
+/// How many finished reads may wait for the loop to land them.
+const READ_RESULTS_MAX: usize = 1024;
+
 /// What a client of the service can ask: register, unregister, or hand in a transaction when there is no feed.
 pub enum Command<Q> {
     Register { query: Q, token: u64 },
@@ -128,8 +131,8 @@ pub struct Service<E: Engine, S: Storage> {
     lag_warned: Option<Instant>,
     /// Whether consumers are told when a subscription's rows become incomplete and complete again.
     settle_reports: bool,
-    results: mpsc::UnboundedReceiver<(FetchId, Result<Fetched, StorageError>)>,
-    report: mpsc::UnboundedSender<(FetchId, Result<Fetched, StorageError>)>,
+    results: mpsc::Receiver<(FetchId, Result<Fetched, StorageError>)>,
+    report: mpsc::Sender<(FetchId, Result<Fetched, StorageError>)>,
 }
 
 impl<E, S> Service<E, S>
@@ -145,7 +148,7 @@ where
         events: mpsc::UnboundedSender<Notice>,
     ) -> (Self, mpsc::Sender<Command<E::Query>>) {
         let (commands_tx, commands) = mpsc::channel(1024);
-        let (report, results) = mpsc::unbounded_channel();
+        let (report, results) = mpsc::channel(READ_RESULTS_MAX);
         let service = Service {
             runtime: Runtime::new(engine),
             storage,
@@ -426,7 +429,8 @@ where
         let report = self.report.clone();
         spawn_local(async move {
             let result = storage.select_shared(fetch.query.clone()).await;
-            let _ = report.send((fetch.id, result));
+            // A full channel makes the read wait its turn; the loop drains it on every turn.
+            let _ = report.send((fetch.id, result)).await;
         });
     }
 }
@@ -450,6 +454,7 @@ enum Dead {
 
 /// Starts the thread that frees dropped rows, which ends when its last sender is gone.
 fn spawn_reaper() -> std::sync::mpsc::Sender<Dead> {
+    // Unbounded so the engine thread never waits on the allocator; it carries only rows the engine already let go.
     let (sender, receiver) = std::sync::mpsc::channel::<Dead>();
     let spawned = std::thread::Builder::new()
         .name("streamgres-reaper".to_owned())

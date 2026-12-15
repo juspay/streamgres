@@ -240,6 +240,7 @@ pub async fn start(
         spawn_feed(settings.clone(), catalog.clone(), pg.first_position(), shutdown)?;
     let limit = pg.read_row_limit() as u64;
     let storage = Rc::new(pg);
+    // Unbounded because the cache also sends commands to the service, and two bounded channels could each wait on the other.
     let (sink, events) = mpsc::unbounded_channel();
     let engine = MultiTableIVM::new();
     let (service, planned) = Service::new(engine, storage.clone(), sink.clone());
