@@ -12,7 +12,7 @@ use crate::model::{
     SingleTableReadQuery, Snapshot, Value, WriteQuery,
 };
 
-/// A failed storage read, retried when the stream moves unless it begins with [`REFUSED`] and will never succeed.
+/// A failed storage read, retried when the stream moves unless it begins with `REFUSED` and will never succeed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageError(pub String);
 

@@ -219,7 +219,7 @@ pub fn cast_of(declared: &ValueType) -> &'static str {
     }
 }
 
-/// The SQL reading one column in the form the engine keeps it: a time column as Postgres's own integer ([`postgres_time`]), a JSON column as Postgres's own text of it (a `json` column as written), an array or map column as JSON text, every other cast to its declared type's Postgres form.
+/// The SQL reading one column in the form the engine keeps it: a time column as Postgres's own integer, a JSON column as Postgres's own text of it (a `json` column as written), an array or map column as JSON text, every other cast to its declared type's Postgres form.
 pub fn select_expr(column: &str, declared: &ValueType) -> String {
     let quoted = quote_ident(column);
     match declared {
