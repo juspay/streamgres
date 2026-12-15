@@ -27,7 +27,6 @@ use super::pg::threads::{self, FeedHandle, Started};
 use super::pg::sql::quote_ident;
 use super::pg::{Keepalive, Lsn, Settings, Shapes, Transport};
 use crate::cache::{Column, Engine, EngineError, Instance, Rows, SendFuture, Serve, Sql, TypeOid};
-use crate::log::log_warn;
 use crate::model::Position;
 use crate::parser::Bind;
 use crate::shutdown::Shutdown;
@@ -193,12 +192,12 @@ impl PgEngine {
             .await
             .map_err(|error| format!("reading the application catalog: {error}"))?;
         for note in notes {
-            log_warn!("catalog: {note}");
+            log::warn!("catalog: {note}");
         }
         connection.recycle();
         let catalog = Arc::new(catalog);
         if let Err(error) = Transport::cleanup_inactive_slots(&config.dsn, config.slot_cleanup_age).await {
-            log_warn!("skipped cleaning up inactive replication slots: {error}");
+            log::warn!("skipped cleaning up inactive replication slots: {error}");
         }
         let settings = config.settings(slot.to_owned(), Arc::new(shapes));
         cleanup.set(true);
@@ -286,7 +285,7 @@ impl Engine for PgEngine {
                 let outcome = serve(instance).await;
                 failing.request();
                 if let Err(error) = threads::stop_feed(feed).await {
-                    log_warn!("stopping the embedded engine's feed: {error}");
+                    log::warn!("stopping the embedded engine's feed: {error}");
                 }
                 outcome.map_err(EngineError::from)
             })
@@ -304,8 +303,8 @@ impl Engine for PgEngine {
                 .await
                 {
                     Ok(Ok(())) => {}
-                    Ok(Err(error)) => log_warn!("dropping slot {slot}: {error}"),
-                    Err(_) => log_warn!("dropping slot {slot} timed out"),
+                    Ok(Err(error)) => log::warn!("dropping slot {slot}: {error}"),
+                    Err(_) => log::warn!("dropping slot {slot} timed out"),
                 }
             });
         }
@@ -682,11 +681,11 @@ async fn sample_source(
         let position = match sampled_position {
             Ok(Ok(position)) => position,
             Ok(Err(reason)) => {
-                log_warn!("sampling the source: {reason}");
+                log::warn!("sampling the source: {reason}");
                 continue;
             }
             Err(_) => {
-                log_warn!("sampling the source timed out after {SAMPLE_TIMEOUT:?}");
+                log::warn!("sampling the source timed out after {SAMPLE_TIMEOUT:?}");
                 continue;
             }
         };

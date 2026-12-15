@@ -12,6 +12,9 @@
 - `Config::read_wait` (default 5 s): how long a read waits for memory before `Error::NotReady`.
 - `Config::max_lag` (default 2 s): how far behind Postgres memory may be and still answer.
 
+- Logs go through the `log` crate instead of straight to stderr, so the application's logger decides which are kept.
+- A `json` value is returned as stored and a `jsonb` number keeps its scale (`2.50`), as Postgres returns them.
+
 ### Removed
 
 - The `server` feature and everything behind it: the sync server, its binaries and its Docker image live on the `main` branch. The library itself is unchanged.

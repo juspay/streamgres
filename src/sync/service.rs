@@ -28,7 +28,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::log::{Level, log_event, log_warn};
 
 /// PostgreSQL's epoch (2000-01-01) in microseconds since the Unix epoch.
 const PG_EPOCH_UNIX_MICROS: i64 = 946_684_800_000_000;
@@ -334,7 +333,7 @@ where
                     }
                     Some((id, Err(error))) => {
                         if let Some(reason) = error.refusal() {
-                            log_warn!("storage read {} refused: {reason}", id.0);
+                            log::warn!("storage read {} refused: {reason}", id.0);
                             for sub in self.runtime.refused(id) {
                                 self.awaiting.remove(&sub);
                                 if let Some(sink) = self.owners.remove(&sub) {
@@ -348,7 +347,7 @@ where
                                 }
                             }
                         } else {
-                            log_warn!("storage read {} failed, parked: {error}", id.0);
+                            log::warn!("storage read {} failed, parked: {error}", id.0);
                             let step = self.runtime.failed(id);
                             self.dispatch(step, Outcome::Nothing);
                         }
@@ -440,24 +439,20 @@ where
                         .is_none_or(|warned| warned.elapsed() >= Duration::from_secs(60))
                 {
                     self.lag_warned = Some(Instant::now());
-                    log_warn!(
+                    log::warn!(
                         "the feed is {:.1} s behind PostgreSQL's commits at position {}",
                         lag as f64 / 1_000_000.0,
                         at.0
                     );
                 }
             }
-            log_event!(
-                Level::Debug,
-                "transaction routed",
-                position = at.0,
-                writes = writes.len(),
-                client_updates = step.updates.len(),
-                reads = step.selects.len(),
-                ms = format!(
-                    "{:.2}",
-                    routed.duration_since(started).as_secs_f64() * 1000.0
-                )
+            log::debug!(
+                "transaction routed: position {}, {} writes, {} updates, {} reads, {:.2} ms",
+                at.0,
+                writes.len(),
+                step.updates.len(),
+                step.selects.len(),
+                routed.duration_since(started).as_secs_f64() * 1000.0
             );
         }
         self.dispatch(
@@ -734,7 +729,7 @@ fn spawn_reaper() -> std::sync::mpsc::Sender<Dead> {
             }
         });
     if let Err(error) = spawned {
-        log_warn!(
+        log::warn!(
             "the reaper thread could not start ({error}); rows are freed on the engine thread"
         );
     }

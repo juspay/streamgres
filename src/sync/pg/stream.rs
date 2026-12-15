@@ -68,7 +68,6 @@ use tokio_postgres::config::Host;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::PgLsn;
 
-use crate::log::{log_info, log_warn};
 use crate::model::{
     Catalog, ColumnName, DataFrameKey, DataFrameRow, DbTable, DeleteQuery, InsertQuery, Numeric, Position,
     RowData, TableName, UpdateQuery, Value, ValueType, WriteQuery,
@@ -467,11 +466,11 @@ impl Transport {
                 .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
                 .await
             {
-                Ok(_) => log_info!("dropped inactive replication slot {slot} after {age:?}"),
+                Ok(_) => log::info!("dropped inactive replication slot {slot} after {age:?}"),
                 // A feed may have claimed the slot after the candidate query.
                 // PostgreSQL refuses to drop an active slot; leave it alone.
                 Err(error) if error.code() == Some(&SqlState::OBJECT_IN_USE) => {
-                    log_info!(
+                    log::info!(
                         "inactive replication slot {slot} became active during cleanup; keeping it"
                     )
                 }
@@ -561,11 +560,11 @@ impl Transport {
         match asked {
             Ok(Ok(held)) => held,
             Ok(Err(error)) => {
-                log_warn!("asking whether slot {} is held failed: {error}", self.slot);
+                log::warn!("asking whether slot {} is held failed: {error}", self.slot);
                 true
             }
             Err(_) => {
-                log_warn!(
+                log::warn!(
                     "the server did not say whether slot {} is held within {ASK_WAIT:?}",
                     self.slot
                 );
@@ -632,7 +631,7 @@ impl Transport {
                         return Ok(());
                     }
                     if watch.due(Instant::now()) && !self.slot_is_held().await {
-                        log_warn!(
+                        log::warn!(
                             "the change feed has been silent for {:.0} s at {position} and no walsender holds slot {}; giving the connection up",
                             watch.heard.elapsed().as_secs_f64(),
                             self.slot
@@ -757,7 +756,7 @@ async fn advance_slot(client: &Client, slot: &str, to: Position) -> Result<(), S
         match holder {
             Some(pid) if attempts < 40 => {
                 attempts += 1;
-                log_warn!(
+                log::warn!(
                     "slot {slot} is held by backend {pid}; ending it to move the slot to {to}"
                 );
                 client
@@ -777,7 +776,7 @@ async fn advance_slot(client: &Client, slot: &str, to: Position) -> Result<(), S
                         &[&slot, &PgLsn::from(super::lsn::wal(to))],
                     )
                     .await?;
-                log_info!(
+                log::info!(
                     "slot {slot} moved from {} to {to}, the first read snapshot's point",
                     confirmed.map_or_else(|| "nowhere".to_owned(), |lsn| lsn.to_string())
                 );

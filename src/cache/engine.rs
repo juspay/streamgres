@@ -26,7 +26,6 @@ use super::Sql;
 use super::rows::Rows;
 use super::CatalogVersion;
 use super::state::{Carried, Phase, Running, Shared};
-use crate::log::{log_info, log_warn};
 use crate::model::{Catalog, MultiTableReadQuery, Position, SubId};
 use crate::shutdown::Shutdown;
 use crate::sync::pg::connections::SessionError;
@@ -195,7 +194,7 @@ fn supervise_with(shared: &Shared, mut run: impl FnMut(&Shared) -> Result<(), En
             let error = outcome
                 .err()
                 .unwrap_or_else(|| EngineError::Retry("the engine stopped".to_owned()));
-            log_warn!("embedded engine down: {}; starting another in {backoff:?}", error.reason());
+            log::warn!("embedded engine down: {}; starting another in {backoff:?}", error.reason());
             state.phase = Phase::Down(error);
         }
         shared.notify();
@@ -240,7 +239,7 @@ async fn rehydrate(
         let select = match shared.parsed.get_or_parse(&kept.sql, &kept.binds, &version, catalog) {
             Ok(select) => select,
             Err(reason) => {
-                log_warn!("a kept query is not loaded again: {reason}");
+                log::warn!("a kept query is not loaded again: {reason}");
                 dropped += 1;
                 continue;
             }
@@ -282,7 +281,7 @@ async fn rehydrate(
         loaded += 1;
     }
     shared.notify();
-    log_info!("loading {loaded} kept queries again after a restart ({dropped} no longer parse)");
+    log::info!("loading {loaded} kept queries again after a restart ({dropped} no longer parse)");
     Ok(())
 }
 
@@ -313,7 +312,7 @@ async fn serve(shared: &Shared, instance: Instance) -> Result<(), String> {
         carried
     };
     shared.notify();
-    log_info!("embedded engine running on {name}");
+    log::info!("embedded engine running on {name}");
     rehydrate(shared, carried, &catalog, &commands, &unsubscribe).await?;
     let config = &shared.config;
     let mut sweep = tokio::time::interval(SWEEP_EVERY);

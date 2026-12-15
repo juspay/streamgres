@@ -71,7 +71,6 @@ use tokio_postgres::{Client, Config, NoTls, SimpleQueryMessage};
 use self::connections::TextRow;
 
 use super::storage::{Storage, StorageError};
-use crate::log::{log_info, log_warn};
 use crate::model::{
     Catalog, DataFrameKey, DataFrameRow, Day, DbTable, Numeric, Position, RowData,
     SingleTableReadQuery, Snapshot, Time, Timestamp, Value, ValueType,
@@ -257,7 +256,7 @@ impl From<tokio_postgres::Error> for StorageError {
         }
         match error.as_db_error() {
             Some(db) if permanent(db.code().code()) && !snapshot_gone(db.message()) => {
-                log_warn!("a read the database will not run as written: {text}");
+                log::warn!("a read the database will not run as written: {text}");
                 StorageError::refused(format!(
                     "the database will not run this query as written (SQLSTATE {})",
                     db.code().code()
@@ -289,7 +288,7 @@ fn snapshot_gone(message: &str) -> bool {
 /// The refusal of `what` (a read on a table, a count, a statement) that
 /// did not finish within `limit`.
 fn timed_out(what: &str, limit: Duration) -> StorageError {
-    log_warn!("{what} took longer than {} ms; refused", limit.as_millis());
+    log::warn!("{what} took longer than {} ms; refused", limit.as_millis());
     StorageError::refused(format!("{what} took longer than {} ms", limit.as_millis()))
 }
 
@@ -583,7 +582,7 @@ impl Storage for PgStorage {
             let what = format!("a read on `{}`", query.table);
             let rows = pool.read(&alias, &what, &sql, delay).await?;
             if rows.len() > row_limit {
-                log_warn!(
+                log::warn!(
                     "read on `{}` returned more than {} rows; refused",
                     query.table,
                     row_limit
@@ -594,7 +593,7 @@ impl Storage for PgStorage {
                 )));
             }
             if rows.len() >= row_limit / 5 {
-                log_info!("read on `{}` returned {} rows", query.table, rows.len());
+                log::info!("read on `{}` returned {} rows", query.table, rows.len());
             }
             let rows = rows
                 .iter()
@@ -855,7 +854,7 @@ fn rotate(pool: Arc<Pool>) {
             match mint(&pool.config).await {
                 Ok(fresh) => pool.lock_aliases().waiting.push_back(Arc::new(fresh)),
                 Err(error) => {
-                    log_warn!("snapshot minting failed, keeping the current alias: {error}")
+                    log::warn!("snapshot minting failed, keeping the current alias: {error}")
                 }
             }
         }
@@ -867,7 +866,7 @@ async fn open(config: &Config, runtime: &Handle) -> Result<Client, StorageError>
     let (client, connection) = config.connect(NoTls).await?;
     runtime.spawn(async move {
         if let Err(error) = connection.await {
-            log_warn!("postgres connection ended: {error}");
+            log::warn!("postgres connection ended: {error}");
         }
     });
     Ok(client)

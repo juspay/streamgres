@@ -16,7 +16,6 @@ use super::metrics::Status;
 use super::reader::Reader;
 use super::rows::Rows;
 use super::{Cache, Refusal};
-use crate::log::{Level, enabled, log_debug, log_warn};
 use crate::parser::Bind;
 use crate::sync::embed::{PgConfig, PgEngine};
 use crate::sync::pg::binary::oid;
@@ -375,7 +374,7 @@ impl Streamgres {
         match ready {
             Ok(()) => {}
             Err(reason @ Error::NotReady(_)) => {
-                log_warn!("Streamgres started before its engine was ready, reads wait for it: {reason}");
+                log::warn!("Streamgres started before its engine was ready, reads wait for it: {reason}");
             }
             Err(reason) => return Err(reason),
         }
@@ -397,7 +396,7 @@ impl Streamgres {
         if !left.is_zero()
             && let Ok(Err(reason)) = tokio::time::timeout(left, lib.load_types(left.min(TYPES_TIMEOUT))).await
         {
-            log_warn!("initial type discovery: {reason}");
+            log::warn!("initial type discovery: {reason}");
         }
         lib.watch_types();
         Ok(lib)
@@ -462,7 +461,7 @@ impl Streamgres {
                 if version.is_some() && version != seen {
                     match (Streamgres { inner }).load_types(TYPES_TIMEOUT).await {
                         Ok(()) => seen = version,
-                        Err(reason) => log_warn!("refreshing types: {reason}"),
+                        Err(reason) => log::warn!("refreshing types: {reason}"),
                     }
                 }
             }
@@ -733,8 +732,8 @@ impl Streamgres {
         traced: bool,
     ) -> (Result<Rows, Error>, Option<Trace>) {
         let took = started.elapsed();
-        if served != Served::Memory && enabled(Level::Debug) {
-            log_debug!(
+        if served != Served::Memory && log::log_enabled!(log::Level::Debug) {
+            log::debug!(
                 "query {} at {at}: {served} in {took:?}: {}",
                 QueryId::of(&sql.text, &sql.binds),
                 reason.as_deref().unwrap_or("")

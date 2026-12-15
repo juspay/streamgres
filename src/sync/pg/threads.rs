@@ -35,7 +35,6 @@ use tokio::task::spawn_local;
 
 use super::{Feed, Keepalive, PgStorage, Transport};
 use crate::ivm::MultiTableIVM;
-use crate::log::{log_error, log_info, log_warn};
 use crate::model::{Catalog, MultiTableReadQuery, Position, TableName};
 use crate::shutdown::Shutdown;
 use crate::sync::{Command, Event, Runtime, Service, Sources, Transaction};
@@ -176,7 +175,7 @@ fn spawn_feed(
                     };
                     match opened {
                         Ok(transport) => {
-                            log_info!("change feed open on slot {}", settings.slot);
+                            log::info!("change feed open on slot {}", settings.slot);
                             start = None;
                             failures = 0;
                             let outcome = transport
@@ -195,9 +194,9 @@ fn spawn_feed(
                                 return false;
                             }
                             match outcome {
-                                Ok(()) => log_warn!("change feed dropped; reopening the slot"),
+                                Ok(()) => log::warn!("change feed dropped; reopening the slot"),
                                 Err(error) => {
-                                    log_error!("change feed failed: {error}");
+                                    log::error!("change feed failed: {error}");
                                     running_shutdown.fail(format!("change feed failed: {error}"));
                                     return true;
                                 }
@@ -205,11 +204,11 @@ fn spawn_feed(
                         }
                         Err(error) => {
                             failures += 1;
-                            log_error!("opening the change feed (attempt {failures}): {error}");
+                            log::error!("opening the change feed (attempt {failures}): {error}");
                             if let Ok(false) =
                                 Transport::slot_exists(&settings.dsn, &settings.slot).await
                             {
-                                log_error!(
+                                log::error!(
                                     "slot {} is gone, and a slot made again would skip the changes since; stopping so a restart begins on a fresh slot and snapshot",
                                     settings.slot
                                 );
@@ -233,9 +232,9 @@ fn spawn_feed(
                 }
             });
             if stopped {
-                log_info!("change feed thread stopped gracefully");
+                log::info!("change feed thread stopped gracefully");
             } else {
-                log_error!("change feed thread stopped: the engine is gone");
+                log::error!("change feed thread stopped: the engine is gone");
                 if !shutdown.requested() {
                     shutdown.fail("change feed thread stopped: the engine is gone");
                 }
@@ -322,7 +321,7 @@ pub async fn start(
             .warm()
             .await
             .map_err(|error| format!("warming the memory tables: {error}"))?;
-        log_info!("memory tables warmed with {rows} rows");
+        log::info!("memory tables warmed with {rows} rows");
     }
     let (sinks, events): (Vec<_>, Vec<_>) = (0..consumers.max(1))
         .map(|_| mpsc::unbounded_channel())

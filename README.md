@@ -140,6 +140,9 @@ let status = sg.status();
 println!("running: {}, lag: {:?}, queries: {}", status.running, status.lag, status.queries);
 ```
 
+Streamgres logs through the [`log`](https://docs.rs/log) crate, so your logger
+decides what is kept; its lines are under the `streamgres` target.
+
 ### Configuration
 
 ```rust
@@ -150,6 +153,8 @@ let config = Config::new(database_url)
     .max_connections(8)                      // default: 8
     .max_memory(256 * 1024 * 1024)           // default: 256 MiB
     .default_ttl(Duration::from_secs(300))   // default: 5 minutes
+    .read_wait(Duration::from_secs(5))       // default: 5 seconds
+    .max_lag(Duration::from_secs(2))         // default: 2 seconds
     .start_timeout(Duration::from_secs(30)); // default: 30 seconds
 ```
 
@@ -158,7 +163,7 @@ let config = Config::new(database_url)
 Streamgres serves a query from memory when it can match Postgres's answer
 exactly: filters, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, and `INNER`, `LEFT`
 and `RIGHT` joins on equality keys, over integer, boolean, text, UUID, enum,
-float and JSON columns.
+float, `numeric`, date and time, and JSON columns.
 
 A query it can never serve, such as one using `GROUP BY` or a function, returns
 `Error::Unsupported` instead of silently going to Postgres. A read also does not
