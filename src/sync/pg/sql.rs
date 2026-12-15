@@ -1,6 +1,6 @@
 //! Rendering the query model as Postgres SQL: a [`SingleTableReadQuery`]
-//! becomes one `SELECT` whose columns are cast to the types the catalog
-//! declares (so every result decodes the same way), whose `WHERE` is the
+//! becomes one `SELECT` whose columns are all of types the driver knows
+//! (so a result never waits on a type lookup), whose `WHERE` is the
 //! filter tree rendered so that it selects exactly the rows the engine's
 //! two-valued evaluation would (the tree has no `NOT`, so a comparison
 //! touching `NULL`, unknown to SQL, excludes the row under `AND` and `OR`
@@ -18,6 +18,8 @@
 use std::cell::Cell;
 use std::fmt::Write;
 
+use tokio_postgres::types::Type;
+
 use crate::model::{
     Catalog, ComparisonOperator, Condition, DbColumn, DbTable, MultiTableReadQuery, Order,
     SingleTableReadQuery, TableName, Value, ValueType, Where,
@@ -32,7 +34,7 @@ pub fn select_sql(query: &SingleTableReadQuery, table: &DbTable) -> String {
         if index > 0 {
             sql.push_str(", ");
         }
-        sql.push_str(&select_expr(column.as_str()));
+        sql.push_str(&select_expr(&table.columns[*column]));
     }
     let _ = write!(
         sql,
@@ -49,7 +51,13 @@ pub fn select_sql(query: &SingleTableReadQuery, table: &DbTable) -> String {
                     Order::ASC => "ASC NULLS LAST",
                     Order::DESC => "DESC NULLS FIRST",
                 };
-                format!("{} {direction}", quote_ident(clause.column.as_str()))
+                // Qualified, so it names the table's column and never an
+                // output column that happens to be called the same.
+                format!(
+                    "{}.{} {direction}",
+                    quote_table(query.table.as_str()),
+                    quote_ident(clause.column.as_str())
+                )
             })
             .collect();
         let _ = write!(
@@ -268,10 +276,27 @@ pub fn cast_of(declared: &ValueType) -> &'static str {
     }
 }
 
-/// The SQL reading one column: the bare column, its value read in
-/// Postgres's binary format and decoded by its type.
-pub fn select_expr(column: &str) -> String {
-    quote_ident(column)
+/// Whether [`select_expr`] reads `column` in an envelope: its type is not
+/// one the driver has built in (an enum, an extension type, a composite,
+/// an array of one), or is not known at all (a column declared by hand).
+/// A domain carries its base type's OID, which is how Postgres describes
+/// it in a result.
+pub fn enveloped(column: &DbColumn) -> bool {
+    Type::from_oid(column.type_oid).is_none()
+}
+
+/// The SQL reading one column, its value in Postgres's binary format: the
+/// bare column, or, for a type the driver would have to look up, the
+/// column as the only field of a record sent as `bytea`. The record holds
+/// the same bytes the bare column would have been sent as, opened by
+/// [`super::binary::open_envelope`].
+pub fn select_expr(column: &DbColumn) -> String {
+    let name = quote_ident(column.name.as_str());
+    if enveloped(column) {
+        format!("pg_catalog.record_send(ROW({name}))")
+    } else {
+        name
+    }
 }
 
 /// A column as the SQL its conditions compare it by: the bare column
@@ -585,6 +610,37 @@ mod tests {
         sql[sql.find(" WHERE ").expect("a WHERE") + 7..].to_owned()
     }
 
+    /// A column is read bare when the driver knows its type (a domain by
+    /// its base, so over a built-in scalar or array too) and in an
+    /// envelope when it would have to look the type up.
+    #[test]
+    fn only_a_type_the_driver_must_look_up_is_enveloped() {
+        let column = |r#type, type_oid| DbColumn::new("c", r#type).with_type_oid(type_oid);
+        let list = || ValueType::List(Box::new(ValueType::String));
+        for known in [
+            column(ValueType::Int, 23),
+            column(ValueType::String, 25),
+            column(ValueType::Int, 20).with_is_domain(true),
+            column(list(), 1009).with_is_domain(true),
+            column(ValueType::Raw, 3614),
+        ] {
+            assert_eq!(select_expr(&known), "\"c\"", "{known:?}");
+        }
+        for looked_up in [
+            column(ValueType::String, 16_483),
+            column(ValueType::String, 16_483).with_is_domain(true),
+            column(list(), 16_484),
+            column(ValueType::Raw, 16_485),
+            column(ValueType::Int, 0),
+        ] {
+            assert_eq!(
+                select_expr(&looked_up),
+                "pg_catalog.record_send(ROW(\"c\"))",
+                "{looked_up:?}"
+            );
+        }
+    }
+
     /// A composite key renders as a row constructor compared whole: its
     /// `IN` lists the set's pairs as tuples, each component typed by its
     /// own column; `=` compares one tuple, `<>` and `NOT IN` compare one
@@ -804,7 +860,7 @@ mod tests {
         );
         assert_eq!(
             select_sql(&query, &tickets()),
-            "SELECT \"id\", \"points\", \"status\" FROM \"public\".\"tickets\" WHERE (\"status\" = 'it''s open' AND \"points\" >= 8)"
+            "SELECT pg_catalog.record_send(ROW(\"id\")), pg_catalog.record_send(ROW(\"points\")), pg_catalog.record_send(ROW(\"status\")) FROM \"public\".\"tickets\" WHERE (\"status\" = 'it''s open' AND \"points\" >= 8)"
         );
     }
 
@@ -1114,7 +1170,7 @@ mod tests {
         );
         assert!(sql.contains(" OR FALSE OR FALSE OR FALSE)"), "{sql}");
         assert!(
-            sql.ends_with("ORDER BY \"points\" DESC NULLS FIRST LIMIT 5"),
+            sql.ends_with("ORDER BY \"public\".\"tickets\".\"points\" DESC NULLS FIRST LIMIT 5"),
             "{sql}"
         );
     }
@@ -1129,9 +1185,9 @@ mod tests {
             "form_entity_values",
             ["id"],
             vec![
-                DbColumn::new("id", ValueType::String),
-                DbColumn::new("fieldId", ValueType::String),
-                DbColumn::new("actualFieldValue", ValueType::Json),
+                DbColumn::new("id", ValueType::String).with_type_oid(25),
+                DbColumn::new("fieldId", ValueType::String).with_type_oid(25),
+                DbColumn::new("actualFieldValue", ValueType::Json).with_type_oid(114),
             ],
         );
         let query = SingleTableReadQuery::new(

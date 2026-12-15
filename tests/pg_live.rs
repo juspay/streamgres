@@ -2892,10 +2892,138 @@ fn a_fresh_connection_reads_a_large_known_domain_without_prepare() {
     });
 }
 
+/// Types the driver does not know (an enum, an array of one, a domain over
+/// one, an extension type, a composite) are read without preparing a
+/// statement: a transaction-pooling PgBouncer may run a prepared statement
+/// on another backend than the one that has it. The connection holds none
+/// afterwards and goes back to the pool. When STREAMGRES_READ_PG_DSN is
+/// set, the same reads are sent through that endpoint.
+#[test]
+fn a_type_the_driver_does_not_know_is_read_without_preparing() {
+    let Some(dsn) = dsn() else { return };
+    let read_dsn = std::env::var("STREAMGRES_READ_PG_DSN").ok();
+    block_on(async {
+        let table = "live_unprepared.probe";
+        let publication = "xyne_sync_live_unprepared_pub";
+        let client = admin(&dsn).await;
+        client
+            .batch_execute(&format!(
+                "DROP SCHEMA IF EXISTS live_unprepared CASCADE;
+                 CREATE SCHEMA live_unprepared;
+                 CREATE EXTENSION IF NOT EXISTS hstore;
+                 CREATE TYPE live_unprepared.mood AS ENUM ('calm', 'busy');
+                 CREATE DOMAIN live_unprepared.felt AS live_unprepared.mood;
+                 CREATE TYPE live_unprepared.spot AS (x int4, y text);
+                 CREATE TABLE {table} (
+                   id int8 PRIMARY KEY, mood live_unprepared.mood, felt live_unprepared.felt,
+                   moods live_unprepared.mood[], hst hstore, spot live_unprepared.spot);
+                 INSERT INTO {table} VALUES
+                   (1, 'busy', 'calm', '{{calm,NULL,busy}}', 'a=>1', '(7,z)'),
+                   (2, 'calm', 'busy', '{{}}', '', '(,)'),
+                   (3, NULL, NULL, NULL, NULL, NULL);
+                 DROP PUBLICATION IF EXISTS {publication};
+                 CREATE PUBLICATION {publication} FOR TABLES IN SCHEMA live_unprepared
+                   WITH (publish_via_partition_root = true);"
+            ))
+            .await
+            .expect("create types and table");
+        let catalog = streamgres::sync::pg::catalog::load_catalog(
+            &client,
+            publication,
+            &["live_unprepared".to_owned()],
+        )
+        .await
+        .expect("catalog")
+        .0;
+        let storage = PgStorage::connect_configured_with_read_config(
+            dsn.parse().expect("direct DSN"),
+            read_dsn.as_deref().unwrap_or(&dsn).parse().expect("read DSN"),
+            Arc::new(catalog),
+            tokio::runtime::Handle::current(),
+        )
+        .await
+        .expect("connect");
+        storage.advance(storage.first_position());
+        // Ordered by the enum, whose order is its labels' declared one
+        // ('calm' before 'busy'), not the alphabet's.
+        let by_mood = SingleTableReadQuery::new(
+            table,
+            Where::AND(vec![]),
+            OrderBy::new("mood", Order::ASC),
+            3,
+        );
+        const BACKEND: &str =
+            "SELECT pg_backend_pid(), (SELECT count(*) FROM pg_prepared_statements)";
+        let backend = async || {
+            let rows = storage.simple_query(BACKEND).await.expect("the backend");
+            (rows[0].get(0).map(str::to_owned), rows[0].get(1).map(str::to_owned))
+        };
+        let before = backend().await;
+        for _ in 0..8 {
+            let (one, other) = tokio::join!(storage.select(&by_mood), storage.select(&by_mood));
+            for read in [one, other] {
+                let read = read.expect("the read is served");
+                let column = |name: &str| -> Vec<Value> {
+                    read.rows
+                        .iter()
+                        .map(|(_, row)| row.data.get(name).cloned().unwrap_or(Value::Null))
+                        .collect()
+                };
+                assert_eq!(column("id"), [Value::Int(2), Value::Int(1), Value::Int(3)]);
+                assert_eq!(column("mood"), [Value::from("calm"), Value::from("busy"), Value::Null]);
+                assert_eq!(column("felt"), [Value::from("busy"), Value::from("calm"), Value::Null]);
+                assert_eq!(
+                    column("moods"),
+                    [
+                        Value::List(vec![]),
+                        Value::List(vec![Value::from("calm"), Value::Null, Value::from("busy")]),
+                        Value::Null,
+                    ]
+                );
+                for (name, sql) in [("hst", "hstore_send(hst)"), ("spot", "record_send(spot)")] {
+                    let sent: Vec<Option<Vec<u8>>> = client
+                        .query(&format!("SELECT {sql} FROM {table} ORDER BY mood"), &[])
+                        .await
+                        .expect("the bytes Postgres sends")
+                        .iter()
+                        .map(|row| row.get(0))
+                        .collect();
+                    let kept: Vec<Option<Vec<u8>>> = column(name)
+                        .iter()
+                        .map(|value| match value {
+                            Value::Raw(raw) => Some(raw.bytes.to_vec()),
+                            Value::Null => None,
+                            other => panic!("{name} is raw, not {other:?}"),
+                        })
+                        .collect();
+                    assert_eq!(kept, sent, "{name}");
+                }
+            }
+        }
+        // A pooler picks the backend, so only a direct connection can tell.
+        if read_dsn.is_none() {
+            storage.select(&by_mood).await.expect("a read alone");
+            let after = backend().await;
+            assert_eq!(after.1.as_deref(), Some("0"), "nothing was prepared");
+            storage.select(&by_mood).await.expect("a read alone");
+            assert_eq!(backend().await, after, "the read's connection is used again");
+            assert_eq!(before.1.as_deref(), Some("0"));
+        }
+
+        drop(storage);
+        let _ = client
+            .batch_execute(&format!(
+                "DROP PUBLICATION IF EXISTS {publication};
+                 DROP SCHEMA IF EXISTS live_unprepared CASCADE;"
+            ))
+            .await;
+    });
+}
+
 /// A large result containing a custom type must not stall on a fresh
-/// connection: `query_typed_raw` resolves unknown OIDs mid-stream, and
-/// the typeinfo lookup can queue behind the undrained result, deadlocking
-/// the read. Preparing before streaming avoids the stall.
+/// connection: looking its type up mid-stream can queue behind the
+/// undrained result, deadlocking the read. The `SELECT` reads such a
+/// column in an envelope of a type the driver knows, so nothing is looked up.
 #[test]
 fn a_fresh_connection_reads_a_large_enum_result_without_stalling() {
     let Some(dsn) = dsn() else { return };
