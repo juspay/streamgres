@@ -1,33 +1,10 @@
-//! The query model: read (subscription) queries, write queries, and the
-//! predicate tree (`Where` / `Condition`) shared by both.
-//!
-//! This is deliberately the engine's own representation rather than raw SQL
-//! strings: predicates must be inspectable (to index them) and comparable
-//! (to route writes), neither of which text allows. The SQL parser
-//! (`crate::parser`) produces these types from query text.
+//! The engine's own query model, inspectable and comparable so writes can be indexed and routed, which SQL text cannot be.
 
 use super::frame::{DataFrameKey, DataFrameRow};
 use super::schema::{ColumnName, TableName};
 use super::value::Value;
 
-/// A subscription query: `SELECT * FROM table WHERE … ORDER BY … LIMIT …`.
-///
-/// `Eq` + `Hash` let structurally identical queries be compared and deduped
-/// — registration uses this to serve an identical already-registered query
-/// straight from the shared frame instead of re-running it; the IVM
-/// forward index itself is keyed by subscription uuid.
-///
-/// - `table`: table name, resolved against the [`super::schema::Catalog`].
-/// - `filter`: the `WHERE` predicate tree.
-/// - `order_by`: the `ORDER BY` clause, one or more columns compared in
-///   turn; the parser defaults it to the first declared pkey column,
-///   ascending.
-/// - `limit`: the `LIMIT` row cap; `u32::MAX` is the parser's spelling of
-///   "no limit".
-///
-/// `order_by` and `limit` take part in the structural equality that twin
-/// sharing matches on, so programmatic queries must reproduce the parser's
-/// conventions exactly to share materialization with parsed ones.
+/// One table's query, compared structurally so identical queries share their rows; its order and limit are part of that identity.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SingleTableReadQuery {
     pub table: TableName,
@@ -36,10 +13,7 @@ pub struct SingleTableReadQuery {
     pub limit: u32,
 }
 
-/// The engine's handle for one registered subscription: a `u64` handed out
-/// by `register_query`, unique for the life of the engine and never reused.
-/// The layer above the engine (the transport) maps a client's own
-/// subscription ids to it; the engine never sees client ids.
+/// The handle for one registered subscription, unique and never reused for the life of the engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SubId(pub u64);
 
@@ -50,61 +24,14 @@ impl std::fmt::Display for SubId {
     }
 }
 
-/// Which side of a join edge drives it: whose held rows decide the join
-/// values that are *referenced*. The other side, the driven one, holds
-/// only rows matching a referenced value (its filter carries
-/// `driven_column IN <referenced values>`), so it is never read whole.
-///
-/// - `Main`: the enclosing node's rows pick the sub rows (the client's
-///   `related`, a LEFT join, and an inner join evaluated from the parent).
-/// - `Sub`: the sub rows pick the enclosing node's rows (a RIGHT join, and
-///   an inner join evaluated from the child, `whereExists` as
-///   translated).
+/// Which side of a join edge picks the join values, the other side holding only rows that match one of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Driver {
     Main,
     Sub,
 }
 
-/// One join edge of a [`MultiTableReadQuery`]: rows of `sub`'s main table
-/// attach to rows of the enclosing node where
-/// `sub.<sub_table_column> = enclosing.<main_table_column>`.
-///
-/// `sub` is a full multi-table query, so a leaf is a node whose `joins`
-/// are empty and nesting costs nothing. Two flags spell the edge out:
-///
-/// - `driver`: which side's rows decide the referenced join values; the
-///   other side holds only rows matching one of them.
-/// - `is_inner`: whether the driver's rows need a match to be shown. An
-///   outer edge keeps them (the other side being null is fine for the
-///   driver's row); an inner edge shows a driver row only while a driven
-///   row carries its join value.
-///
-/// | `driver` | `is_inner` | Reads as | Meaning |
-/// |---|---|---|---|
-/// | `Main` | `false` | LEFT | main rows stand; sub rows exist for referenced values and are shown under a shown main row |
-/// | `Sub` | `false` | RIGHT | sub rows stand; main rows exist only for values some sub row carries |
-/// | `Sub` | `true` | INNER, from the sub | main rows exist only for values some sub row carries; sub rows shown under a shown main row |
-/// | `Main` | `true` | INNER, from the main | sub rows exist for referenced values; a main row is shown only while a sub row matches it |
-///
-/// The two inner forms show the client the same rows and differ only in
-/// which side is read whole, which is the choice a planner makes by
-/// flipping `driver`; nothing else in the tree moves when it does. An
-/// inner edge's test may be placed anywhere in the enclosing node's
-/// `WHERE` through a [`ComparisonOperator::Exists`] leaf naming it;
-/// unnamed, it is conjoined. Below the root, the sub node of an edge the
-/// main drives may carry an `order_by` / `limit` of its own: it is a
-/// window **per enclosing row**, the best *n* sub rows for each value the
-/// enclosing rows reference (`related` with a limit, in the client's terms). A
-/// sub node that drives its edge is read whole, so its limit is an
-/// ordinary window on that node. A `NULL` (or missing) join value never
-/// matches, consistent with the engine's NULL semantics.
-///
-/// An edge on several columns at once names a composite key on each side
-/// ([`ColumnName::composite`]): `(org, id)` against `(org, ticket)`. The
-/// join value is then the pair, computed from each row where the layer
-/// reads a join value ([`ColumnName::of`]), so a row matches only when
-/// every column agrees, and a `NULL` in any of them matches nothing.
+/// One join edge, its driver and whether it is inner deciding which rows are shown; the four combinations are described in docs/design.md.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Join {
     pub sub: MultiTableReadQuery,
@@ -115,9 +42,7 @@ pub struct Join {
 }
 
 impl Join {
-    /// Builds an edge attaching `sub` on
-    /// `enclosing.<main_table_column> = sub.<sub_table_column>`, driven
-    /// by `driver`, inner or outer.
+    /// An edge attaching `sub` where its column equals the enclosing node's, with the given driver and kind.
     pub fn new(
         sub: MultiTableReadQuery,
         main_table_column: impl Into<ColumnName>,
@@ -159,8 +84,7 @@ impl Join {
         Join::new(sub, main_table_column, sub_table_column, Driver::Sub, false)
     }
 
-    /// An INNER edge evaluated from the sub: the sub rows drive and are
-    /// shown only under a shown main row (`whereExists`).
+    /// An inner edge whose sub rows drive, shown only under a shown main row.
     #[cfg(feature = "internals")]
     pub fn inner(
         sub: MultiTableReadQuery,
@@ -170,8 +94,7 @@ impl Join {
         Join::new(sub, main_table_column, sub_table_column, Driver::Sub, true)
     }
 
-    /// An INNER edge evaluated from the main: the main rows drive and are
-    /// shown only while a sub row matches them.
+    /// An inner edge whose main rows drive, shown only while a sub row matches them.
     pub fn inner_from_main(
         sub: MultiTableReadQuery,
         main_table_column: impl Into<ColumnName>,
@@ -187,19 +110,7 @@ impl Join {
     }
 }
 
-/// How a node with a `LIMIT` that drives an inner edge — a page whose
-/// rows the edge admits or rejects — is read. The server always reads a
-/// page `Batched`, whatever its count (the planner leaves the value as
-/// translated); `Whole` is the engine's to support for trees built by
-/// hand. For every other node the value has no effect.
-///
-/// - `Whole`: every row the node's filter matches is read in one go and
-///   held; the `LIMIT` is applied in memory. The rows the edge rejects
-///   stay held, so the driven side keeps its `IN` restriction exactly.
-/// - `Batched`: the window is read in batches that double from one round
-///   to the next; the rows the edge rejects are dropped, and the driven
-///   side routes on its own filter, looking the driver up when a write
-///   concerns a dropped row.
+/// How a page that drives an inner edge is read: whole, or in doubling batches that drop the rows the edge rejects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PageRead {
     Whole,
@@ -207,14 +118,7 @@ pub enum PageRead {
     Batched,
 }
 
-/// A multi-table subscription: a tree whose every node is a single-table
-/// query and every edge a [`Join`]. The root is the query the client
-/// subscribed to; its `order_by` / `limit` apply to the root's rows. A
-/// node's parts are numbered by the position of their edge in `joins`.
-/// `page` says how the node is read when it is a page that drives an
-/// inner edge ([`PageRead`]). Structurally identical trees compare equal,
-/// the basis of sharing; two trees that differ only in an edge's `driver`
-/// or a node's `page` are two trees.
+/// A tree of single-table queries joined by edges, where trees differing in any driver or page are different trees.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MultiTableReadQuery {
     pub main_table: SingleTableReadQuery,
@@ -250,8 +154,7 @@ impl MultiTableReadQuery {
         Some(node)
     }
 
-    /// The positions in `joins` of the node's inner edges, in order: what
-    /// an `EXISTS` leaf's index counts through.
+    /// The positions of the node's inner edges, which an `EXISTS` leaf's index counts through.
     pub fn inner_positions(&self) -> impl Iterator<Item = usize> + '_ {
         self.joins
             .iter()
@@ -260,15 +163,12 @@ impl MultiTableReadQuery {
             .map(|(position, _)| position)
     }
 
-    /// The node's `index`-th inner edge: the one an `EXISTS` leaf with
-    /// that index names.
+    /// The node's `index`-th inner edge, the one an `EXISTS` leaf with that index names.
     pub fn inner_join(&self, index: usize) -> Option<&Join> {
         self.joins.iter().filter(|join| join.is_inner).nth(index)
     }
 
-    /// Every table of the tree, the node's own first and then each sub's
-    /// in join order, depth first; a table used by two nodes is listed
-    /// twice.
+    /// Every table of the tree, depth first, a table used twice listed twice.
     pub fn tables(&self) -> Vec<&TableName> {
         let mut out = vec![&self.main_table.table];
         for join in &self.joins {
@@ -278,11 +178,7 @@ impl MultiTableReadQuery {
     }
 }
 
-/// A write against a table — exactly one of insert / update / delete.
-///
-/// Writes speak the same vocabulary as the operations the engine emits: the
-/// affected row is identified by a [`DataFrameKey`] and its new image
-/// carried as a [`DataFrameRow`] — there is no separate record type.
+/// A write to one table, identified by key with its new image, in the same vocabulary as the changes the engine emits.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WriteQuery {
     Update(UpdateQuery),
@@ -290,19 +186,7 @@ pub enum WriteQuery {
     Insert(InsertQuery),
 }
 
-/// Update the row identified by `pkey_value`.
-///
-/// v1 constraint: `record` must carry the **complete new row image** —
-/// every column, primary-key columns included, never just the changed
-/// ones. Predicates are evaluated against it, so a partial image would
-/// silently mis-evaluate conditions on omitted columns. The one exception:
-/// a column the change feed reports unchanged (a large value the update
-/// did not touch) may be absent, in an image marked partial
-/// ([`crate::model::RowData::partial`]). The engine completes it from the
-/// image it holds when it holds the row, a read being brought up
-/// completes it from the read's image, and a row with no whole image at
-/// hand is read again by primary key before anyone is sent it. General
-/// partial updates (any column left out) are not supported.
+/// An update carrying the whole new image, except columns the feed left out as unchanged, which the engine fills from what it holds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateQuery {
     pub table: TableName,
@@ -310,17 +194,14 @@ pub struct UpdateQuery {
     pub record: DataFrameRow,
 }
 
-/// Delete the row identified by `pkey_value`. Carries no row data — only
-/// identity — so it can never move a row *into* a result set, only out.
+/// A delete carrying only identity, so it can only move a row out of a result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeleteQuery {
     pub table: TableName,
     pub pkey_value: DataFrameKey,
 }
 
-/// Insert a new row (upsert semantics in v1: inserting an existing key
-/// replaces the row). `record` carries the complete row image — every
-/// column, primary-key columns included.
+/// An insert carrying the whole row, replacing any row with the same key.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InsertQuery {
     pub table: TableName,
@@ -328,9 +209,7 @@ pub struct InsertQuery {
     pub record: DataFrameRow,
 }
 
-/// A leaf predicate: `column <op> value`.
-///
-/// This is the key of the IVM reverse index, hence `Eq` + `Hash`.
+/// A leaf predicate `column <op> value`, the key of the routing index.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Condition {
     pub column: ColumnName,
@@ -346,8 +225,7 @@ impl PartialOrd for Condition {
 }
 
 impl Ord for Condition {
-    /// The canonical order of conditions inside a [`Disjunct`]: by column,
-    /// then operator, then [`Value::canonical_cmp`]; consistent with `Eq`.
+    /// The canonical order of conditions in a disjunct, consistent with equality.
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.column
             .cmp(&other.column)
@@ -356,13 +234,7 @@ impl Ord for Condition {
     }
 }
 
-/// A predicate tree of [`Condition`]s combined with `AND` / `OR`.
-///
-/// `AND(vec![])` is vacuously true (a query with no filter — a full-table
-/// subscription); `OR(vec![])` is vacuously false, matching SQL conventions.
-///
-/// This is the *raw* shape, exactly as the user's query states it. The
-/// engine routes on the derived DNF shape instead — see [`Where::to_dnf`].
+/// A predicate tree as the query states it, where an empty `AND` is true and an empty `OR` is false; the engine routes on its DNF.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Where {
     Condition(Condition),
@@ -370,24 +242,14 @@ pub enum Where {
     Or(Vec<Where>),
 }
 
-/// One conjunctive clause of a DNF-normalized filter: the disjunct matches a
-/// row iff **every** condition in it matches. A disjunct with no conditions
-/// is vacuously true.
-///
-/// A full filter in DNF is an OR of disjuncts — represented simply as
-/// `Vec<Disjunct>`, where the empty vec is vacuously false (`OR` of
-/// nothing). Produced by [`Where::to_dnf`]; the IVM indexes and counts these
-/// rather than walking `Where` trees per write.
+/// One `AND` clause of a filter in disjunctive normal form, matching a row when every condition does.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Disjunct {
     pub conditions: Vec<Condition>,
 }
 
 impl Disjunct {
-    /// A disjunct from its conditions in **canonical form**: duplicates
-    /// removed and the rest sorted by [`Condition`]'s order, so two filters
-    /// naming the same conditions in any order produce equal disjuncts and
-    /// share one counter in the routing index.
+    /// A disjunct in canonical form, deduplicated and sorted, so the same conditions in any order share one routing counter.
     pub fn new(mut conditions: Vec<Condition>) -> Self {
         conditions.sort();
         conditions.dedup();
@@ -395,25 +257,7 @@ impl Disjunct {
     }
 }
 
-/// The comparison operator of a leaf [`Condition`]: equality, ordering,
-/// set-membership and null tests. Negation lives here (`NEQ`, `NOT_IN`,
-/// `IS_NOT`) — the [`Where`] tree has no `NOT` node.
-///
-/// `IS` and `IS_NOT` are SQL's `IS [NOT] NULL`: the operand must be
-/// `Null` (the parser accepts nothing else after `IS`); with any other
-/// operand the condition follows the convention of `= NULL` and is simply
-/// never true. `IS` holds for a `NULL` or absent column, `IS_NOT` for a
-/// present, non-`NULL` one.
-///
-/// `EXISTS` is the existence test of a multi-table query, placed where the
-/// author wants it in the tree: `column EXISTS Int(i)` names the node's
-/// `i`-th inner edge (counting the edges with `is_inner` set, in the order
-/// of `joins`; the count is unchanged by which side drives), whose
-/// `main_table_column` must be `column`. At registration the join layer
-/// honors it by the edge's driver: bound in place into `column IN <set>`,
-/// the set of join values the sub currently produces, when the sub drives;
-/// evaluated as "a sub row matches this row" when the main drives. Unbound,
-/// or with any other operand, it is never true.
+/// A leaf's operator, negations included, so the tree needs no `NOT`; `EXISTS` names the node's inner edge by its index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ComparisonOperator {
     Eq,
@@ -429,8 +273,7 @@ pub enum ComparisonOperator {
     Exists,
 }
 
-/// One `column ASC|DESC` of an `ORDER BY`; a query's clause is a list of
-/// these, later columns breaking the earlier ones' ties.
+/// One column and direction of an `ORDER BY`, later ones breaking earlier ties.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OrderBy {
     pub column: ColumnName,
@@ -488,8 +331,7 @@ impl Where {
         Where::condition(column, ComparisonOperator::IsNot, Value::Null)
     }
 
-    /// The existence test of the node's `index`-th inner edge, on the
-    /// node's join column `column`; see [`ComparisonOperator::Exists`].
+    /// The existence test of the node's `index`-th inner edge on its join column.
     #[cfg(feature = "internals")]
     pub fn exists(column: impl Into<ColumnName>, index: usize) -> Self {
         Where::condition(column, ComparisonOperator::Exists, Value::Int(index as i64))
@@ -502,10 +344,7 @@ impl Where {
             .any(|leaf| leaf == condition)
     }
 
-    /// Whether the tree requires `condition`: the leaf stands on a path
-    /// of `AND`s from the root, so no row satisfies the tree without it.
-    /// A leaf only found under an `OR` is not required (another branch
-    /// may hold instead).
+    /// Whether `condition` stands on a path of `AND`s from the root, so no row satisfies the tree without it.
     pub fn requires(&self, condition: &Condition) -> bool {
         match self {
             Where::Condition(leaf) => leaf == condition,
@@ -514,22 +353,14 @@ impl Where {
         }
     }
 
-    /// All leaf [`Condition`]s of the tree, in depth-first order — the raw
-    /// syntactic leaves, duplicates and dead branches included.
-    ///
-    /// Note this is *not* what drives routing: the IVM indexes the
-    /// [`Where::to_dnf`] disjunct conditions instead, which collapse
-    /// duplicates and drop conditions in unsatisfiable branches (for
-    /// `a = 1 AND FALSE`, this returns `a = 1` while the DNF is empty and
-    /// nothing gets indexed).
+    /// Every leaf as written, depth first, duplicates and dead branches included, unlike the DNF the engine routes on.
     pub fn leaf_conditions(&self) -> Vec<&Condition> {
         let mut out = Vec::new();
         self.collect_leaves(&mut out);
         out
     }
 
-    /// Recursive worker for [`Where::leaf_conditions`]: pushes every leaf of
-    /// this subtree onto `out` in depth-first order.
+    /// Pushes every leaf of this subtree onto `out` in depth-first order.
     fn collect_leaves<'a>(&'a self, out: &mut Vec<&'a Condition>) {
         match self {
             Where::Condition(c) => out.push(c),
@@ -541,9 +372,7 @@ impl Where {
         }
     }
 
-    /// Replace every leaf equal to `old` with `new`, in place — the seam
-    /// for editing one condition's value list (a join's `IN`) without
-    /// rebuilding the tree.
+    /// Replaces every leaf equal to `old` with `new` in place, to edit a join's `IN` list without rebuilding the tree.
     pub fn replace_condition(&mut self, old: &Condition, new: &Condition) {
         match self {
             Where::Condition(condition) => {
@@ -559,9 +388,7 @@ impl Where {
         }
     }
 
-    /// The tree with every leaf `is_true` accepts taken as true: an `OR`
-    /// holding one is true, a clause that became true drops out of its
-    /// `AND`, and a tree that is nothing but true is the empty `AND`.
+    /// The tree with every leaf `is_true` accepts taken as true, simplified.
     pub fn assuming_true(&self, is_true: &dyn Fn(&Condition) -> bool) -> Where {
         self.assume(is_true)
             .unwrap_or_else(|| Where::And(Vec::new()))
@@ -590,27 +417,7 @@ impl Where {
         }
     }
 
-    /// Normalize to disjunctive normal form: an OR of [`Disjunct`]s (each an
-    /// AND of leaf conditions), logically equivalent to this tree.
-    ///
-    /// There is no `NOT` node in `Where` (negation lives inside leaf
-    /// operators like `NEQ` / `NOT_IN`), so this is plain distribution of
-    /// AND over OR. Identities fall out naturally: `AND(vec![])` becomes one
-    /// empty disjunct (always true), `OR(vec![])` becomes zero disjuncts
-    /// (never true), and a duplicated condition within one disjunct is
-    /// collapsed so each disjunct's length is its exact match requirement.
-    ///
-    /// The result can be exponential in the alternation depth of the tree —
-    /// `(a1 OR b1) AND … AND (an OR bn)` yields `2^n` disjuncts. Typical
-    /// subscription filters (ANDs with small OR/IN sprinkles) stay tiny;
-    /// a size cap with a tree-evaluation fallback is deliberately deferred
-    /// until real workloads show the need.
-    /// Every disjunct comes out in canonical form ([`Disjunct::new`]), so
-    /// condition order in the source filter never affects identity.
-    ///
-    /// The `AND` arm folds the cross product starting from TRUE (one empty
-    /// disjunct); an always-false child empties the accumulator, making the
-    /// whole AND false.
+    /// The tree in disjunctive normal form, which can grow exponentially with nested `OR`s but stays tiny for real filters.
     pub fn to_dnf(&self) -> Vec<Disjunct> {
         match self {
             Where::Condition(condition) => vec![Disjunct::new(vec![condition.clone()])],
@@ -646,8 +453,7 @@ impl OrderBy {
 }
 
 impl SingleTableReadQuery {
-    /// Builds a subscription query from its four clauses; `order_by`
-    /// takes one [`OrderBy`] or a list of them.
+    /// A query from its four clauses, `order_by` taking one [`OrderBy`] or a list.
     pub fn new(
         table: impl Into<TableName>,
         filter: Where,
@@ -682,13 +488,7 @@ impl WriteQuery {
         }
     }
 
-    /// The complete row image *after* this write — the record exactly as
-    /// carried, which must hold every column, primary-key columns included
-    /// (see [`UpdateQuery`]); nothing is merged in here. `None` for
-    /// deletes, which carry no row data.
-    ///
-    /// Predicates are evaluated against this image, so a record missing a
-    /// column would silently mis-evaluate conditions on it.
+    /// The whole image after this write, which predicates are evaluated against, and `None` for a delete.
     pub fn new_row_image(&self) -> Option<&DataFrameRow> {
         match self {
             WriteQuery::Update(q) => Some(&q.record),

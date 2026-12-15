@@ -1,11 +1,4 @@
-//! Postgres `numeric`, held exactly as Postgres holds it: base-10000
-//! digits, the weight of the first digit, the sign and the display scale.
-//!
-//! Equality, ordering and hashing follow Postgres: they compare the value
-//! and ignore the scale (`1.5 = 1.50`), `NaN` equals `NaN` and sorts above
-//! every other value, and the infinities sort below and above every finite
-//! value. The scale is kept, so writing a value back out reproduces the
-//! digits Postgres sent.
+//! Postgres `numeric` held exactly as Postgres holds it, comparing by value while keeping the display scale.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -32,9 +25,7 @@ const MAX_SCALE: usize = 16_383;
 /// An exact `numeric` value.
 #[derive(Debug, Clone)]
 pub enum Numeric {
-    /// A finite value: `digits[i] * 10000^(weight - i)`, negated when
-    /// `negative`. `digits` has no leading or trailing zero digits, and is
-    /// empty for zero.
+    /// A finite value in base-10000 digits with the weight of the first, its digits stripped of leading and trailing zeros.
     Finite {
         negative: bool,
         weight: i16,
@@ -69,8 +60,7 @@ impl Numeric {
         }
     }
 
-    /// A finite value from its parts, with leading and trailing zero
-    /// digits stripped.
+    /// A finite value from its parts, with leading and trailing zero digits stripped.
     fn finite(negative: bool, weight: i16, scale: u16, digits: &[u16]) -> Self {
         let leading = digits.iter().take_while(|digit| **digit == 0).count();
         let rest = digits.get(leading..).unwrap_or_default();
@@ -157,10 +147,7 @@ impl Numeric {
         out
     }
 
-    /// Parses decimal text as Postgres's `numeric_in` does: an optional
-    /// sign, digits with an optional point, an optional exponent, or
-    /// `NaN` / `Infinity` / `-Infinity` in any case. The scale is the
-    /// number of digits after the point once the exponent is applied.
+    /// Parses decimal text the way Postgres's `numeric_in` does, exponents and the special values included.
     pub fn parse(text: &str) -> Result<Self, NumericError> {
         let text = text.trim();
         match text.to_ascii_lowercase().as_str() {
@@ -196,9 +183,7 @@ impl Numeric {
         {
             return Err(NumericError("not a decimal number"));
         }
-        // Postgres's largest exponent: a whole number may have far more
-        // digits than the scale limit allows after the point, so the weight
-        // is checked below as well.
+        // Postgres's largest exponent; the weight is checked separately, since a whole number can have more digits than the scale allows.
         const MAX_EXPONENT: i32 = 131_072;
         if !(-MAX_EXPONENT..=MAX_EXPONENT).contains(&exponent) {
             return Err(NumericError("exponent out of range"));
@@ -214,9 +199,7 @@ impl Numeric {
             .ok()
             .filter(|scale| usize::from(*scale) <= MAX_SCALE)
             .ok_or(NumericError("scale out of range"))?;
-        // The weight is taken from the first nonzero digit: leading zeros,
-        // however many, do not count toward it, and a value too large for
-        // the weight is refused rather than clamped.
+        // The weight comes from the first nonzero digit, and a value too large for it is refused rather than clamped.
         let leading = digits
             .iter()
             .position(|digit| *digit != 0)
@@ -234,8 +217,7 @@ impl Numeric {
         ))
     }
 
-    /// The value of decimal `digits` with the decimal point after the
-    /// first `point` of them (`point` may lie outside the digits).
+    /// The value of decimal `digits` with the point after the first `point` of them, which may lie outside the digits.
     fn from_decimal_digits(negative: bool, digits: &[u8], point: i64, scale: u16) -> Self {
         const WIDTH: i64 = 4;
         let width = WIDTH;
@@ -419,8 +401,7 @@ impl Hash for Numeric {
 }
 
 impl fmt::Display for Numeric {
-    /// The text `numeric_out` writes: every digit the scale asks for, no
-    /// exponent.
+    /// Writes every digit the scale asks for, as `numeric_out` does, never an exponent.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (negative, weight, scale, digits) = match self {
             Numeric::NaN => return f.write_str("NaN"),

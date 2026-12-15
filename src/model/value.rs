@@ -1,27 +1,11 @@
-//! Runtime values and their types.
-//!
-//! [`Value`] is the single dynamic value representation used everywhere in
-//! the engine: in query predicates, in write payloads, and in materialized
-//! rows. The engine keys hash maps by types that embed `Value` (the reverse
-//! index is keyed by `Condition`, the shared table frames by
-//! `DataFrameKey`), so `Value` must implement `Eq` and `Hash`. `f64` and `HashMap` do not
-//! provide those out of the box, hence the manual implementations in this
-//! file:
-//!
-//! - `Float`: `NaN == NaN` and `0.0 == -0.0`, hashed via canonicalized bits,
-//!   so equality and hashing stay consistent.
-//! - `Map`: equality is order-independent (as for any `HashMap`), so the
-//!   hash combines per-entry hashes with an order-independent fold.
+//! The one dynamic value used in filters, writes and rows, with equality and hashing that make it a sound map key.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
 
-/// A dynamically-typed database value.
-///
-/// `Int` is `i64` so Postgres `bigint` / `bigserial` identifiers fit
-/// natively (decided ahead of the Diesel connector).
+/// A dynamically typed database value, integers as `i64` so `bigint` keys fit.
 #[derive(Debug, Clone)]
 pub enum Value {
     Null,
@@ -56,9 +40,7 @@ pub enum ValueType {
     Timestamp,
     Day,
     Time,
-    /// A JSON document carried as its text, the form the engine keeps for
-    /// `json` and `jsonb` columns; the cell is a [`Value::String`] and the
-    /// transport writes it out as the JSON it holds.
+    /// A JSON document kept as the text Postgres sent.
     Json,
 }
 
@@ -68,14 +50,7 @@ impl Value {
         matches!(self, Value::Null)
     }
 
-    /// Ordering comparison backing the `GT` / `GTE` / `LT` / `LTE` operators.
-    ///
-    /// Values compare only within the same variant, except `Int` / `Float`
-    /// which coerce to `f64` (lossy above 2⁵³ — mixed-type comparisons of
-    /// such magnitudes may tie spuriously; same-variant comparisons are
-    /// always exact). Everything else — including anything involving
-    /// `Null` — returns `None`, which predicate evaluation treats as
-    /// "does not match" (SQL three-valued logic collapsed to `false`).
+    /// The ordering behind range operators, defined only within a type and between integers and floats; `NULL` orders with nothing.
     pub fn compare(&self, other: &Value) -> Option<Ordering> {
         use Value::*;
         match (self, other) {
@@ -93,9 +68,7 @@ impl Value {
         }
     }
 
-    /// Equality backing the `EQ` / `NEQ` / `IN` / `NOT_IN` operators:
-    /// strict equality plus `Int` / `Float` numeric coercion, so
-    /// `Int(5)` equals `Float(5.0)`.
+    /// The equality behind `=` and `IN`, where an integer equals the same float.
     pub fn loose_eq(&self, other: &Value) -> bool {
         match (self, other) {
             (Value::Int(_), Value::Float(_)) | (Value::Float(_), Value::Int(_)) => {
@@ -107,14 +80,7 @@ impl Value {
 }
 
 impl Value {
-    /// A total order over values consistent with [`Value::eq`] (equal values
-    /// compare `Equal`, different variants never do), used to keep the
-    /// conditions of a disjunct in one canonical sequence so that two
-    /// filters naming the same conditions in a different order normalize
-    /// to the same disjunct. Variants are ranked in declaration order; within
-    /// a variant the natural order applies, with every `NaN` treated as one
-    /// value and `-0.0` as `0.0`, lists compared lexicographically and maps
-    /// by their key-sorted entries.
+    /// A total order consistent with equality, which keeps a disjunct's conditions in one canonical sequence.
     pub fn canonical_cmp(&self, other: &Value) -> Ordering {
         use Value::*;
         fn rank(value: &Value) -> u8 {
@@ -163,19 +129,10 @@ impl Value {
     }
 }
 
-/// Floats up to this magnitude are exact integers, so an integral float
-/// within it equates to the integer under [`Value::equality_key`].
+/// The largest magnitude at which every float is an exact integer.
 const EXACT_INTEGER_LIMIT: f64 = 9_007_199_254_740_992.0;
 
-/// A shared, mutable set of values: the operand of a set-valued `IN`, the
-/// membership list of a join edge, held by the edge and referenced by the
-/// driven part's filter. Two `SharedSet`s are equal only when they are the
-/// same set (identity), which keeps a leaf's identity stable while its
-/// contents change and lets identical subscriptions share one edge.
-/// Members are stored by [`Value::equality_key`], so `Int(5)` and
-/// `Float(5.0)` are one member. The set is behind a lock so that a value
-/// holding one is `Send`: the engine thread alone mutates it, and the
-/// threads that render or serialize a query only read it.
+/// The shared set behind a join edge's `IN`, equal only to itself so a leaf keeps its identity while its members change.
 #[derive(Clone, Debug, Default)]
 pub struct SharedSet(Arc<RwLock<HashSet<Value>>>);
 
@@ -223,8 +180,7 @@ impl SharedSet {
         self.read().is_empty()
     }
 
-    /// The members for reading; a poisoned lock (a panic while writing)
-    /// is read through, since the set is only ever mutated whole.
+    /// The members for reading, read through a poisoned lock since the set is only ever changed whole.
     fn read(&self) -> std::sync::RwLockReadGuard<'_, HashSet<Value>> {
         self.0
             .read()
@@ -261,17 +217,12 @@ impl Hash for SharedSet {
 }
 
 impl Value {
-    /// The key under which a value takes part in equality tests: `None` for
-    /// `NULL` (which equals nothing), the integer for an integral float
-    /// within exact range (the coercion of [`Value::loose_eq`]), the value
-    /// itself otherwise. Two values are `loose_eq` iff their keys are equal,
-    /// which is what lets hash maps and sets stand in for equality tests.
+    /// The key a value is compared by for equality, so hash maps can stand in for `=`; `None` for `NULL`.
     pub fn equality_key(&self) -> Option<Value> {
         self.equality_key_ref().map(std::borrow::Cow::into_owned)
     }
 
-    /// [`Value::equality_key`] without a copy: the value itself borrowed
-    /// when it is its own key, an owned integer for an integral float.
+    /// [`Value::equality_key`] without a copy when the value is its own key.
     pub fn equality_key_ref(&self) -> Option<std::borrow::Cow<'_, Value>> {
         match self {
             Value::Null => None,
@@ -284,10 +235,7 @@ impl Value {
 }
 
 impl PartialEq for Value {
-    /// Strict, variant-exact equality (no `Int` / `Float` coercion — that is
-    /// [`Value::loose_eq`]). `Float` deviates from raw `f64` semantics by
-    /// treating `NaN == NaN` as true, keeping equality a proper equivalence
-    /// relation so `Value` can serve as a hash-map key.
+    /// Strict equality without integer and float coercion, where `NaN` equals `NaN` so values can be map keys.
     fn eq(&self, other: &Self) -> bool {
         use Value::*;
         match (self, other) {
@@ -310,8 +258,7 @@ impl PartialEq for Value {
 impl Eq for Value {}
 
 impl Hash for Value {
-    /// Hashes the variant discriminant plus a payload consistent with
-    /// [`Value::eq`]: floats go through `canonical_f64_bits`, so equal values always hash identically.
+    /// Hashes consistently with equality, every `NaN` and both zeros alike.
     fn hash<H: Hasher>(&self, state: &mut H) {
         use Value::*;
         std::mem::discriminant(self).hash(state);
@@ -331,9 +278,7 @@ impl Hash for Value {
     }
 }
 
-/// Bit pattern for hashing an `f64` such that all values that compare equal
-/// under [`Value::eq`] hash identically: every NaN collapses to one bit
-/// pattern, and `-0.0` collapses to `0.0`.
+/// One bit pattern for every `NaN` and for both zeros, so equal floats hash alike.
 fn canonical_f64_bits(f: f64) -> u64 {
     if f.is_nan() {
         f64::NAN.to_bits()
@@ -344,9 +289,7 @@ fn canonical_f64_bits(f: f64) -> u64 {
     }
 }
 
-/// The order-independent hash of `(key, value)` pairs: each pair hashed
-/// on its own, the results summed, so the same pairs in any order hash
-/// alike (a row key laid out on a schema and one built from a map agree).
+/// A hash of key and value pairs that ignores their order.
 pub(crate) fn unordered_pairs_hash<K: Hash, V: Hash>(pairs: impl Iterator<Item = (K, V)>) -> u64 {
     pairs
         .map(|(k, v)| {
@@ -373,8 +316,7 @@ impl From<String> for Value {
 }
 
 impl From<i32> for Value {
-    /// Widens an `i32` into [`Value::Int`] — a convenience for literals and
-    /// narrow ids.
+    /// Widens an `i32` into an integer value.
     fn from(i: i32) -> Self {
         Value::Int(i64::from(i))
     }

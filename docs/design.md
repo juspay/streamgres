@@ -38,6 +38,26 @@ Every query read through Streamgres becomes a live result in memory. Postgres's 
 - Memory answers only while it is within `max_lag` of where Postgres was a moment ago, sampled apart from the feed.
 - A write costs the queries it matches, not the number of queries kept.
 
+## Rows and changes
+
+- A row's identity is its primary key alone. Each table has one shared frame holding every row once, tagged with the queries that hold it.
+- A change to a query's rows is an add, carrying the new image, or a delete, carrying the removed image, since consumers need the values that left.
+- Changes to one key arrive in order: a row changing in place is a delete of the old image followed at once by an add of the new, and a row added and dropped within one step shows its add before its delete. Changes to different keys carry no order between them.
+- An update's image is whole, except columns Postgres left out as unchanged; the engine fills those from the image it holds, or reads the row again before anyone sees it.
+
+## Joins
+
+A query is a tree of single-table queries; each edge joins a child to its parent on equal keys. The edge's driver is the side whose rows pick the join values; the other side holds only rows matching one of them.
+
+| Driver | Inner | Reads as | Shown |
+|---|---|---|---|
+| Main | no | `LEFT JOIN` | every parent row, with the child rows matching it |
+| Sub | no | `RIGHT JOIN` | every child row, with the parent rows matching it |
+| Main | yes | `INNER JOIN` from the parent | parent rows while a child row matches them |
+| Sub | yes | `INNER JOIN` from the child | child rows under a shown parent, which they restrict |
+
+The parser builds every inner edge driven from the parent; the planner (`sync::plan`) then picks each inner edge's driver from Postgres's estimates. A page that drives an inner edge is read in batches that double, dropping the rows the edge rejects.
+
 ## Modules
 
 | Module | What it holds |

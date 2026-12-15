@@ -1,10 +1,4 @@
-//! A row image as the engine holds it: the table's column names once,
-//! shared by every row decoded from that table, and the values in that
-//! order. A row used to be a hash map per row (its own buckets, its own
-//! copy of every column name), which cost about ten times the data it
-//! carried; here a row is one allocation of values, and a column lookup
-//! is one small map probe on the shared schema. The API is the subset of
-//! a map's the engine uses, so a row still reads as a map.
+//! A row as one allocation of values over its table's shared column layout, about a tenth of a map per row.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -16,11 +10,7 @@ use super::ids::IdMap;
 use super::schema::ColumnName;
 use super::value::Value;
 
-/// The columns of a table's rows, in the order their values are stored,
-/// and the position of each name (under a fast hash: a column name is a
-/// catalog string, looked up once per condition per row); built once per
-/// table and shared. `partial` marks the schema of an image the change
-/// feed left columns out of (see [`RowData::partial`]).
+/// A table's column layout, built once and shared by every row, with `partial` marking an image the feed left columns out of.
 #[derive(Debug)]
 pub struct RowSchema {
     names: Box<[ColumnName]>,
@@ -29,8 +19,7 @@ pub struct RowSchema {
 }
 
 impl RowSchema {
-    /// A schema over `names` in that order (a name that repeats keeps
-    /// its first position).
+    /// A layout over `names` in that order, a repeated name keeping its first position.
     pub fn new(names: impl IntoIterator<Item = ColumnName>) -> Arc<Self> {
         Self::build(names, false)
     }
@@ -87,8 +76,7 @@ impl PartialEq for RowSchema {
 impl Eq for RowSchema {}
 
 impl RowData {
-    /// A row over `schema` with `values` in the schema's order; missing
-    /// trailing values are `NULL`, extra ones are dropped.
+    /// A row over `schema`, missing trailing values `NULL` and extra ones dropped.
     pub fn with_schema(schema: Arc<RowSchema>, values: Vec<Value>) -> Self {
         let mut values = values;
         values.resize(schema.len(), Value::Null);
@@ -98,25 +86,17 @@ impl RowData {
         }
     }
 
-    /// A row the change feed left columns out of: an update's new image
-    /// in which PostgreSQL sent a large value the update did not touch as
-    /// "unchanged" instead of the value. It holds every other column, over
-    /// a schema of its own as [`RowData::from`] lays it out, and is marked
-    /// so whoever holds it knows it is not the whole row
-    /// ([`RowData::is_partial`]).
+    /// A row the feed left large unchanged columns out of, marked so its holder knows it is not whole.
     pub fn partial(map: HashMap<ColumnName, Value>) -> Self {
         Self::laid_out(map, true)
     }
 
-    /// Whether the row lacks columns its table has, the feed having left
-    /// them out ([`RowData::partial`]); a row built on such a row's
-    /// schema is partial too.
+    /// Whether the row lacks columns its table has, because the feed left them out.
     pub fn is_partial(&self) -> bool {
         self.schema.partial
     }
 
-    /// `map` over a schema of its own, the columns in name order, marked
-    /// partial or not.
+    /// Lays `map` out over a schema of its own in name order.
     fn laid_out(map: HashMap<ColumnName, Value>, partial: bool) -> Self {
         let mut pairs: Vec<(ColumnName, Value)> = map.into_iter().collect();
         pairs.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
@@ -170,8 +150,7 @@ impl RowData {
     }
 
 
-    /// The row as an owned map, for the few places that build a new row
-    /// from an old one.
+    /// The row as an owned map, for the few places that build a new row from an old one.
     pub fn to_map(&self) -> HashMap<ColumnName, Value> {
         self.iter()
             .map(|(column, value)| (column.clone(), value.clone()))
@@ -180,16 +159,14 @@ impl RowData {
 }
 
 impl From<HashMap<ColumnName, Value>> for RowData {
-    /// A row over a schema of its own, the columns in name order, so two
-    /// rows built from equal maps compare equal and hash alike.
+    /// A row over a schema of its own in name order, so equal maps make equal rows.
     fn from(map: HashMap<ColumnName, Value>) -> Self {
         Self::laid_out(map, false)
     }
 }
 
 impl PartialEq for RowData {
-    /// Equal as maps: the same columns with the same values, whatever
-    /// the schemas' orders.
+    /// Equal as maps, whatever order the two schemas keep.
     fn eq(&self, other: &Self) -> bool {
         if Arc::ptr_eq(&self.schema, &other.schema) {
             return self.values == other.values;

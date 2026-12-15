@@ -1,22 +1,4 @@
-//! Row identities, row images, the delta operations shipped to clients,
-//! and the shared frame those deltas are computed against.
-//!
-//! Two layers live here. The **wire vocabulary** — [`DataFrameKey`] (which
-//! row), [`DataFrameRow`] (its image), [`DataFrameOperation`] (what
-//! happened to it) — is what crosses the boundary: clients only ever
-//! receive operations, never a frame. The **shared frame** —
-//! [`TableFrame`] of [`SharedRow`]s — is the engine's materialization: one
-//! frame per table, each row stored once and tagged with every
-//! subscription holding it; it never crosses the boundary.
-//!
-//! Inside the engine the operation stream's ordering contract is per key:
-//! operations on the same key are applied in stream order — a row changing
-//! in place is `Delete(old)` immediately followed by `Add(new)`, and a row
-//! admitted and then evicted within one step ships its `Add` before its
-//! `Delete`. Operations on different rows commute. What leaves the engine
-//! is the per-row fold of that stream (see `ivm::Delta`), where an
-//! in-place change has collapsed to the one `Add` a receiver applies as
-//! insert-or-replace.
+//! Row identities, row images, the changes made to them, and the one shared frame per table that holds each row once for every query.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -30,22 +12,7 @@ use super::row::RowSchema;
 use super::schema::ColumnName;
 use super::value::{Value, unordered_pairs_hash};
 
-/// The identity of a row: its primary-key values — deliberately nothing
-/// else.
-///
-/// The table is encoded by location (the engine keys its shared frames by
-/// table name), which queries hold the row is fan-out metadata kept beside
-/// the row (the engine's per-row subscriber tags), and which subscription
-/// an operation addresses rides in the envelope around the operation.
-/// Putting any of those into the key would either repeat them per row and
-/// per wire operation, or — for a query id — split one shared row into
-/// many identities and undo the sharing.
-///
-/// The values are immutable once built and shared: a clone is a reference
-/// count, so a key travels to every subscription and client of a row
-/// without being copied. The order-independent hash of the key's columns
-/// is computed once at construction and carried, so hashing a key is
-/// hashing one integer.
+/// A row's identity, its primary key values alone, so one shared row is never split into many and hashing it is hashing one integer.
 #[derive(Clone)]
 pub struct DataFrameKey {
     pub pkey_value: Arc<RowData>,
@@ -53,8 +20,7 @@ pub struct DataFrameKey {
 }
 
 impl DataFrameKey {
-    /// A key laid out on `schema` (a table's key columns, shared by every
-    /// row decoded from it) with `values` in that order.
+    /// A key laid out on `schema`, the table's shared key columns, with `values` in that order.
     pub fn with_schema(schema: Arc<RowSchema>, values: Vec<Value>) -> Self {
         let pkey_value = RowData::with_schema(schema, values);
         DataFrameKey {
@@ -65,8 +31,7 @@ impl DataFrameKey {
 }
 
 impl PartialEq for DataFrameKey {
-    /// Equal primary-key maps; the carried hash rejects most unequal
-    /// pairs without touching the maps.
+    /// Equal primary keys, with the carried hash rejecting most unequal pairs before the maps are compared.
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.pkey_value, &other.pkey_value)
             || (self.hash == other.hash && self.pkey_value == other.pkey_value)
@@ -102,13 +67,7 @@ impl From<HashMap<ColumnName, Value>> for DataFrameKey {
     }
 }
 
-/// One full row image. v1 has no column projection
-/// (`SingleTableReadQuery` selects whole rows), so this is the whole row.
-///
-/// The image is immutable once built and shared: a clone is a reference
-/// count. A row decoded from the feed or from storage is allocated once
-/// and that one allocation is what the frame holds and what every
-/// subscription, client and poke of the row refers to.
+/// One whole row image, built once and shared by reference count with every query that holds the row.
 #[derive(Clone, PartialEq)]
 pub struct DataFrameRow {
     pub data: Arc<RowData>,
@@ -126,9 +85,7 @@ impl DataFrameRow {
         )
     }
 
-    /// An image the change feed left the other columns out of
-    /// ([`RowData::partial`]), from the `(column, value)` pairs it did
-    /// carry.
+    /// An image of only the columns the change feed carried, the rest left out as unchanged.
     #[cfg(feature = "internals")]
     pub fn partial(pairs: impl IntoIterator<Item = (impl Into<ColumnName>, Value)>) -> Self {
         DataFrameRow::from(RowData::partial(
@@ -150,8 +107,7 @@ impl From<HashMap<ColumnName, Value>> for DataFrameRow {
 }
 
 impl From<RowData> for DataFrameRow {
-    /// An image over a row already laid out (a decoder's, on the table's
-    /// shared schema).
+    /// An image over a row already laid out on its table's shared schema.
     fn from(data: RowData) -> Self {
         DataFrameRow {
             data: Arc::new(data),
@@ -168,40 +124,25 @@ impl fmt::Debug for DataFrameRow {
     }
 }
 
-/// The unit of an incremental update — self-contained, with no pre-image
-/// side channel:
-///
-/// - `Add(key, row)`: the row enters the result set with this image; a
-///   receiver applies it as insert-or-replace.
-/// - `Delete(key, row)`: the row leaves, and it carries the removed image —
-///   a bare key would say nothing about the values that just vanished,
-///   which downstream consumers (join maintenance, clients) need.
+/// One change to a query's rows, where a removal carries the removed image because consumers need the values that left.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DataFrameOperation {
     Delete(DataFrameKey, DataFrameRow),
     Add(DataFrameKey, DataFrameRow),
 }
 
-/// The engine's compact id for one row of one table's frame: handed out
-/// once when the row first enters the frame and retired, never reused,
-/// when its last holder leaves. Per table, so never globally unique.
+/// The engine's id for one row of one table's frame, retired and never reused once its last holder leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RowId(pub u64);
 
-/// One row of a shared frame: its identity, its current image, and the
-/// subscriptions holding it — the "which query sets is this row subscribed
-/// to" index that membership routing reads. The image is the current one
-/// for every holder: the runtime brings every read up to the engine's
-/// position before landing it, so no holder ever sees a different image.
+/// One held row: its identity, its current image for every holder, and the queries holding it.
 pub struct SharedRow {
     pub key: DataFrameKey,
     pub data: DataFrameRow,
     pub subscribers: Holders,
 }
 
-/// The subscriptions holding one row, as a sorted vector: most rows have
-/// one to a few holders, and a set's node per row cost more than the
-/// row's own key.
+/// The queries holding one row, as a sorted vector, since most rows have only a few.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Holders(Vec<SubId>);
 
@@ -262,16 +203,7 @@ impl SharedRow {
     }
 }
 
-/// The one shared frame of a table: row identity → row id → shared row.
-///
-/// Engine state, not wire vocabulary — a subscription's view of it is the
-/// rows tagged with its id, and reaches the client only as operations.
-/// Every (subscription, row) pair is stored as two small integers (a tag
-/// on the row, an entry in the subscription's held index), never as a
-/// copy of the key or the subscription's name. Columns the engine asks
-/// for ([`TableFrame::index_column`], the join columns) are indexed by
-/// value, so the rows carrying one join value are found without a scan;
-/// the indexes follow every row in, every image change and every row out.
+/// The one shared frame of a table, each row stored once and tagged with its holders, with join columns indexed by value.
 #[derive(Default)]
 pub struct TableFrame {
     ids: IdMap<DataFrameKey, RowId>,
@@ -302,15 +234,12 @@ impl TableFrame {
         self.rows.iter().map(|(id, row)| (*id, row))
     }
 
-    /// The shared row under `id`, mutably, for its subscriber tags; an
-    /// image changes through [`TableFrame::replace_image`], which keeps
-    /// the value indexes in step.
+    /// The row under `id`, mutably, for its holder tags; its image changes only through [`TableFrame::replace_image`].
     pub fn row_mut(&mut self, id: RowId) -> Option<&mut SharedRow> {
         self.rows.get_mut(&id)
     }
 
-    /// The row for `key`, materialized with `data` and no holders if the
-    /// frame did not hold it yet; returns its id and the row.
+    /// The row for `key`, added with `data` and no holders if the frame did not hold it yet.
     pub fn entry(
         &mut self,
         key: &DataFrameKey,
@@ -338,9 +267,7 @@ impl TableFrame {
         (id, self.rows.get_mut(&id).expect("inserted or found above"))
     }
 
-    /// Give the row under `id` the image `data`, moving it between value
-    /// buckets where an indexed column changed; the same image (the same
-    /// allocation) changes nothing. Reports whether the row exists.
+    /// Gives the row under `id` the image `data`, moving it between value buckets, and reports whether the row exists.
     pub fn replace_image(&mut self, id: RowId, data: DataFrameRow) -> bool {
         let Some(row) = self.rows.get(&id) else {
             return false;
@@ -357,16 +284,12 @@ impl TableFrame {
         true
     }
 
-    /// Drop the row under `id` if no subscription holds it; reports
-    /// whether it was dropped. The id is retired.
+    /// Drops the row under `id` if nothing holds it, retiring its id, and reports whether it did.
     pub fn drop_if_unheld(&mut self, id: RowId) -> bool {
         self.take_if_unheld(id).is_some()
     }
 
-    /// `sub` lets go of the row under `id`: untag it, and if no
-    /// subscription holds it any more take it out (the id retired) and
-    /// hand it back, so a caller releasing many rows can free them off
-    /// the engine's thread. One lookup per row.
+    /// Untags `sub` from the row and hands the row back once unheld, so a caller can free many rows off the engine thread.
     pub fn release(&mut self, id: RowId, sub: SubId) -> Option<SharedRow> {
         let row = self.rows.get_mut(&id)?;
         row.subscribers.remove(&sub);
@@ -379,9 +302,7 @@ impl TableFrame {
         Some(row)
     }
 
-    /// [`TableFrame::drop_if_unheld`], handing the row out instead of
-    /// freeing it, so a caller releasing many rows can free them off the
-    /// engine's thread. The id is retired either way.
+    /// Takes the row out once unheld instead of freeing it here, so it can be freed off the engine thread.
     pub fn take_if_unheld(&mut self, id: RowId) -> Option<SharedRow> {
         let unheld = self
             .rows
@@ -396,8 +317,7 @@ impl TableFrame {
         Some(row)
     }
 
-    /// Index `column` by value from now on (and over the rows already
-    /// held); asking again for an indexed column changes nothing.
+    /// Indexes `column` by value from now on, over the rows already held too.
     pub fn index_column(&mut self, column: &ColumnName) {
         if self.indexes.contains_key(column) {
             return;
@@ -411,8 +331,7 @@ impl TableFrame {
         self.indexes.insert(column.clone(), by_value);
     }
 
-    /// The ids of the rows whose `column` is `value`, from the column's
-    /// index; `None` when the column is not indexed (the caller scans).
+    /// The rows whose `column` is `value`, or `None` when the column is not indexed and the caller must scan.
     pub fn rows_with(&self, column: &str, value: &Value) -> Option<Vec<RowId>> {
         let by_value = self.indexes.get(column)?;
         Some(
@@ -423,8 +342,7 @@ impl TableFrame {
         )
     }
 
-    /// File `id` under `data`'s value in every indexed column (a
-    /// composite key's value computed from the row, [`ColumnName::of`]).
+    /// Files `id` under its value in every indexed column, a composite key's value computed from the row.
     fn index_row(&mut self, id: RowId, data: &DataFrameRow) {
         for (column, by_value) in self.indexes.iter_mut() {
             if let Some(value) = column.of(&data.data) {
@@ -483,8 +401,7 @@ impl DataFrameOperation {
         }
     }
 
-    /// The row image this operation carries — the new image for an `Add`,
-    /// the removed image for a `Delete`.
+    /// The image this operation carries, the new one for an add and the removed one for a delete.
     pub fn row(&self) -> &DataFrameRow {
         match self {
             DataFrameOperation::Add(_, row) => row,

@@ -1,7 +1,4 @@
-//! Postgres's own time representations: microseconds or days since
-//! 2000-01-01, with the extreme values standing for the infinities, as
-//! Postgres stores and sends them. Ordering the raw numbers is Postgres's
-//! ordering, infinities included.
+//! Postgres's own time values, microseconds or days since 2000, whose raw order is Postgres's order with the infinities at the ends.
 
 /// Microseconds from the Unix epoch to Postgres's epoch, 2000-01-01.
 const UNIX_TO_PG_MICROS: i64 = 946_684_800_000_000;
@@ -39,8 +36,7 @@ impl Timestamp {
         self.0.checked_add(UNIX_TO_PG_MICROS)
     }
 
-    /// Whole milliseconds since the Unix epoch, rounded down; `None` for
-    /// an infinity.
+    /// Whole milliseconds since the Unix epoch, rounded down, and `None` for an infinity.
     pub fn unix_millis(self) -> Option<i64> {
         self.unix_micros().map(|micros| micros.div_euclid(1000))
     }
@@ -64,8 +60,7 @@ impl Day {
         self == Self::INFINITY || self == Self::NEG_INFINITY
     }
 
-    /// Midnight UTC of this day; `None` for an infinity or a day past
-    /// the range of a timestamp.
+    /// Midnight UTC of this day, and `None` for an infinity or a day past a timestamp's range.
     pub fn midnight(self) -> Option<Timestamp> {
         if self.is_infinite() {
             return None;
@@ -97,14 +92,7 @@ impl Day {
 pub struct Time(pub i64);
 
 impl Time {
-    /// This time as PostgreSQL writes it: `HH:MM:SS`, then the fraction
-    /// without trailing zeros when there is one.
-    ///
-    /// The hour is never wrapped onto a single day: `24:00:00` is its own
-    /// value in PostgreSQL, distinct from `00:00:00` and ordering after it,
-    /// so it is written as the hour the value actually carries. Both the
-    /// SQL literal and the client's text come from here, so the two cannot
-    /// disagree about end of day.
+    /// The time as Postgres writes it, `24:00:00` included as its own value after midnight.
     pub fn text(self) -> String {
         let seconds = self.0.div_euclid(1_000_000);
         let fraction = self.0.rem_euclid(1_000_000);

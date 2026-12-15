@@ -1,11 +1,4 @@
-//! Table schema: the catalog, tables, and columns.
-//!
-//! The schema has one authoritative home — the [`Catalog`] — and resolves by
-//! name at every level: the catalog maps table names to [`DbTable`]s, and
-//! each table maps column names to [`DbColumn`]s. Queries reference their
-//! table **by name**; nothing else carries schema copies, so a migration
-//! cannot leave two halves of the engine disagreeing about what a table
-//! looks like.
+//! The catalog of tables and columns, the one place schema lives, so no two parts of the engine can disagree about a table.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -15,15 +8,7 @@ use super::row::{RowData, RowSchema};
 
 use super::value::{Value, ValueType};
 
-/// The name of a table, as its own type so it can never be confused with
-/// the other strings the engine passes around (subscription ids, column
-/// names).
-///
-/// Constructed from any string-ish value; compares, orders, and hashes
-/// exactly like the underlying name, maps keyed by `TableName` accept a
-/// plain `&str` for lookups, and it compares directly against string
-/// literals. The name is shared, so a clone is a reference count and the
-/// rows of a table carry their table's name without copying it.
+/// A table's name as its own type, shared by reference count.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TableName(Arc<str>);
 
@@ -76,38 +61,11 @@ impl std::fmt::Display for TableName {
     }
 }
 
-/// The name of a column, as its own type so it can never be confused with
-/// the other strings the engine passes around (table names, subscription
-/// ids).
-///
-/// Constructed from any string-ish value; compares, orders, and hashes
-/// exactly like the underlying name, maps keyed by `ColumnName` accept a
-/// plain `&str` for lookups, and it compares directly against string
-/// literals. The name is shared, so a row image (a map keyed by column
-/// name) is cloned without allocating a name per column, and decoders take
-/// their names from the catalog instead of allocating one per row.
-///
-/// # Composite names
-///
-/// A join on several columns at once — `(org_id, ticket_id)` on one side
-/// against `(org_id, id)` on the other — is keyed by a **composite** name
-/// ([`ColumnName::composite`]): one name standing for the list of
-/// columns, so every structure keyed by a column name (an edge's
-/// columns, a restriction leaf, a value index, a routing index) carries
-/// a composite key without knowing it. A row has no column of that
-/// name; the key's value is computed from the row where a column's value
-/// would be read ([`ColumnName::of`]): the component values as one
-/// [`Value::List`], the way a hash join hashes its key columns together
-/// and a composite index concatenates them, and never stored in the row.
-/// The name is a `NUL` followed by the parts joined by `NUL`s — a byte no
-/// PostgreSQL identifier can contain — so a composite name never collides
-/// with a column, survives every round trip through a `&str`, and is
-/// told from a column by its first byte. It renders as `(a,b)`.
+/// A column's name as its own type, shared by reference count; a composite name stands for the several columns of one join key.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ColumnName(Arc<str>);
 
-/// What marks a composite name and joins its parts: a byte no identifier
-/// holds.
+/// The byte that joins a composite name's parts, which no identifier holds.
 const PART_SEPARATOR: char = '\0';
 
 impl ColumnName {
@@ -116,11 +74,7 @@ impl ColumnName {
         &self.0
     }
 
-    /// The name standing for `parts` joined on together; the one part's
-    /// own name when there is only one, so a single-column key is the
-    /// column itself and costs nothing new. The parser never asks for an
-    /// empty key (a join without columns is refused there); asked for
-    /// one, this returns the empty plain name, which matches no column.
+    /// The name standing for `parts`, or the one part's own name when there is only one.
     pub fn composite<I>(parts: I) -> ColumnName
     where
         I: IntoIterator,
@@ -147,8 +101,7 @@ impl ColumnName {
         self.0.starts_with(PART_SEPARATOR)
     }
 
-    /// The columns the name stands for: the name itself for a plain
-    /// column, the parts in order for a composite.
+    /// The columns the name stands for, one for a plain name.
     pub fn parts(&self) -> impl Iterator<Item = &str> {
         self.0
             .strip_prefix(PART_SEPARATOR)
@@ -156,12 +109,7 @@ impl ColumnName {
             .split(PART_SEPARATOR)
     }
 
-    /// The row's value under this name: the column's value, borrowed, for
-    /// a plain column (`None` when the row lacks the column); for a
-    /// composite, the components as one [`Value::List`], each folded to
-    /// its equality key so `(1, 'a')` and `(1.0, 'a')` are one key, and
-    /// `None` when any component is `NULL` or missing — a key with a
-    /// `NULL` in it joins nothing, as PostgreSQL's does.
+    /// The row's value under this name; a composite is a list of equality keys, and `None` when any part is `NULL`, which joins nothing.
     pub fn of<'r>(&self, row: &'r RowData) -> Option<Cow<'r, Value>> {
         if !self.is_composite() {
             return row.get(self).map(Cow::Borrowed);
@@ -217,8 +165,7 @@ impl PartialEq<&str> for ColumnName {
 }
 
 impl std::fmt::Display for ColumnName {
-    /// Renders as the bare name, honoring width/alignment format flags; a
-    /// composite as its parts in parentheses, `(a,b)`.
+    /// Renders the bare name, or a composite's parts in parentheses.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.is_composite() {
             let parts: Vec<&str> = self.parts().collect();
@@ -228,33 +175,23 @@ impl std::fmt::Display for ColumnName {
     }
 }
 
-/// A column: the table it belongs to, its name, and its static type.
-///
-/// `table` is stamped by [`DbTable::new`] when the column joins a table —
-/// build columns with [`DbColumn::new`] (unqualified) and let the table
-/// qualify them, so a column and its owning table can never disagree.
+/// A column, its owning table stamped by [`DbTable::new`] so the two never disagree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DbColumn {
     pub table: TableName,
     pub name: ColumnName,
     pub r#type: ValueType,
-    /// The OID of the column's type at the source, its base type for a
-    /// domain; 0 when the column was declared by hand.
+    /// The OID of the column's type at the source, its base type for a domain, and zero when declared by hand.
     pub type_oid: u32,
-    /// For an array column, the OID of its element type; 0 otherwise or
-    /// when it is not known.
+    /// The OID of an array column's element type, zero otherwise or when unknown.
     pub element_oid: u32,
-    /// How the source compares the column's text, for a collatable type;
-    /// `None` for any other type, or when it is not known.
+    /// How the source compares the column's text, for a collatable type.
     pub collation: Option<Collation>,
-    /// Whether the column's type is an enum, whose values are its labels
-    /// in text and binary alike.
+    /// Whether the column's type is an enum, whose values are its labels in text and binary alike.
     pub enum_type: bool,
 }
 
-/// A text column's collation as the source resolves it: its name (the
-/// database's own for `default`) and whether texts spelled differently can
-/// compare equal under it.
+/// A text column's collation as the source resolves it, and whether differently spelled texts can compare equal under it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Collation {
     pub name: String,
@@ -262,8 +199,7 @@ pub struct Collation {
 }
 
 impl Collation {
-    /// Whether texts order by their bytes, as the engine orders them: the
-    /// `C` collations, and code-point order, which for UTF-8 is byte order.
+    /// Whether texts order by their bytes as the engine orders them.
     pub fn orders_bytewise(&self) -> bool {
         self.deterministic
             && matches!(
@@ -273,34 +209,22 @@ impl Collation {
     }
 }
 
-/// A table: its name, its columns resolvable by name, and the names of the
-/// columns forming the primary key (in declaration order — the first pkey
-/// entry drives the default `ORDER BY`).
-///
-/// `pkey` entries reference `columns` by name — the constructor enforces
-/// that, along with uniqueness, so a `DbTable` built through [`DbTable::new`]
-/// is always internally consistent.
+/// A table: its columns by name and its primary key, kept consistent by [`DbTable::new`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbTable {
     pub name: TableName,
     pub pkey: Vec<ColumnName>,
     pub columns: HashMap<ColumnName, DbColumn>,
-    /// The column names in the order the table declares them, the order
-    /// of `SELECT *`.
+    /// The column names in declared order, the order of `SELECT *`.
     declared: Vec<ColumnName>,
-    /// The layout every row decoded from this table shares: the key
-    /// columns first, the rest by name.
+    /// The layout every row of this table shares, key columns first and the rest by name.
     row_schema: Arc<RowSchema>,
     /// The layout of the table's keys: the key columns, in order.
     key_schema: Arc<RowSchema>,
 }
 
 
-/// The authoritative set of table schemas, by name.
-///
-/// The parser resolves and validates statements against it; anything else
-/// needing schema (initial result sets, type checks) looks tables up here
-/// rather than carrying copies.
+/// The table schemas by name, which everything resolves against instead of keeping copies.
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
     tables: HashMap<TableName, DbTable>,
@@ -368,9 +292,7 @@ impl DbColumn {
 }
 
 impl std::fmt::Display for DbTable {
-    /// One line for the log: the table, its key, and every column with
-    /// its type in row-layout order (the key columns first, the rest by
-    /// name).
+    /// One log line: the table, its key, and every column with its type.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let key: Vec<&str> = self.pkey.iter().map(ColumnName::as_str).collect();
         write!(
@@ -391,8 +313,7 @@ impl std::fmt::Display for DbTable {
 }
 
 impl DbTable {
-    /// The layout of this table's rows: the key columns first, the rest
-    /// by name; every row decoded from the table shares it.
+    /// The layout every row of this table shares, key columns first and the rest by name.
     pub fn row_schema(&self) -> &Arc<RowSchema> {
         &self.row_schema
     }
@@ -402,13 +323,7 @@ impl DbTable {
         &self.key_schema
     }
 
-    /// Build a table, enforcing the schema invariants.
-    ///
-    /// # Panics
-    ///
-    /// On a duplicate column name, a duplicate pkey name, or a pkey name
-    /// that is not in `columns` — a broken schema definition is a
-    /// programming error, not a runtime condition.
+    /// Builds a table, panicking on a duplicate or unknown key column, since a broken schema is a programming error.
     pub fn new(
         name: impl Into<TableName>,
         pkey: impl IntoIterator<Item = impl Into<ColumnName>>,
