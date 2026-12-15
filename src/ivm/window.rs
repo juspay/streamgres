@@ -1,124 +1,4 @@
-//! ORDER BY / LIMIT maintenance: the per-subscription window state and
-//! the engine hooks that keep it — and its **boundary condition** in the
-//! routing index — in lockstep with the held rows.
-//!
-//! A query with a finite `LIMIT L` is maintained as a **doubled buffer**:
-//! storage queries are issued with `2·L`, and the subscription keeps a
-//! [`Window`] — its held rows' order values, best → worst, plus the
-//! **frontier**: the worst order value known to be *covered* from
-//! storage, meaning every matching row strictly better than it is held.
-//! Storage reads set the frontier (the worst value fetched when a read
-//! returned as many rows as it asked for; absent when it returned fewer,
-//! since storage is then exhausted and every matching row is held), and
-//! evictions pull it in (an evicted row is back in storage unheld, so the
-//! covered prefix ends at its value). Three behaviors derive from it:
-//!
-//! - **admission boundary**: the strict condition "better than the
-//!   frontier" (`<` for ASC, `>` for DESC), whether or not the buffer is
-//!   full; absent while storage is exhausted. It is *pushed into the
-//!   table's routing index* ([`SingleTableIVM::sync_boundary`]) whenever
-//!   it changes, so `matched()` itself drops candidates the boundary
-//!   rejects — a write beyond the frontier never even reaches the engine,
-//!   and rows are never admitted unboundedly. The boundary gates
-//!   **admission only**: a row the subscription already holds is exempt
-//!   (it keeps its slot when its value worsens, until a better arrival
-//!   evicts it).
-//! - **eviction** ([`SingleTableIVM::evict_overflow`]): rows past
-//!   capacity are untagged worst-first, each emitting its `Delete` and
-//!   becoming the frontier.
-//! - **refill** ([`SingleTableIVM::refill`]): when a removal drains the
-//!   buffer to `L`, one storage read is asked for from the frontier
-//!   *inclusive* (`>=` for ASC, `<=` for DESC), sized for the missing rows
-//!   plus the held rows the threshold returns again (they dedup on
-//!   upsert), back up to capacity; when it lands the frontier moves to
-//!   the worst value fetched. When the order is unique (it ends in the
-//!   row key) and the frontier is a read's worst row, the read starts
-//!   strictly past it: that row was read and decided; an evicted row at
-//!   the frontier is read again. Anchoring both the boundary and the
-//!   refill at the frontier rather than at the worst *held* row is what
-//!   keeps the top-`L` exact: a row admitted while the buffer had room
-//!   can never push the refill threshold past storage rows that were
-//!   never fetched, and rows tying the frontier stay reachable.
-//!
-//! `ORDER BY` may name several columns, compared in turn. The order value
-//! of a row is then a tuple, the frontier one too, and the boundary and
-//! refill threshold become the lexicographic comparison spelled out as a
-//! predicate: for `ORDER BY a ASC, b ASC` and frontier `(fa, fb)` the
-//! admission boundary is `a < fa OR (a = fa AND b < fb)`, one branch per
-//! column with the earlier columns tied, each branch strict in its own
-//! direction; the refill threshold is the same shape with the operators
-//! reversed and the last column inclusive. A frontier with a `NULL` or
-//! `NaN` in any column is unenforceable, as for one column.
-//!
-//! **What the client sees.** The buffer is the engine's; the client is sent
-//! exactly the best `L` rows. After every step that touched a windowed
-//! subscription its raw operations are narrowed
-//! ([`SingleTableIVM::gate_window`]) to the difference between the previous
-//! and the current best-`L` prefix: a row entering the prefix is an `Add`
-//! (whether it arrived from storage or a write, or moved up from the
-//! buffer), a row leaving it a `Delete` (whether it left the buffer or was
-//! pushed down into it), a shown row rewritten in place its own operations
-//! (the `Delete` + `Add` pair the join layer diffs, one `Add` at the
-//! client); buffer rows below the prefix produce nothing. A twin registration and
-//! [`SingleTableIVM::rows_for`] see the same prefix.
-//!
-//! **A page under a gate.** In the join layer a windowed part may drive an
-//! inner edge, and the rows that edge rejects (no sub row matches them)
-//! must not take a place in the page: the page is the best `L` rows *the
-//! gate lets through*, as `Take` above `Exists` computes it in the client.
-//! Such a part registers its window as a **page**
-//! ([`SingleTableIVM::register_page`]), and the window then tells held
-//! rows apart: a **candidate** is a held row the gate has not decided
-//! yet, an **admitted** row one the gate let through, and what the layer
-//! above sees (the prefix the operations are narrowed to) is the
-//! candidates and the admitted rows together, so every candidate's sub
-//! rows are asked for as soon as it is held. A client is sent the first
-//! `L` admitted rows only ([`Window::client_prefix`]); the layer keeps
-//! that view and ships its changes. The page reaches in **rounds**: a
-//! round decides a batch of candidates (the layer tells the window which
-//! ones its gate closed on, [`SingleTableIVM::finish_round`], once the
-//! reads that could open them have landed), and when fewer than `L` rows
-//! are admitted after that the next batch follows — twice the size of the
-//! last, no larger than the engine's row limit, the first
-//! `max(10·L, 100)` rows. A page **read whole** holds every row of its
-//! filter from its one read, takes its batches from the rows it holds and
-//! keeps the rows the gate rejected, held apart, so that a write opening
-//! one's gate finds it in memory; a page **read in batches** reads each
-//! batch from its frontier, and drops the rejected rows outright (they
-//! are behind the frontier, never read again). The page keeps `2·L`
-//! admitted rows with their sub rows; admitted rows past those are
-//! demoted (back to waiting in memory, or evicted behind the frontier).
-//! After [`PAGE_ROUNDS`] rounds without filling, the page is **capped**:
-//! it reaches no further (its page then holds fewer than `L` rows;
-//! `window_capped` counts it, and the join layer names the subscriptions)
-//! until one of its admitted rows leaves, which starts the rounds over.
-//!
-//! A storage read lands some time after it is asked for, and writes route
-//! in between. While one is out the window publishes **no boundary** (so
-//! no write the read will not return is turned away; arrivals are
-//! admitted and, past capacity, evicted, each eviction pulling the
-//! frontier in as usual) and asks for no further refill; a read that
-//! covers the whole filter (a registration's snapshot, a refill) also
-//! clears the frontier when asked for, since what storage holds beyond
-//! the held rows is unknown until it lands. Landing then re-derives the
-//! frontier: a full result covers up to its worst value, pulled in by any
-//! eviction that happened meanwhile; a short result leaves it where the
-//! evictions put it (absent if there were none, meaning storage is
-//! exhausted). A **lookup** ([`SingleTableIVM::lookup`]) is the exception:
-//! it asks for the rows of one join value, lands only those better than
-//! the frontier and leaves the frontier alone.
-//!
-//! Rows are ordered with [`order_cmp`], a total order extending
-//! [`crate::model::Value::compare`]: `NaN` sorts above every other
-//! numeric and `Null` above everything (Postgres's convention that both
-//! are "largest"), and remaining incomparable pairs fall back to a fixed
-//! variant rank. A `Null`/`NaN` **frontier** is unenforceable as a
-//! predicate (comparisons touching them are always false), so the window
-//! then publishes no boundary rather than reject everything — admission
-//! falls back to accept-then-evict, and refills run unthresholded, sized
-//! to capacity (re-fetched held rows dedup harmlessly). Ties are broken
-//! arbitrarily, like SQL. A `LIMIT 0` subscription publishes an
-//! always-false boundary (`IN ()`), so it stays permanently empty.
+//! Keeps a finite `LIMIT` as a doubled buffer with a frontier that anchors both admission and refills; the rules, pages under a gate included, are in docs/design.md under Windows.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -130,18 +10,13 @@ use crate::model::{
     SingleTableReadQuery, SubId, TableName, Value, Where,
 };
 
-/// The fewest rows a page under a gate reads at first and reaches by in a
-/// round: ten times its limit when that is more.
+/// The fewest rows a page under a gate reads at first, ten times its limit when that is more.
 pub const PAGE_FIRST_BATCH: u32 = 100;
 
-/// How many rounds of reaching further a short page takes before it is
-/// capped.
+/// How many rounds a short page reaches further before it is capped.
 pub const PAGE_ROUNDS: u32 = 10;
 
-/// How a page under a gate is to be read, as the join layer asks for it
-/// when it registers the part: whole (every row of the filter in one
-/// read, the batches taken from memory) or in batches read from the
-/// frontier, and the size of the first batch.
+/// How a page under a gate is read, whole or in batches from the frontier, and its first batch's size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageSpec {
     pub whole: bool,
@@ -149,8 +24,7 @@ pub struct PageSpec {
 }
 
 impl PageSpec {
-    /// The spec for a page of `limit` rows: the first batch is ten times
-    /// the limit, at least [`PAGE_FIRST_BATCH`].
+    /// The spec for a page of `limit` rows, its first batch ten times the limit and at least [`PAGE_FIRST_BATCH`].
     pub fn new(whole: bool, limit: u32) -> Self {
         PageSpec {
             whole,
@@ -159,11 +33,7 @@ impl PageSpec {
     }
 }
 
-/// What the next round of a page is: a storage read of `Read` rows from
-/// the frontier (for a window that is not a page, the rows missing from
-/// its buffer), `Promoted` rows taken from memory, the page `Capped`
-/// after [`PAGE_ROUNDS`] rounds, or `Nothing` (capped already, or nothing
-/// left to take).
+/// A page's next round: a read from the frontier, rows promoted from memory, the cap, or nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Round {
     Read(u32),
@@ -172,8 +42,7 @@ pub(super) enum Round {
     Nothing,
 }
 
-/// The rows a page holds, by what the gate has made of them, and its
-/// rounds: an audit's and a description's view of the page.
+/// The rows a page holds by the gate's verdict, and its rounds, for audits and descriptions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg(feature = "internals")]
 pub(super) struct PageState {
@@ -186,14 +55,7 @@ pub(super) struct PageState {
     pub capped: bool,
 }
 
-/// The state of a page under a gate (see the module header): how it is
-/// read, the batch the next round takes, the rounds taken since the page
-/// was last full and whether it is capped, and its held rows sorted by
-/// the gate's verdict — candidates (undecided), admitted (gate open),
-/// rejected (gate closed; kept only by a page read whole) — every other
-/// held row waiting in memory for a round to take it. The prefix a
-/// client is sent, the first `L` admitted rows, is read off the entries
-/// when asked for ([`Window::client_prefix`]).
+/// A page's state: how it is read, its next batch, its rounds and cap, and its rows as candidates, admitted or rejected.
 struct Page {
     whole: bool,
     batch: usize,
@@ -205,27 +67,13 @@ struct Page {
     rejected: HashSet<DataFrameKey>,
 }
 
-/// A held row's order value, one per `ORDER BY` column, shared between
-/// the sorted entries and the index by key.
+/// A held row's order value, shared between the sorted entries and the index by key.
 type OrderValue = Rc<[Value]>;
 
-/// How few new rows a landing may bring for them to be inserted one by
-/// one (a binary search and a shift each) rather than by sorting them and
-/// merging them into the entries in one pass.
+/// How few rows a landing may bring to be inserted one by one rather than sorted and merged.
 const MERGE_FROM: usize = 32;
 
-/// The ORDER BY / LIMIT state of one subscription: its held rows' order
-/// values (one per `ORDER BY` column), best → worst, the same values by
-/// key (`held`, so whether a row is held and where it sits cost a lookup
-/// and a binary search, never a walk), the storage frontier the boundary
-/// and the refill threshold are anchored at, the keys last delivered to
-/// the layer above (the prefix at the last step), whether the last
-/// refill brought nothing new (`stalled`: no further refill is asked for
-/// until the held rows change), whether the order is unique (`unique`:
-/// it ends in the row key, so no row ties the frontier), whether the
-/// frontier row itself is still to be read (`inclusive`: an evicted row
-/// sits at the frontier, unheld; a read's worst row was decided already),
-/// and, for a page under a gate, the page's state.
+/// One subscription's ordered held rows and their frontier, the prefix last shown, and for a page its state.
 pub(super) struct Window {
     order: Vec<OrderBy>,
     user_limit: usize,
@@ -241,9 +89,7 @@ pub(super) struct Window {
 }
 
 impl Window {
-    /// An empty window for `query`; `None` when the query has no finite,
-    /// positive limit (`LIMIT 0` is handled by an always-false boundary
-    /// instead — see the module header).
+    /// An empty window for `query`, or `None` without a finite positive limit.
     pub(super) fn for_query(query: &SingleTableReadQuery) -> Option<Self> {
         if !windowed(query) {
             return None;
@@ -263,9 +109,7 @@ impl Window {
         })
     }
 
-    /// A count of the changes to what the window holds and what its page
-    /// admits: the layer above compares it with the count it last synced
-    /// its view at, and an unchanged window costs it nothing.
+    /// How many times what the window holds or admits has changed, so the layer above skips an unchanged window.
     pub(super) fn version(&self) -> u64 {
         self.version
     }
@@ -275,10 +119,7 @@ impl Window {
         self.version = self.version.wrapping_add(1);
     }
 
-    /// Learn from the first key held whether the order is unique: it is
-    /// when it names every column of the row key (the client's queries end
-    /// their `ORDER BY` in the primary key), and no row can then tie the
-    /// frontier.
+    /// Learns from the first key whether the order ends in the row key, so no row can tie the frontier.
     fn learn(&mut self, key: &DataFrameKey) {
         if self.entries.is_empty() {
             self.unique = key
@@ -288,8 +129,7 @@ impl Window {
         }
     }
 
-    /// An empty page window for `query`, read as `spec` says, its batches
-    /// never larger than `row_limit`.
+    /// An empty page window for `query`, read as `spec` says, batches capped at `row_limit`.
     pub(super) fn for_page(
         query: &SingleTableReadQuery,
         spec: PageSpec,
@@ -309,8 +149,7 @@ impl Window {
         Some(window)
     }
 
-    /// The page spec this window was built with, if it is a page — what a
-    /// rebuild carries over.
+    /// The page spec this window was built with, which a rebuild carries over.
     fn page_spec(&self) -> Option<(PageSpec, usize)> {
         self.page.as_ref().map(|page| {
             (
@@ -333,9 +172,7 @@ impl Window {
         self.page.as_ref().is_some_and(|page| page.whole)
     }
 
-    /// The limit of the window's first storage read: the page's first
-    /// batch, the engine's row limit for a page read whole (the planner
-    /// counted it smaller), twice the user's limit otherwise.
+    /// The limit of the first read: a page's first batch, the row limit for a page read whole, else twice the limit.
     pub(super) fn read_limit(&self) -> u32 {
         match &self.page {
             Some(page) if page.whole => page.row_limit as u32,
@@ -344,8 +181,7 @@ impl Window {
         }
     }
 
-    /// How many held rows count toward capacity: the admitted rows of a
-    /// page, every held row otherwise.
+    /// How many held rows count toward capacity: a page's admitted ones, else all.
     fn settled(&self) -> usize {
         match &self.page {
             Some(page) => page.admitted.len(),
@@ -358,8 +194,7 @@ impl Window {
         self.user_limit * 2
     }
 
-    /// The order value of a row image: one value per `ORDER BY` column
-    /// (`Null` where the column is absent).
+    /// A row's order value, `NULL` where a column is absent.
     pub(super) fn order_value(&self, row: &DataFrameRow) -> Vec<Value> {
         self.order
             .iter()
@@ -367,10 +202,7 @@ impl Window {
             .collect()
     }
 
-    /// Insert one row's order value, keeping best → worst order; ties land
-    /// after their equals (stable). Idempotent: a key already present is
-    /// re-inserted at its new value's position, never duplicated, and
-    /// keeps what the gate made of it.
+    /// Inserts one row's order value in best-first order, moving a key already held rather than duplicating it.
     pub(super) fn insert(&mut self, value: Vec<Value>, key: DataFrameKey) {
         self.learn(&key);
         self.detach(&key);
@@ -378,8 +210,7 @@ impl Window {
         self.stalled = false;
     }
 
-    /// Put a row that is not held at its value's position: after every
-    /// entry at or better than its value, found by binary search.
+    /// Places a row that is not held after every entry at least as good, by binary search.
     fn place(&mut self, value: OrderValue, key: DataFrameKey) {
         let order = &self.order;
         let position = self
@@ -390,10 +221,7 @@ impl Window {
         self.touched();
     }
 
-    /// Insert many rows at once (a storage read landing): a few are placed
-    /// one by one, more are sorted and merged into the entries in one
-    /// pass. Keys already held keep their place and what the gate made of
-    /// them.
+    /// Inserts many rows at once, placing a few singly and sorting and merging more.
     pub(super) fn insert_many(&mut self, rows: Vec<(Vec<Value>, DataFrameKey)>) {
         let Some((_, first)) = rows.first() else {
             return;
@@ -436,9 +264,7 @@ impl Window {
         self.touched();
     }
 
-    /// Where `key` sits among the entries, `None` when it is not held: a
-    /// binary search to the entries tying its value, then the few of
-    /// those (ties are rare: the order usually ends in the row key).
+    /// Where `key` sits among the entries, by binary search to its ties.
     fn position_of(&self, key: &DataFrameKey) -> Option<usize> {
         let value = self.held.get(key)?;
         let order = &self.order;
@@ -457,8 +283,7 @@ impl Window {
         self.held.contains_key(key)
     }
 
-    /// Take one key out of the entries, leaving its page state as it is
-    /// (an in-place re-insertion is about to put it back).
+    /// Takes one key out of the entries, keeping its page state for re-insertion.
     fn detach(&mut self, key: &DataFrameKey) {
         if let Some(index) = self.position_of(key) {
             self.entries.remove(index);
@@ -467,10 +292,7 @@ impl Window {
         }
     }
 
-    /// Carry the page `previous` last delivered over to this window, so
-    /// the next gate ships the difference from what the layer holds
-    /// rather than the whole prefix again, and the gate's verdicts on the
-    /// rows still held.
+    /// Carries over the prefix `previous` last showed and the gate's verdicts, so the next gate ships only the difference.
     pub(super) fn adopt_page(&mut self, previous: Window) {
         self.shown = previous.shown;
         if let (Some(page), Some(before)) = (&mut self.page, previous.page) {
@@ -489,9 +311,7 @@ impl Window {
         self.touched();
     }
 
-    /// The keys of the prefix the layer above sees: for a page its
-    /// candidates and admitted rows, in order; otherwise the best `L`
-    /// held rows.
+    /// The keys the layer above sees: a page's candidates and admitted rows, else the best `L`.
     pub(super) fn shown_prefix(&self) -> Vec<DataFrameKey> {
         match &self.page {
             Some(page) => self
@@ -520,8 +340,7 @@ impl Window {
         }
     }
 
-    /// The keys a client is sent: for a page the first `L` admitted rows,
-    /// read off the entries now; otherwise the prefix itself.
+    /// The keys a client is sent: a page's first `L` admitted rows, else the prefix.
     pub(super) fn client_prefix(&self) -> Vec<DataFrameKey> {
         match &self.page {
             Some(page) => self
@@ -536,9 +355,7 @@ impl Window {
         }
     }
 
-    /// Make a held row a candidate: a row that needs the gate's verdict (a
-    /// row a read or a write brought, a rejected row a write concerns).
-    /// Nothing for a row already admitted or not held.
+    /// Makes a held row a candidate for the gate to decide.
     pub(super) fn enroll(&mut self, key: &DataFrameKey) {
         let held = self.holds(key);
         let Some(page) = &mut self.page else {
@@ -552,8 +369,7 @@ impl Window {
         self.touched();
     }
 
-    /// The candidates, best first: a few are sorted by their positions,
-    /// many are picked out of the entries in one walk.
+    /// The candidates, best first.
     pub(super) fn candidates(&self) -> Vec<DataFrameKey> {
         let Some(page) = &self.page else {
             return Vec::new();
@@ -575,8 +391,7 @@ impl Window {
             .collect()
     }
 
-    /// The gate let `key` through: it counts toward the page from now on.
-    /// Reports whether that changed anything.
+    /// The gate let `key` through, so it now counts toward the page; reports any change.
     pub(super) fn admit(&mut self, key: &DataFrameKey) -> bool {
         let held = self.holds(key);
         let Some(page) = &mut self.page else {
@@ -591,9 +406,7 @@ impl Window {
         true
     }
 
-    /// The gate closed on an admitted row: it is a candidate again until
-    /// the round decides it, and the page's rounds start over (a place
-    /// came free). Reports whether that changed anything.
+    /// The gate closed on an admitted row, which becomes a candidate and restarts the rounds; reports any change.
     pub(super) fn unadmit(&mut self, key: &DataFrameKey) -> bool {
         let Some(page) = &mut self.page else {
             return false;
@@ -608,9 +421,7 @@ impl Window {
         true
     }
 
-    /// The gate closed on a candidate and the round is over: a page read
-    /// whole keeps the row apart as rejected; for one read in batches the
-    /// caller removes the row.
+    /// The gate closed on a candidate: a page read whole keeps it apart, one read in batches drops it.
     fn reject(&mut self, key: &DataFrameKey) {
         if let Some(page) = &mut self.page {
             page.candidates.remove(key);
@@ -621,9 +432,7 @@ impl Window {
         }
     }
 
-    /// Drop one row from the window; reports whether it was present. The
-    /// frontier is untouched: a removal does not change what storage
-    /// covers. An admitted row leaving starts a page's rounds over.
+    /// Drops one row without touching the frontier, an admitted row restarting a page's rounds; reports whether it was held.
     pub(super) fn remove(&mut self, key: &DataFrameKey) -> bool {
         match self.position_of(key) {
             Some(index) => {
@@ -652,8 +461,7 @@ impl Window {
         self.touched();
     }
 
-    /// Take `key` out of every page set; an admitted row leaving starts
-    /// the rounds over.
+    /// Takes `key` out of every page set.
     fn forget(&mut self, key: &DataFrameKey) {
         if let Some(page) = &mut self.page {
             page.candidates.remove(key);
@@ -665,12 +473,7 @@ impl Window {
         }
     }
 
-    /// The worst held row past capacity, removed from the window and
-    /// recorded as the frontier (it is back in storage, unheld) — the
-    /// engine untags it and emits its `Delete`. A page read whole never
-    /// evicts (it demotes, [`Window::demote_overflow`]); a page read in
-    /// batches evicts from the tail until no more than `2·L` admitted
-    /// rows are held.
+    /// The worst held row past capacity, removed and recorded as the frontier, never for a page read whole.
     pub(super) fn pop_overflow(&mut self) -> Option<DataFrameKey> {
         if self.is_whole() || self.settled() <= self.capacity() {
             return None;
@@ -683,9 +486,7 @@ impl Window {
         Some(key)
     }
 
-    /// For a page read whole: the admitted rows past the `2·L` best go
-    /// back to waiting in memory (their sub rows are released). Returns
-    /// the demoted keys.
+    /// Sends a page read whole's admitted rows past `2·L` back to waiting in memory.
     pub(super) fn demote_overflow(&mut self) -> Vec<DataFrameKey> {
         let capacity = self.capacity();
         let Some(page) = &mut self.page else {
@@ -715,12 +516,7 @@ impl Window {
         demoted
     }
 
-    /// Pull the frontier in to `value` unless the current frontier is
-    /// already at or better than it: the covered prefix only ever shrinks
-    /// here (a held row that worsened in place past the frontier and is
-    /// then evicted must not widen it). `inclusive` says whether the row
-    /// at `value` is still to be read (an evicted row) or was read and
-    /// decided already (a read's worst row).
+    /// Pulls the frontier in to `value`, never widening it; `inclusive` says whether the row there is still to be read.
     fn cover(&mut self, value: Vec<Value>, inclusive: bool) {
         let standing = self.frontier.as_ref().map(|frontier| {
             if is_worse(frontier, &value, &self.order) {
@@ -741,8 +537,7 @@ impl Window {
         }
     }
 
-    /// Whether a row with order value `value` may be held: strictly better
-    /// than the frontier, or anything while storage is exhausted.
+    /// Whether a row of `value` may be held: better than the frontier, or anything once storage is exhausted.
     pub(super) fn admits(&self, value: &[Value]) -> bool {
         match &self.frontier {
             None => true,
@@ -750,17 +545,7 @@ impl Window {
         }
     }
 
-    /// Record a landed storage read. `worst_read` is the worst row the
-    /// read returned when it came back full, as storage returned it and
-    /// before the runtime brought the result up to date: rows beyond it
-    /// exist unheld, so the frontier pulls in to it (from absent, it is
-    /// set). `None` is a read that came back short, which says nothing
-    /// beyond what evictions already recorded. A read of the whole filter
-    /// cleared the frontier when it was asked for, so for it a full
-    /// result sets the frontier to its worst value (pulled in by any
-    /// eviction meanwhile) and a short one leaves storage exhausted. The
-    /// rows that land may be fewer than the read returned (a write since
-    /// took some out): fullness is the read's, not theirs.
+    /// Records a landed read, a full one pulling the frontier in to its worst row as storage returned it.
     pub(super) fn note_fetch(&mut self, worst_read: Option<&DataFrameRow>) {
         if let Some(worst) = worst_read {
             let value = self.order_value(worst);
@@ -773,17 +558,13 @@ impl Window {
         self.frontier.clone()
     }
 
-    /// Adopt a frontier wholesale (a twin's, whose held rows this window
-    /// was just rebuilt from).
+    /// Adopts a twin's frontier, the rows having just been rebuilt from it.
     pub(super) fn set_frontier(&mut self, frontier: Option<Vec<Value>>) {
         self.frontier = frontier;
         self.inclusive = true;
     }
 
-    /// The admission boundary: strictly better than the frontier, column
-    /// by column (`<` for ASC, `>` for DESC, the earlier columns tied).
-    /// Absent while storage is exhausted, and absent for an unenforceable
-    /// frontier (`Null`/`NaN` in any column).
+    /// The admission boundary, strictly better than the frontier column by column, absent when exhausted or unenforceable.
     pub(super) fn boundary_condition(&self) -> Option<Where> {
         let frontier = self.frontier.as_ref()?;
         if !enforceable(frontier) {
@@ -799,17 +580,7 @@ impl Window {
         ))
     }
 
-    /// The refill read for `wanted` rows as (limit, threshold): `None`
-    /// when storage is exhausted (nothing left to fetch). Otherwise the
-    /// threshold is "at or worse than the frontier" (`>` / `<` by
-    /// direction with the earlier columns tied, inclusive on the last
-    /// column, so rows tying the frontier stay reachable) — strictly
-    /// worse when the order is unique (it ends in the row key: no row can
-    /// tie the frontier) and the frontier row was read already (a read's
-    /// worst row, not an evicted one) — and the limit is `wanted` plus the
-    /// held rows the threshold returns again, which the upsert dedups; an
-    /// unenforceable frontier yields an unthresholded read sized to
-    /// capacity.
+    /// The refill read for `wanted` rows as its limit and its threshold at or past the frontier, or `None` when storage is exhausted.
     pub(super) fn refill_plan(&self, wanted: u32) -> Option<(u32, Option<Where>)> {
         let frontier = self.frontier.as_ref()?;
         if !enforceable(frontier) {
@@ -837,14 +608,7 @@ impl Window {
         Some((limit, Some(threshold)))
     }
 
-    /// Whether at least `wanted` settled rows lie at or inside the
-    /// frontier: every matching row of storage strictly inside it is held,
-    /// and an unheld row tying it is as good as a held one (every settled
-    /// row counts when storage is exhausted). Those rows are a prefix of
-    /// the entries, found by binary search; a page counts the admitted ones
-    /// among them, stopping at `wanted`. A held row whose value worsened in
-    /// place past the frontier keeps its slot but is not among them:
-    /// storage may hold better rows that were never fetched.
+    /// Whether at least `wanted` settled rows lie at or inside the frontier.
     fn covers(&self, wanted: usize) -> bool {
         let Some(frontier) = &self.frontier else {
             return self.settled() >= wanted;
@@ -866,13 +630,7 @@ impl Window {
         }
     }
 
-    /// The refill trigger: the settled rows have drained to the user's
-    /// limit, or fewer than the limit of them are inside the frontier
-    /// (the page would otherwise reach into rows that worsened in place
-    /// past it, over better rows storage still holds). Not while the last
-    /// refill brought nothing new; for a page, not while it is capped or
-    /// a round is still deciding candidates, and not before the settled
-    /// rows fall short of the limit.
+    /// Whether the window should refill: its settled rows drained to the limit or fewer than that inside the frontier.
     pub(super) fn needs_refill(&self) -> bool {
         if self.stalled {
             return false;
@@ -892,22 +650,14 @@ impl Window {
         self.frontier.is_none() || self.covers(self.user_limit)
     }
 
-    /// Record that a landed refill tagged `added` new rows: none means
-    /// storage has nothing the window lacks, and asking again would ask
-    /// for the same rows.
+    /// Records how many new rows a refill brought, none meaning asking again is pointless.
     pub(super) fn note_refill(&mut self, added: usize) {
         if added == 0 {
             self.stalled = true;
         }
     }
 
-    /// Start the next round (see [`Round`]): for a window that is not a
-    /// page, a read of the rows missing from its buffer; for a page, once
-    /// [`PAGE_ROUNDS`] rounds have not filled it, the cap; otherwise one
-    /// more round of the current batch — the next `batch` waiting rows
-    /// promoted to candidates for a page read whole, a read of `batch`
-    /// rows from the frontier for one read in batches — and the batch
-    /// doubled for the round after, up to the row limit.
+    /// Starts the next round, doubling a page's batch up to the row limit and capping it after [`PAGE_ROUNDS`].
     pub(super) fn next_round(&mut self) -> Round {
         let capacity = self.capacity();
         let exhausted = self.frontier.is_none();
@@ -953,11 +703,7 @@ impl Window {
         Round::Promoted(promoted)
     }
 
-    /// For a page read whole: the waiting rows that rank before the page's
-    /// `L`-th admitted row become candidates, so a row demoted while the
-    /// page was fuller is decided again once admitted rows above it have
-    /// left (a short page takes its waiting rows in rounds instead).
-    /// Returns how many were promoted.
+    /// Makes candidates of a page read whole's waiting rows that now rank inside its first `L`; returns how many.
     pub(super) fn promote_due(&mut self) -> usize {
         let limit = self.user_limit;
         let Some(page) = &mut self.page else {
@@ -988,10 +734,7 @@ impl Window {
         promoted
     }
 
-    /// A round is over for a page: the rows the gate closed on are put
-    /// aside (kept as rejected by a page read whole; the caller removes
-    /// them from one read in batches), and a page full again starts its
-    /// count of rounds over. Returns the keys the caller removes.
+    /// Ends a page's round, setting aside the rows the gate closed on, and returns those the caller removes.
     pub(super) fn finish_round(
         &mut self,
         rejected: &HashSet<DataFrameKey>,
@@ -1014,9 +757,7 @@ impl Window {
         dropped
     }
 
-    /// Whether a round of the page would do nothing: no candidate to
-    /// decide, no refill due, nothing past capacity, and no waiting row
-    /// for a page read whole to promote (the layer then skips the round).
+    /// Whether a round of the page would do nothing.
     pub(super) fn round_idle(&self) -> bool {
         match &self.page {
             None => true,
@@ -1034,8 +775,7 @@ impl Window {
         self.page.as_ref().is_some_and(|page| page.capped)
     }
 
-    /// The page's state, for an audit or a description; `None` for a
-    /// window that is not a page.
+    /// The page's state, or `None` for a window that is not a page.
     #[cfg(feature = "internals")]
     pub(super) fn page_state(&self) -> Option<PageState> {
         self.page.as_ref().map(|page| PageState {
@@ -1055,9 +795,7 @@ pub(super) fn windowed(query: &SingleTableReadQuery) -> bool {
     query.limit > 0 && query.limit < u32::MAX
 }
 
-/// The limit a storage query should carry for a subscription whose window
-/// is `window`: the window's first read limit, or the query's own when it
-/// has no window.
+/// The limit a storage read carries for a subscription with `window`.
 pub(super) fn storage_limit(query: &SingleTableReadQuery, window: Option<&Window>) -> u32 {
     match window {
         Some(window) => window.read_limit(),
@@ -1066,18 +804,14 @@ pub(super) fn storage_limit(query: &SingleTableReadQuery, window: Option<&Window
     }
 }
 
-/// Whether a frontier can be enforced as a predicate — comparisons
-/// touching `Null` or `NaN` are always false, so a condition built from
-/// one would reject or fetch nothing.
+/// Whether a frontier can be a predicate, which one holding `NULL` or `NaN` cannot.
 fn enforceable(values: &[Value]) -> bool {
     values
         .iter()
         .all(|value| !value.is_null() && !matches!(value, Value::Float(f) if f.is_nan()))
 }
 
-/// Whether `existing` sorts strictly worse than `candidate` under `order`:
-/// the first column that differs decides, worse being greater for ASC and
-/// less for DESC; a full tie is not worse.
+/// Whether `existing` sorts strictly worse than `candidate` under `order`.
 fn is_worse(existing: &[Value], candidate: &[Value], order: &[OrderBy]) -> bool {
     for (index, clause) in order.iter().enumerate() {
         let ordering = order_cmp(
@@ -1095,9 +829,7 @@ fn is_worse(existing: &[Value], candidate: &[Value], order: &[OrderBy]) -> bool 
     false
 }
 
-/// The order of two order values under `order`, as a total order: the
-/// first differing column decides, reversed for DESC; a full tie is
-/// `Equal`.
+/// The total order of two order values under `order`.
 fn order_values(a: &[Value], b: &[Value], order: &[OrderBy]) -> Ordering {
     if is_worse(a, b, order) {
         Ordering::Greater
@@ -1108,10 +840,7 @@ fn order_values(a: &[Value], b: &[Value], order: &[OrderBy]) -> Ordering {
     }
 }
 
-/// The lexicographic comparison against `frontier` as a predicate: one
-/// branch per column, the earlier columns tied and the column itself
-/// compared with the operator `operator_for` picks from its direction and
-/// whether it is the last; a single column is the bare condition.
+/// The lexicographic comparison with `frontier` as a predicate, one branch per column with the earlier columns tied.
 fn lexicographic(
     order: &[OrderBy],
     frontier: &[Value],
@@ -1151,9 +880,7 @@ fn lexicographic(
     }
 }
 
-/// The order of two rows under `order`: the first differing column
-/// decides, reversed for DESC; a full tie is `Equal`. The comparison the
-/// storage doubles sort by.
+/// The order of two rows under `order`, which in-memory storage sorts by.
 pub fn order_rows(order: &[OrderBy], a: &DataFrameRow, b: &DataFrameRow) -> Ordering {
     for clause in order {
         let ordering = order_cmp(
@@ -1171,12 +898,7 @@ pub fn order_rows(order: &[OrderBy], a: &DataFrameRow, b: &DataFrameRow) -> Orde
     Ordering::Equal
 }
 
-/// Total order over [`Value`]s for window and storage sorting: delegates
-/// to [`Value::compare`] where defined; `NaN` sorts above every other
-/// numeric (all `NaN`s equal) and `Null` above everything — Postgres's
-/// convention — and remaining incomparable pairs fall back to a fixed
-/// variant rank. Deterministic and transitive, if semantically arbitrary
-/// across types.
+/// A total order over values extending [`Value::compare`], `NaN` above numbers and `NULL` above everything as in Postgres.
 pub fn order_cmp(a: &Value, b: &Value) -> Ordering {
     if let Some(ordering) = a.compare(b) {
         return ordering;
@@ -1194,8 +916,7 @@ pub fn order_cmp(a: &Value, b: &Value) -> Ordering {
     rank(a).cmp(&rank(b))
 }
 
-/// The variant rank backing [`order_cmp`]'s cross-type fallback; `Null`
-/// last, per the module header.
+/// The variant rank behind [`order_cmp`]'s fallback across types.
 fn rank(value: &Value) -> u8 {
     match value {
         Value::Bool(_) => 0,
@@ -1211,11 +932,7 @@ fn rank(value: &Value) -> u8 {
 }
 
 impl SingleTableIVM {
-    /// Publish the subscription's current admission boundary into its
-    /// table's routing index — the `boundaries` side table `matched()`
-    /// filters candidates through. Called after every change that can
-    /// move the boundary; a `LIMIT 0` query publishes the always-false
-    /// `OR()`, and a subscription with a storage read out publishes none.
+    /// Publishes the subscription's boundary into its routing index, none while a read is out and always false for `LIMIT 0`.
     pub(super) fn sync_boundary(&mut self, sub: SubId) {
         let Some(query) = self.select_queries.get(&sub) else {
             return;
@@ -1236,12 +953,7 @@ impl SingleTableIVM {
             .set_boundary(sub, boundary);
     }
 
-    /// (Re)derive a subscription's window entries from the rows it
-    /// currently holds, with no frontier yet — the caller records the
-    /// storage read or twin the rows came from — keeping the prefix the
-    /// layer above was last sent and the page's state, if there was a
-    /// window before; queries without a finite positive limit carry no
-    /// window.
+    /// Rebuilds a window from the rows the subscription holds, with no frontier yet, keeping the shown prefix and page state.
     pub(super) fn rebuild_window(&mut self, sub: SubId) {
         let previous = self.windows.remove(&sub);
         let Some(query) = self.select_queries.get(&sub) else {
@@ -1270,14 +982,12 @@ impl SingleTableIVM {
         self.windows.insert(sub, window);
     }
 
-    /// The change count of `sub`'s window ([`Window::version`]); `None`
-    /// for a subscription without one.
+    /// The change count of `sub`'s window.
     pub(super) fn window_version(&self, sub: SubId) -> Option<u64> {
         self.windows.get(&sub).map(Window::version)
     }
 
-    /// Whether a round of `sub`'s page would do nothing
-    /// ([`Window::round_idle`]).
+    /// Whether a round of `sub`'s page would do nothing.
     pub(super) fn page_round_idle(&self, sub: SubId) -> bool {
         self.windows.get(&sub).is_none_or(Window::round_idle)
     }
@@ -1287,10 +997,7 @@ impl SingleTableIVM {
         self.windows.get(&sub).is_some_and(Window::capped)
     }
 
-    /// The state of `sub`'s page, and the window's in words (held rows,
-    /// frontier, whether a read is out): what an audit of the join layer
-    /// compares its gates with. `None` for a subscription that is not a
-    /// page.
+    /// The state of `sub`'s page with its window described, for audits of the join layer.
     #[cfg(feature = "internals")]
     pub(super) fn page_state(&self, sub: SubId) -> Option<(PageState, String)> {
         let window = self.windows.get(&sub)?;
@@ -1306,8 +1013,7 @@ impl SingleTableIVM {
         ))
     }
 
-    /// The candidates of `sub`'s page, best first: the held rows whose
-    /// gate the layer above has yet to decide.
+    /// The candidates of `sub`'s page, best first.
     pub(super) fn page_candidates(&self, sub: SubId) -> Vec<DataFrameKey> {
         self.windows
             .get(&sub)
@@ -1315,26 +1021,21 @@ impl SingleTableIVM {
             .unwrap_or_default()
     }
 
-    /// The gate of `sub`'s page let `key` through; reports whether that
-    /// changed anything.
+    /// The gate of `sub`'s page let `key` through; reports any change.
     pub(super) fn admit(&mut self, sub: SubId, key: &DataFrameKey) -> bool {
         self.windows
             .get_mut(&sub)
             .is_some_and(|window| window.admit(key))
     }
 
-    /// The gate of `sub`'s page closed on an admitted row; reports whether
-    /// that changed anything.
+    /// The gate of `sub`'s page closed on an admitted row; reports any change.
     pub(super) fn unadmit(&mut self, sub: SubId, key: &DataFrameKey) -> bool {
         self.windows
             .get_mut(&sub)
             .is_some_and(|window| window.unadmit(key))
     }
 
-    /// Make the held rows `keys` of `sub`'s page candidates again (rows a
-    /// page read whole had rejected, which a write now concerns), so the
-    /// next round decides them; the rows enter the prefix the layer sees
-    /// and ask for their sub rows. Returns the operations.
+    /// Makes rejected rows of `sub`'s page candidates again because a write concerns them, returning the operations.
     pub(super) fn enroll_rows(
         &mut self,
         sub: SubId,
@@ -1350,9 +1051,7 @@ impl SingleTableIVM {
         self.tagged(sub, ops)
     }
 
-    /// The keys a client of `sub` is sent, in order: for a page its first
-    /// `L` admitted rows; for any other window its prefix; every held row
-    /// for a subscription without a window.
+    /// The keys a client of `sub` is sent, in order.
     pub(super) fn client_prefix(&self, sub: SubId) -> Vec<DataFrameKey> {
         match self.windows.get(&sub) {
             Some(window) => window.client_prefix(),
@@ -1363,17 +1062,7 @@ impl SingleTableIVM {
         }
     }
 
-    /// A round of `sub`'s page is over: the layer above found the gate
-    /// closed on `rejected` among the candidates (the rest it admitted as
-    /// their sub rows arrived). A page read whole keeps them as rejected
-    /// and makes candidates again of the waiting rows that now rank
-    /// within its first `L` admitted; one read in batches drops them
-    /// (untagged, no `cover`: they are behind the frontier and are never
-    /// read again). Then admitted rows past `2·L` are demoted or evicted,
-    /// the next round is started if the page is still short, the
-    /// boundary is republished, and the difference in the prefix the
-    /// layer sees comes back as operations. Nothing for a subscription
-    /// that is not a page.
+    /// Ends a round of `sub`'s page, setting aside `rejected`, trimming past `2·L`, starting the next round if still short, and returning the shown difference.
     pub fn finish_round(
         &mut self,
         sub: SubId,
@@ -1404,11 +1093,7 @@ impl SingleTableIVM {
         self.tagged(sub, ops)
     }
 
-    /// Untag worst-held rows until the subscription is back at buffer
-    /// capacity, returning their `Delete`s; each eviction pulls the
-    /// frontier in to the evicted value. A page read whole demotes its
-    /// admitted rows past capacity instead, which leave the prefix the
-    /// layer sees but stay held.
+    /// Evicts the worst rows back to capacity, each pulling the frontier in; a page read whole demotes instead.
     pub(super) fn evict_overflow(&mut self, sub: SubId) -> Vec<DataFrameOperation> {
         if let Some(window) = self.windows.get_mut(&sub) {
             let demoted = window.demote_overflow();
@@ -1428,14 +1113,7 @@ impl SingleTableIVM {
         ops
     }
 
-    /// Ask for a drained buffer's refill back to capacity, or a page's
-    /// next round: one storage read from the frontier inclusive
-    /// (unthresholded for an unenforceable one; nothing at all when
-    /// storage is exhausted, or while another read is out), ordered,
-    /// sized by the window's refill plan — or, for a page read whole, the
-    /// next batch of its held rows promoted to candidates, no read at
-    /// all. The frontier is cleared until a read lands (see the module
-    /// header); landing tags the rows in and re-derives it.
+    /// Asks for a refill or a page's next round from the frontier, clearing the frontier until the read lands.
     pub(super) fn refill(&mut self, sub: SubId) {
         if self.is_pending(sub) {
             return;
@@ -1481,13 +1159,7 @@ impl SingleTableIVM {
         self.issue(sub, refill_query, FetchKind::Refill);
     }
 
-    /// Window bookkeeping for one impacted subscription after a routed
-    /// write: track the row's arrival/departure in the window (a page
-    /// makes an arrival a candidate), evict past capacity, ask for a
-    /// refill when the buffer drained to the user's limit or fewer than
-    /// the limit of its rows lie inside the frontier (a removal, or held
-    /// rows worsening in place past it), and republish the boundary. A
-    /// no-op for subscriptions without a window.
+    /// Keeps the window after a routed write: tracks the row, evicts, refills when drained, and republishes the boundary.
     pub(super) fn maintain_window(
         &mut self,
         sub: SubId,
@@ -1526,16 +1198,7 @@ impl SingleTableIVM {
             .collect()
     }
 
-    /// Narrow one windowed subscription's raw operations to the view of
-    /// the layer above: the difference between the prefix delivered last
-    /// time and the prefix now, plus the raw operations of a row that
-    /// stays in the prefix (a rewrite's `Delete` + `Add` pair, which the
-    /// join layer diffs; see the module header). A row leaving carries the
-    /// image it was last delivered with (the step's first `Delete` of it:
-    /// a row rewritten and pushed out in one step leaves with its old
-    /// image, the one the layer above counted its join values from), a
-    /// row entering its newest. A subscription without a window passes
-    /// its operations through.
+    /// Narrows a windowed subscription's operations to the change in its shown prefix, a leaving row carrying the image last shown.
     pub(super) fn gate_window(
         &mut self,
         sub: SubId,
@@ -1610,9 +1273,7 @@ impl SingleTableIVM {
         out
     }
 
-    /// Gate the windowed subscriptions among `subs` in `updates`: their
-    /// raw operations are replaced by [`SingleTableIVM::gate_window`]'s
-    /// result, every other update passes through in order.
+    /// Gates the windowed subscriptions among `subs` in `updates`, passing the rest through.
     pub(super) fn gate_updates(
         &mut self,
         subs: &[SubId],

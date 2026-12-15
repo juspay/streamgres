@@ -111,6 +111,26 @@ A join edge gaining or losing a value edits its set `IN` leaf in place, with no 
 
 The engine is single-threaded: its shared counters are `Rc<RefCell<_>>`, which the compiler keeps on one thread. If threads come, the sketch is one owning thread per table, since nothing is shared between tables.
 
+## Windows
+
+A query with `LIMIT L` keeps a window (`ivm::window`) of up to `2·L` held rows, best first, and a frontier: the worst order value known to be covered by storage, so every matching row better than it is held.
+
+- A read that comes back full sets the frontier at its worst row; a short read means storage is exhausted and there is no frontier. An eviction pulls the frontier in to the evicted row, since that row is back in storage unheld.
+- Admission: a row enters only if strictly better than the frontier. The boundary is pushed into the routing index, so a write beyond it never reaches the window; rows already held are exempt.
+- Eviction: rows past capacity leave worst first.
+- Refill: when the held rows drain to `L`, one read from the frontier, inclusive, fills back to capacity. When the order ends in the row key and the frontier is a read's worst row, the read starts strictly past it.
+- Anchoring both admission and refill at the frontier rather than the worst held row keeps the top `L` exact.
+- Several `ORDER BY` columns compare in turn: for `ORDER BY a, b` with frontier `(fa, fb)` the boundary is `a < fa OR (a = fa AND b < fb)`. A frontier holding `NULL` or `NaN` cannot be a predicate, so there is then no boundary, and refills are unthresholded.
+- While a read is out the window publishes no boundary and asks for no refill, so nothing the read will miss is turned away.
+- The client sees exactly the best `L`: each step's operations are narrowed to the change in that prefix.
+
+A page under a gate is a window that drives an inner edge, so rows the edge rejects must not take a place.
+
+- Held rows are candidates (undecided) or admitted (the gate let them through). The layer above sees both, so every candidate's sub rows are asked for; a client is sent the first `L` admitted rows.
+- The page reaches in rounds. A round decides a batch of candidates once the reads that could open them have landed. While fewer than `L` are admitted, the next batch follows at twice the size, starting at `max(10·L, 100)`, never past the row limit.
+- A page read whole takes its batches from rows it holds and keeps rejected rows apart, so a write that opens one's gate finds it in memory. A page read in batches reads each batch from its frontier and drops rejected rows.
+- After `PAGE_ROUNDS` rounds without filling, the page is capped, holding fewer than `L` rows and reported by name, until an admitted row leaves.
+
 ## Joins
 
 A query is a tree of single-table queries; each edge joins a child to its parent on equal keys. The edge's driver is the side whose rows pick the join values; the other side holds only rows matching one of them.
