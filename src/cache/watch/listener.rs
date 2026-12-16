@@ -203,7 +203,10 @@ where
             Ok(Flow::Continue) => {}
             Ok(Flow::Stop) => return Ok(()),
             // An error is the handler's to retry; holding later events back for it would stall them all.
-            Err(error) => log::warn!("a listener's handler failed: {error}"),
+            Err(error) => log::warn!(
+                "the listener {} failed on an event: {error}",
+                changes.subscriber().label()
+            ),
         }
     }
 }

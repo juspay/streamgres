@@ -50,7 +50,7 @@
 //!
 //! # Feature flags
 //!
-//! - `diesel`: `load_live` on Diesel queries, in the `diesel` module. Pins Diesel to `=2.3.14`.
+//! - `diesel`: `load_live` and `on_change` on Diesel queries, in the `diesel` module. Pins Diesel to `=2.3.14`.
 //!
 //! The other public modules are the engine's internals, used by the bench and the tests. They are
 //! hidden from these docs and are not part of the supported API.

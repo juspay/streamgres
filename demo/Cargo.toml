@@ -12,7 +12,7 @@ name = "desk"
 path = "src/main.rs"
 
 [dependencies]
-streamgres = { version = "0.1.0", path = "..", features = ["diesel"] }
+streamgres = { version = "0.2.0", path = "..", features = ["diesel"] }
 # The Postgres backend without libpq: every connection is diesel-async's.
 diesel = { version = "=2.3.14", default-features = false, features = ["postgres_backend"] }
 diesel-async = { version = "=0.7.4", features = ["postgres", "bb8"] }

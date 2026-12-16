@@ -22,6 +22,9 @@ It is:
 * **Efficient**: a write is routed only to the queries it matches, however many
   queries are kept. No query is ever re-run.
 
+* **Live**: `on_change` streams only the rows that entered, changed or left a
+  query's result, each at the commit it took effect.
+
 * **Drop-in**: you read with plain SQL or a Diesel query. Streamgres brings its
   own connection pool and runtime.
 
@@ -31,7 +34,7 @@ Add Streamgres and Tokio to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-streamgres = "0.1"
+streamgres = "0.2"
 tokio = { version = "1", features = ["full"] }
 ```
 
@@ -94,6 +97,82 @@ let tickets: Vec<Ticket> = tickets::table
 
 It takes no connection: Streamgres reads with its own pool. Writes, and reads
 inside a transaction, stay on your own connection.
+
+### Watching a query
+
+`on_change` keeps a query current and sends you only what changed: the rows
+once as a snapshot, then one event per change with the rows that entered,
+changed or left the result, each at the commit it took effect.
+
+```rust
+use streamgres::Change;
+
+let mut changes = sg
+    .on_change(Sql::new("SELECT id, status FROM tickets WHERE org_id = $1").bind(7i64))
+    .name("org 7 tickets")
+    .await?;
+
+while let Some(event) = changes.next().await {
+    for change in event? {
+        match change {
+            Change::Entered { key, row, .. } => { /* a row joined the result */ }
+            Change::Changed { key, old, new, .. } => { /* a row in it changed */ }
+            Change::Left { key, old, .. } => { /* a row left it */ }
+        }
+    }
+}
+```
+
+An event describes how the query's result moved, not what was written to
+Postgres. Build on it with that in mind:
+
+* **Set state by key; don't count events.** Each row carries a `Key`, built
+  from the primary keys of the query's tables and stable enough to store. A
+  subscriber that falls behind gets one event with the net change per key
+  since its last, never a queue. Applying events by key therefore always lands
+  on the current result, however many commits an event covers.
+
+* **`Left` means it left the result, not that it was deleted.** A ticket that
+  closes leaves a query for open tickets just as a deleted one does.
+
+* **Events only go forward.** Each event continues from the one before, at a
+  commit `Position`. After the engine restarts, the next event is the
+  difference from the last one sent, marked `Cause::Resync`. If several
+  replicas each act on events, deduplicate on the key and the change's `at`.
+
+* **No fallback to Postgres.** Postgres can say what a query returns now, but
+  not what changed, so a watch waits up to `read_wait` for its rows to load and
+  otherwise fails with `Error::NotReady`.
+
+Dropping the stream ends the subscription.
+
+With the `diesel` feature, the same `LoadLive` trait gives Diesel queries
+`on_change`, reading each row as your type. `spawn` runs a handler on every
+event on Streamgres's runtime, one at a time and in order, until it returns
+`Flow::Stop`, you call `Listener::stop`, or Streamgres shuts down. A handler
+that returns `Err` is logged under its name and goes on with the next event:
+
+```rust
+use streamgres::Flow;
+use streamgres::diesel::LoadLive;
+
+let listener = tickets::table
+    .filter(tickets::priority.ge(3))
+    .select(Ticket::as_select())
+    .on_change::<Ticket>(&sg)
+    .name("urgent tickets")
+    .spawn(|event| async move {
+        for change in event {
+            println!("{change:?}");
+        }
+        Ok::<_, std::convert::Infallible>(Flow::Continue)
+    })
+    .await?;
+```
+
+A watched query is neither expired nor evicted while it has subscribers, and
+`sg.status().watches` lists each one with its subscriptions, by the name given
+with `.name()`, and how far behind they are.
 
 ### Synchronous code
 
@@ -177,7 +256,7 @@ the [documentation](https://docs.rs/streamgres).
 
 ## Feature flags
 
-* `diesel`: `load_live` on Diesel queries. Pins Diesel to `=2.3.14`.
+* `diesel`: `load_live` and `on_change` on Diesel queries. Pins Diesel to `=2.3.14`.
 
 ## Supported Rust Versions
 
