@@ -158,17 +158,14 @@ pub struct Socket {
     pub sink: mpsc::UnboundedSender<Outbound>,
 }
 
-/// One change to a client's desired queries, ready for this thread: a
-/// query already translated and planned (`Some(Ok)`), one that could not
-/// be and whose client has been told (`Some(Err)`), or a hash the client
-/// re-desires without an AST (`None`).
+/// One change to a client's desired queries: a put carries its plan, or the error owed to its client.
 #[derive(Debug)]
 pub enum DesiredOp {
     Put {
         hash: String,
         name: String,
         ttl: Option<f64>,
-        planned: Option<Result<Box<Translated>, String>>,
+        planned: Result<Box<Translated>, Json>,
     },
     Del {
         hash: String,
@@ -204,6 +201,7 @@ pub enum Request {
     Desired {
         group: String,
         client: String,
+        wsid: String,
         ops: Vec<DesiredOp>,
     },
     DeleteClients {
@@ -669,7 +667,12 @@ impl Groups {
             }
             Request::Disconnect { group, wsid } => self.disconnect(&group, &wsid),
             Request::Desired { .. } if !self.ready => self.backlog.push(request),
-            Request::Desired { group, client, ops } => self.desired(&group, &client, ops),
+            Request::Desired {
+                group,
+                client,
+                wsid,
+                ops,
+            } => self.desired(&group, &client, &wsid, ops),
             Request::DeleteClients { group, clients } => {
                 for client in clients {
                     self.clear_client(&group, &client);
@@ -1069,12 +1072,13 @@ impl Groups {
         }
     }
 
-    /// Apply a client's desired-query changes to its group.
-    fn desired(&mut self, group_id: &str, client: &str, ops: Vec<DesiredOp>) {
+    /// Apply a client's desired-query changes to its group, and send its connection any errors it is owed.
+    fn desired(&mut self, group_id: &str, client: &str, wsid: &str, ops: Vec<DesiredOp>) {
         if !self.groups.contains_key(group_id) {
             log_warn!("desired queries for an unknown client group {group_id}");
             return;
         }
+        let mut errors = Vec::new();
         for op in ops {
             match op {
                 DesiredOp::Put {
@@ -1082,17 +1086,19 @@ impl Groups {
                     name,
                     ttl,
                     planned,
-                } => self.put(group_id, client, hash, &name, ttl, planned),
+                } => errors.extend(self.put(group_id, client, hash, &name, ttl, planned)),
                 DesiredOp::Del { hash } => self.del(group_id, client, &hash),
                 DesiredOp::Clear => self.clear_client(group_id, client),
             }
         }
+        let socket = self.groups[group_id].sockets.get(wsid);
+        if let (Some(socket), false) = (socket, errors.is_empty()) {
+            let text = protocol::transform_error(errors).into();
+            let _ = socket.sink.send(Outbound::Text(text));
+        }
     }
 
-    /// One client now desires `hash`; register it for the group when it
-    /// is new and it arrived planned (a query that could not be planned or
-    /// translated is known to the group with no subscription behind it;
-    /// its client was told by the connection).
+    /// One client now desires `hash`: register it when nothing serves it yet, and return the error owed when it cannot be served.
     fn put(
         &mut self,
         group_id: &str,
@@ -1100,8 +1106,8 @@ impl Groups {
         hash: String,
         name: &str,
         ttl: Option<f64>,
-        planned: Option<Result<Box<Translated>, String>>,
-    ) {
+        planned: Result<Box<Translated>, Json>,
+    ) -> Option<Json> {
         let lifetime = lifetime_of(ttl);
         self.mark(group_id);
         let group = self.groups.get_mut(group_id).expect("checked");
@@ -1128,23 +1134,18 @@ impl Groups {
             state.ttl = lifetime;
             match &state.refused {
                 Some((reason, when)) if when.elapsed() < REFUSAL_COOLDOWN => {
-                    let error = protocol::transform_error(vec![protocol::errored_query(
-                        &hash,
-                        &state.name,
-                        reason,
-                    )]);
-                    if let Some(socket) = group.sockets.get(client) {
-                        let _ = socket.sink.send(Outbound::Text(Arc::from(error)));
-                    }
-                    return;
+                    return Some(protocol::errored_query(&hash, &state.name, reason));
                 }
-                Some(_) => {
+                // Registering or registered: this client shares it, even if its own plan failed.
+                None if state.awaiting != 0 || state.sub.is_some() => return None,
+                // A stale refusal, or an earlier failure with nothing behind it, is decided afresh.
+                _ => {
                     group.queries.remove(&hash);
                 }
-                None => return,
             }
         }
-        let Some(Ok(translated)) = planned else {
+        let error = planned.as_ref().err().cloned();
+        let Ok(translated) = planned else {
             group.queries.insert(
                 hash,
                 QueryState {
@@ -1160,7 +1161,7 @@ impl Groups {
                     refused: None,
                 },
             );
-            return;
+            return error;
         };
         self.next_generation += 1;
         let token = self.next_generation;
@@ -1187,6 +1188,7 @@ impl Groups {
             token,
         });
         log_debug!("group {group_id}: query {name} ({hash}) registering");
+        None
     }
 
     /// The engine side registered a query (`reads` storage reads issued):
@@ -2145,32 +2147,11 @@ mod tests {
         /// The tab desires the query `hash`; the engine side registers it
         /// as `sub`, delivers `rows` and reports it complete.
         fn hydrate(&mut self, tab: &Tab, hash: &str, sub: u64, rows: &[(i64, &str)]) {
-            let query = MultiTableReadQuery::single(crate::model::SingleTableReadQuery::new(
-                "notes",
-                crate::model::Where::AND(Vec::new()),
-                crate::model::OrderBy::new("id", crate::model::Order::ASC),
-                u32::MAX,
-            ));
-            self.core.desired(
-                "g",
-                &format!("client-{}", tab.wsid),
-                vec![DesiredOp::Put {
-                    hash: hash.to_owned(),
-                    name: hash.to_owned(),
-                    ttl: None,
-                    planned: Some(Ok(Box::new(Translated {
-                        query,
-                        hidden: HashSet::new(),
-                        uncursored: None,
-                    }))),
-                }],
-            );
-            let token = loop {
-                match self.commands.try_recv().expect("a registration is sent") {
-                    Command::Register { token, .. } => break token,
-                    _ => continue,
-                }
-            };
+            self.ask(tab, hash, true);
+            let token = *self
+                .registrations()
+                .first()
+                .expect("a registration is sent");
             self.core.event(Event::Registered {
                 token,
                 sub: SubId(sub),
@@ -2179,6 +2160,43 @@ mod tests {
             });
             self.core.event(Event::Hydrated(vec![SubId(sub)]));
             self.core.flush();
+        }
+
+        /// The tab desires `hash`, planned or failed at its connection.
+        fn ask(&mut self, tab: &Tab, hash: &str, planned: bool) {
+            let query = MultiTableReadQuery::single(crate::model::SingleTableReadQuery::new(
+                "notes",
+                crate::model::Where::AND(Vec::new()),
+                crate::model::OrderBy::new("id", crate::model::Order::ASC),
+                u32::MAX,
+            ));
+            let planned = match planned {
+                true => Ok(Box::new(Translated {
+                    query,
+                    hidden: HashSet::new(),
+                    uncursored: None,
+                })),
+                false => Err(protocol::errored_query(hash, hash, "counting failed")),
+            };
+            let op = DesiredOp::Put {
+                hash: hash.to_owned(),
+                name: hash.to_owned(),
+                ttl: None,
+                planned,
+            };
+            self.core
+                .desired("g", &format!("client-{}", tab.wsid), &tab.wsid, vec![op]);
+        }
+
+        /// The tokens of every registration sent since the last look.
+        fn registrations(&mut self) -> Vec<u64> {
+            let mut tokens = Vec::new();
+            while let Ok(command) = self.commands.try_recv() {
+                if let Command::Register { token, .. } = command {
+                    tokens.push(token);
+                }
+            }
+            tokens
         }
 
         /// Deltas arrive from the engine side and the thread flushes.
@@ -2194,6 +2212,23 @@ mod tests {
     }
 
     impl Tab {
+        /// The hashes of every query error the tab's socket was sent since the last look.
+        fn errors(&mut self) -> Vec<String> {
+            let mut hashes = Vec::new();
+            while let Ok(outbound) = self.frames.try_recv() {
+                let Outbound::Text(text) = outbound else {
+                    continue;
+                };
+                let parsed: Json = serde_json::from_str(&text).expect("a JSON frame");
+                if parsed[0] == "transformError" {
+                    for error in parsed[1].as_array().into_iter().flatten() {
+                        hashes.push(error["id"].as_str().unwrap_or("").to_owned());
+                    }
+                }
+            }
+            hashes
+        }
+
         /// Every poke the tab's socket was sent since the last look.
         fn pokes(&mut self) -> Vec<Seen> {
             let mut out = Vec::new();
@@ -2408,6 +2443,72 @@ mod tests {
             let change = to_first.last().expect("a poke");
             assert_eq!(change.base.as_deref(), Some(at.as_str()));
             assert_eq!(change.puts, vec![(5, "five".to_owned())]);
+        });
+    }
+
+    /// A failed ask is told only to its own tab, and a later ask that plans registers the query.
+    #[test]
+    fn a_query_that_failed_once_registers_when_it_plans() {
+        on_local(|| {
+            let mut bench = Bench::new("262144");
+            let mut other = bench.connect("b", None).expect("accepted");
+            let mut tab = bench.connect("a", None).expect("accepted");
+            bench.ask(&tab, "h1", false);
+            assert_eq!(tab.errors(), vec!["h1"]);
+            assert!(other.errors().is_empty() && bench.registrations().is_empty());
+            bench.hydrate(&tab, "h1", 1, &[(1, "one")]);
+            assert_eq!(tab.pokes().last().expect("a poke").got, vec!["h1"]);
+        });
+    }
+
+    /// A failed ask for a query the group is registering or serving sends no error and registers nothing.
+    #[test]
+    fn a_failure_for_a_served_query_is_not_sent() {
+        on_local(|| {
+            let mut bench = Bench::new("262144");
+            let (first, mut second) = (
+                bench.connect("a", None).unwrap(),
+                bench.connect("b", None).unwrap(),
+            );
+            bench.ask(&first, "h1", true);
+            let token = bench.registrations()[0];
+            bench.ask(&second, "h1", false);
+            bench.core.event(Event::Registered {
+                token,
+                sub: SubId(1),
+                updates: vec![put(1, 1, "one")],
+                reads: 1,
+            });
+            bench.core.event(Event::Hydrated(vec![SubId(1)]));
+            bench.ask(&second, "h1", false);
+            assert!(second.errors().is_empty() && bench.registrations().is_empty());
+            bench.core.flush();
+            assert_eq!(second.pokes().last().expect("a poke").got, vec!["h1"]);
+        });
+    }
+
+    /// A tab asking again for a query the engine refused is told the refusal, and nothing registers.
+    #[test]
+    fn a_refused_query_asked_again_is_told_the_refusal() {
+        on_local(|| {
+            let mut bench = Bench::new("262144");
+            let mut tab = bench.connect("a", None).expect("accepted");
+            bench.ask(&tab, "h1", true);
+            let token = bench.registrations()[0];
+            bench.core.event(Event::Registered {
+                token,
+                sub: SubId(1),
+                updates: Vec::new(),
+                reads: 1,
+            });
+            bench.core.event(Event::Refused {
+                sub: SubId(1),
+                reason: "too many rows".to_owned(),
+            });
+            assert_eq!(tab.errors(), vec!["h1"]);
+            bench.ask(&tab, "h1", true);
+            assert_eq!(tab.errors(), vec!["h1"]);
+            assert!(bench.registrations().is_empty());
         });
     }
 
@@ -3545,15 +3646,16 @@ mod tests {
                         core.desired(
                             &group,
                             &format!("client-{g}"),
+                            "",
                             vec![DesiredOp::Put {
                                 hash: hash.clone(),
                                 name: hash,
                                 ttl: None,
-                                planned: Some(Ok(Box::new(Translated {
+                                planned: Ok(Box::new(Translated {
                                     query,
                                     hidden: HashSet::new(),
                                     uncursored: None,
-                                }))),
+                                })),
                             }],
                         );
                         thread_time += started.elapsed();
@@ -4183,15 +4285,16 @@ mod tests {
                     core.desired(
                         &format!("group-{g}"),
                         &format!("client-{g}"),
+                        "",
                         vec![DesiredOp::Put {
                             hash: hash.to_owned(),
                             name: hash.to_owned(),
                             ttl: None,
-                            planned: Some(Ok(Box::new(Translated {
+                            planned: Ok(Box::new(Translated {
                                 query,
                                 hidden: HashSet::new(),
                                 uncursored: None,
-                            }))),
+                            })),
                         }],
                     );
                     let token = loop {
