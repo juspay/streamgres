@@ -1,4 +1,6 @@
 ---
+import '../styles/home.css';
+
 const repo = 'https://github.com/juspay/streamgres';
 const title = 'Streamgres: live queries over PostgreSQL';
 const description =
@@ -52,21 +54,25 @@ const description =
 		</header>
 
 		<main>
-			<section class="hero" id="subscribe" data-station="subscribe">
+			<!-- hero: oversized headline, offset lede -->
+			<section class="row hero" id="subscribe" data-station="subscribe">
 				<p class="eyebrow mono">open source · Rust · PostgreSQL</p>
 				<h1>Every commit, streamed to exactly the queries it changes</h1>
-				<p class="lede">
-					Subscribe to SQL. Streamgres reads PostgreSQL's write-ahead log and sends each change only to the
-					subscriptions whose results it touches, in commit order, with no polling and no re-running queries.
-				</p>
-				<div class="ctas">
-					<a class="btn primary" href="/docs/start/library/">Try it in 5 minutes</a>
-					<a class="btn" href={repo}>View on GitHub</a>
+				<div class="hero-side">
+					<p class="lede">
+						Subscribe to SQL. Streamgres reads PostgreSQL's write-ahead log and sends each change only to the
+						subscriptions whose results it touches, in commit order, with no polling and no re-running queries.
+					</p>
+					<div class="ctas">
+						<a class="btn primary" href="/docs/start/library/">Try it in 5 minutes</a>
+						<a class="btn" href={repo}>View on GitHub</a>
+					</div>
 				</div>
 			</section>
 
-			<section class="router-wrap" id="route" data-station="route" aria-label="Commits routed to matching subscriptions">
-				<div class="router">
+			<!-- router: full-bleed band -->
+			<section class="band router-band" id="route" data-station="route" aria-label="Commits routed to matching subscriptions">
+				<div class="band-inner">
 					<div class="router-head">
 						<div class="controls">
 							<span class="mono small muted">commit a write</span>
@@ -81,37 +87,41 @@ const description =
 							<span><b id="st-skip">–</b> subscriptions untouched per write</span>
 						</div>
 					</div>
-					<svg id="router" viewBox="0 0 1000 380" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Animation of writes flowing from the WAL into Streamgres and on to matching subscriptions">
-						<defs>
-							<linearGradient id="ir" x1="0" x2="1">
-								<stop offset="0" stop-color="#ff3d8b" />
-								<stop offset="1" stop-color="#ff9a3c" />
-							</linearGradient>
-							<linearGradient id="lane" x1="0" x2="1">
-								<stop offset="0" stop-color="#ff3d8b" stop-opacity="0" />
-								<stop offset="1" stop-color="#ff9a3c" stop-opacity=".6" />
-							</linearGradient>
-						</defs>
-						<g id="wires"></g>
-						<rect x="0" y="189" width="440" height="2" fill="url(#lane)" />
-						<text x="0" y="172" class="lbl">wal · commit order</text>
-						<g id="engine">
-							<rect x="440" y="140" width="120" height="100" rx="12" class="engine" />
-							<text x="500" y="184" class="engine-t" text-anchor="middle">streamgres</text>
-							<text x="500" y="206" class="engine-lsn" text-anchor="middle" id="lsn">0/16B3A20</text>
-						</g>
-						<g id="subs"></g>
-						<g id="packets"></g>
-					</svg>
+					<div class="router-scroll">
+						<svg id="router" viewBox="0 0 1000 380" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Animation of writes flowing from the WAL into Streamgres and on to matching subscriptions">
+							<defs>
+								<linearGradient id="ir" x1="0" x2="1">
+									<stop offset="0" stop-color="#ff3d8b" />
+									<stop offset="1" stop-color="#ff9a3c" />
+								</linearGradient>
+								<linearGradient id="lane" x1="0" x2="1">
+									<stop offset="0" stop-color="#ff3d8b" stop-opacity="0" />
+									<stop offset="1" stop-color="#ff9a3c" stop-opacity=".6" />
+								</linearGradient>
+							</defs>
+							<g id="wires"></g>
+							<rect x="0" y="189" width="440" height="2" fill="url(#lane)" />
+							<text x="0" y="172" class="lbl">wal · commit order</text>
+							<g id="engine">
+								<rect x="440" y="140" width="120" height="100" rx="12" class="engine" />
+								<text x="500" y="184" class="engine-t" text-anchor="middle">streamgres</text>
+								<text x="500" y="206" class="engine-lsn" text-anchor="middle" id="lsn">0/16B3A20</text>
+							</g>
+							<g id="subs"></g>
+							<g id="packets"></g>
+						</svg>
+					</div>
+					<p class="mono small muted note">
+						Runs in your browser with the engine's rule: a write reaches a subscription only when a row enters,
+						leaves or changes inside its result
+					</p>
 				</div>
-				<p class="mono small muted note">
-					Runs in your browser with the engine's rule: a write reaches a subscription only when a row enters,
-					leaves or changes inside its result
-				</p>
 			</section>
 
-			<section class="scale" id="scale" data-station="scale">
-				<div class="scale-text">
+			<!-- scale: text left, field bleeds off the right edge -->
+			<section class="row split right-bleed scale" id="scale" data-station="scale">
+				<div class="split-text">
+					<p class="kicker mono">01 · routing</p>
 					<h2>A write costs the same at 10 or 10,000 subscribers</h2>
 					<p>
 						Each dot is a live subscription. Drag the slider and watch a write light up only the few whose
@@ -123,30 +133,18 @@ const description =
 						<input type="range" id="scale-n" min="1" max="4" step="0.01" value="3.5" />
 						<b class="mono" id="scale-n-out">3,162</b>
 					</label>
-					<dl class="scale-stats">
+					<dl class="stat-list">
 						<div><dt>reached by the last write</dt><dd class="mono" id="sc-hit">0</dd></div>
-						<div><dt>lookups by Streamgres</dt><dd class="mono" id="sc-look">4</dd></div>
+						<div><dt>lookups by Streamgres</dt><dd class="mono hot" id="sc-look">4</dd></div>
 						<div><dt>checks to re-run every query</dt><dd class="mono" id="sc-naive">3,162</dd></div>
 					</dl>
 				</div>
-				<div class="scale-canvas"><canvas id="scale-canvas" aria-label="Grid of subscriptions, lighting up as writes reach them"></canvas></div>
+				<div class="bleed-panel scale-canvas"><canvas id="scale-canvas" aria-label="Grid of subscriptions, lighting up as writes reach them"></canvas></div>
 			</section>
 
-			<section class="window" id="window" data-station="window">
-				<div class="window-text">
-					<h2>Break the window, watch it refill</h2>
-					<p>
-						This query keeps the five newest open tickets. Click one to close it. It leaves, and the next ticket
-						moves up from the buffer Streamgres keeps, with no database read. Only when the buffer runs dry does
-						it go back to PostgreSQL.
-					</p>
-					<dl class="scale-stats">
-						<div><dt>database reads</dt><dd class="mono" id="win-reads">1</dd></div>
-						<div><dt>rows served from the buffer</dt><dd class="mono" id="win-buffered">0</dd></div>
-					</dl>
-					<a class="link" href="/docs/concepts/windows/">How windows work</a>
-				</div>
-				<div class="query-card">
+			<!-- window: panel bleeds off the left edge, text right -->
+			<section class="row split left-bleed window" id="window" data-station="window">
+				<div class="bleed-panel query-card">
 					<div class="qc-head mono">
 						<span class="kw">SELECT</span> * <span class="kw">FROM</span> tickets <span class="kw">WHERE</span> status = <span class="str">'open'</span><br />
 						<span class="kw">ORDER BY</span> id <span class="kw">DESC LIMIT</span> 5
@@ -154,106 +152,174 @@ const description =
 					<ol class="rows mono" id="win-rows"></ol>
 					<div class="qc-log mono" id="win-log"></div>
 				</div>
+				<div class="split-text">
+					<p class="kicker mono">02 · windows</p>
+					<h2>Break the window, watch it refill</h2>
+					<p>
+						This query keeps the five newest open tickets. Click one to close it. The next ticket moves up from
+						the buffer Streamgres keeps, with no database read. Only when the buffer runs dry does it go back
+						to PostgreSQL.
+					</p>
+					<dl class="stat-list">
+						<div><dt>database reads</dt><dd class="mono hot" id="win-reads">1</dd></div>
+						<div><dt>rows served from the buffer</dt><dd class="mono" id="win-buffered">0</dd></div>
+					</dl>
+					<a class="link" href="/docs/concepts/windows/">How windows work</a>
+				</div>
 			</section>
 
-			<section class="caps" id="engine" data-station="engine">
-				<h2>What the engine does</h2>
-				<div class="cap-grid">
-					<article>
-						<h3>Shared views</h3>
-						<p>Identical queries share one view and one copy of each row. A new subscriber is served from memory, without a database read.</p>
-					</article>
-					<article>
-						<h3>Joins, live</h3>
-						<p><code>LEFT</code>, <code>RIGHT</code> and <code>INNER</code> joins at any depth, <code>EXISTS</code> anywhere in a filter, and the top n children per parent.</p>
-					</article>
-					<article>
+			<!-- engine: editorial index -->
+			<section class="row index" id="engine" data-station="engine">
+				<p class="kicker mono">03 · the engine</p>
+				<ol class="spec">
+					<li>
+						<span class="n mono">shared views</span>
+						<h3>Identical queries share one view</h3>
+						<p>One copy of each row, however many subscribers. A new subscriber is served from memory, without a database read.</p>
+					</li>
+					<li>
+						<span class="n mono">joins</span>
+						<h3>Joins stay live across tables</h3>
+						<p><code>LEFT</code>, <code>RIGHT</code> and <code>INNER</code> at any depth, <code>EXISTS</code> anywhere in a filter, and the top n children per parent.</p>
+					</li>
+					<li>
+						<span class="n mono">consistency</span>
 						<h3>One position in the log</h3>
-						<p>The engine sits at one point in the WAL. Initial reads are never ahead of it, so a row never goes backwards.</p>
-					</article>
-					<article>
-						<h3>Your PostgreSQL, unchanged</h3>
+						<p>Initial reads are never ahead of the engine's WAL position, so a row never goes backwards.</p>
+					</li>
+					<li>
+						<span class="n mono">postgres</span>
+						<h3>Your database, unchanged</h3>
 						<p>Follows a primary, a logical replica or a physical standby. New tables and columns are picked up while it runs.</p>
-					</article>
-				</div>
+					</li>
+				</ol>
 			</section>
 
-			<section class="numbers" id="measure" data-station="measure">
+			<!-- numbers: full-bleed band -->
+			<section class="band numbers" id="measure" data-station="measure">
 				<div class="big">
-					<div><b class="mono">0.9 µs</b><span>to route a write at 100 subscriptions</span></div>
-					<div><b class="mono">3.7 µs</b><span>at 10,000 subscriptions</span></div>
-					<div><b class="mono">34 ms</b><span>p99 commit to client, 200 clients on one channel</span></div>
+					<div><b class="mono">0.9<small>µs</small></b><span>to route a write at 100 subscriptions</span></div>
+					<div><b class="mono">3.7<small>µs</small></b><span>at 10,000 subscriptions</span></div>
+					<div><b class="mono">34<small>ms</small></b><span>p99 commit to client, 200 clients on one channel</span></div>
 				</div>
-				<p class="mono small muted">
+				<p class="mono small muted band-note">
 					Single runs on one Apple M4 Max, from the harness in the repository. An open benchmark across sync
-					engines is being built in public. <a href="/docs/project/benchmarks/">How it's measured</a>
+					engines is being built in public · <a href="/docs/project/benchmarks/">how it's measured</a>
 				</p>
 			</section>
 
-			<section class="demos" id="demos" data-station="demos">
-				<h2>Seen live at the booth</h2>
-				<p class="muted">Multiplayer apps where every phone and every screen is a live query</p>
-				<div class="demo-grid">
-					<a href="/demos/#tickstorm" class="demo wide">
-						<span class="mono small muted">10,000 alerts over real order books</span>
-						<h3>Tickstorm</h3>
-						<p>Live order books from Binance, Coinbase and Kraken. Each change wakes only the alerts it lands in.</p>
+			<!-- demos: rail that runs off the right edge -->
+			<section class="row demos" id="demos" data-station="demos">
+				<div class="demos-head">
+					<div>
+						<p class="kicker mono">04 · seen live</p>
+						<h2>Multiplayer apps where every screen is a live query</h2>
+					</div>
+					<a class="link" href="/demos/">All demos</a>
+				</div>
+				<div class="rail" id="rail">
+					<a href="/demos/#tickstorm" class="demo w-xl">
+						<canvas data-preview="book"></canvas>
+						<div class="demo-meta">
+							<span class="mono small muted">10,000 alerts over real order books</span>
+							<h3>Tickstorm</h3>
+							<p>Live order books from Binance, Coinbase and Kraken. Each change wakes only the alerts it lands in.</p>
+						</div>
 					</a>
-					<a href="/demos/#wildfire-run" class="demo">
-						<span class="mono small muted">every pixel a row</span>
-						<h3>Wildfire Run</h3>
-						<p>A phone-controlled arena where fire spreads one ring at a time.</p>
+					<a href="/demos/#wildfire-run" class="demo w-m tall">
+						<canvas data-preview="fire"></canvas>
+						<div class="demo-meta">
+							<span class="mono small muted">every pixel a row</span>
+							<h3>Wildfire Run</h3>
+							<p>A phone-controlled arena where fire spreads one ring at a time.</p>
+						</div>
 					</a>
-					<a href="/demos/#deep-dig" class="demo">
-						<span class="mono small muted">tap to every screen</span>
-						<h3>Deep Dig</h3>
-						<p>One mountain, everyone mining it at once.</p>
+					<a href="/demos/#deep-dig" class="demo w-l">
+						<canvas data-preview="dig"></canvas>
+						<div class="demo-meta">
+							<span class="mono small muted">tap to every screen</span>
+							<h3>Deep Dig</h3>
+							<p>One mountain, everyone mining it at once.</p>
+						</div>
 					</a>
-					<a href="/demos/#streamgres-canvas" class="demo">
-						<span class="mono small muted">a million pixels</span>
-						<h3>Canvas</h3>
-						<p>A picture painted live by bots and visitors.</p>
+					<a href="/demos/#streamgres-canvas" class="demo w-s">
+						<canvas data-preview="paint"></canvas>
+						<div class="demo-meta">
+							<span class="mono small muted">a million pixels</span>
+							<h3>Canvas</h3>
+							<p>A picture painted live by bots and visitors.</p>
+						</div>
 					</a>
+					<span class="rail-end" aria-hidden="true"></span>
 				</div>
 			</section>
 
-			<section class="use" id="use" data-station="use">
-				<h2>Use it your way</h2>
-				<div class="use-grid">
-					<div class="use-card">
-						<h3>Embed it in Rust</h3>
-						<p class="muted">Run the engine inside your own service</p>
-						<pre class="mono"><code><span class="c">// Cargo.toml</span>
-streamgres = {'{'} git = <span class="str">"https://github.com/juspay/streamgres"</span> {'}'}
+			<!-- use: switcher -->
+			<section class="row use" id="use" data-station="use">
+				<p class="kicker mono">05 · use it your way</p>
+				<div class="switcher">
+					<div class="choices" role="tablist" aria-label="Ways to use Streamgres">
+						<button role="tab" class="choice" aria-selected="true" data-pane="rust">
+							<span class="mono small muted">library</span>
+							<span class="choice-t">Embed it in Rust</span>
+						</button>
+						<button role="tab" class="choice" aria-selected="false" data-pane="server">
+							<span class="mono small muted">server</span>
+							<span class="choice-t">Run the server</span>
+						</button>
+						<button role="tab" class="choice" aria-selected="false" data-pane="zero">
+							<span class="mono small muted">clients</span>
+							<span class="choice-t">Connect Zero clients</span>
+						</button>
+					</div>
+					<div class="panes">
+						<div class="pane" data-pane="rust" role="tabpanel">
+							<div class="pane-bar mono small muted">src/main.rs</div>
+							<pre class="mono"><code><span class="c">// Cargo.toml: streamgres = {'{'} git = "https://github.com/juspay/streamgres" {'}'}</span>
+<span class="kw">let</span> query = parse_read(<span class="str">"SELECT * FROM tickets WHERE status = 'OPEN'"</span>, &amp;catalog)?;
+<span class="kw">let</span> (sub, initial) = ivm.register_query(query);
 
-<span class="kw">let</span> (sub, rows) = ivm.register_query(query);
-<span class="kw">let</span> deltas = ivm.incremental_update(&amp;write);</code></pre>
-						<a class="link" href="/docs/start/library/">Library quickstart</a>
-					</div>
-					<div class="use-card">
-						<h3>Run the server</h3>
-						<p class="muted">A WebSocket sync server in front of PostgreSQL</p>
-						<pre class="mono"><code>docker build -f docker/server/Dockerfile -t streamgres .
-docker run --env-file .env -p 4848:4848 streamgres</code></pre>
-						<a class="link" href="/docs/start/server/">Server quickstart</a>
-					</div>
-					<div class="use-card">
-						<h3>Connect Zero clients</h3>
-						<p class="muted">Unmodified <code>@rocicorp/zero</code> clients connect today</p>
-						<pre class="mono"><code><span class="kw">new</span> Zero({'{'}
-  server: <span class="str">'http://host:4848/sync'</span>,
-{'}'})</code></pre>
-						<a class="link" href="/docs/integrations/zero/">Zero clients</a>
+<span class="kw">let</span> write = parse_write(<span class="str">"UPDATE tickets SET status = 'CLOSED' WHERE id = 1"</span>, &amp;catalog)?;
+storage.apply(&amp;write);
+<span class="kw">for</span> delta <span class="kw">in</span> ivm.incremental_update(&amp;write) {'{'}
+    <span class="c">// Delete(#1): ticket 1 left the result</span>
+{'}'}</code></pre>
+							<a class="link" href="/docs/start/library/">Library quickstart</a>
+						</div>
+						<div class="pane" data-pane="server" role="tabpanel" hidden>
+							<div class="pane-bar mono small muted">terminal</div>
+							<pre class="mono"><code><span class="c"># PostgreSQL with wal_level = logical</span>
+cp .env.example .env
+docker build -f docker/server/Dockerfile -t streamgres .
+docker run --env-file .env -p 4848:4848 streamgres
+
+<span class="c"># ready when this returns 200</span>
+curl http://localhost:4848/health</code></pre>
+							<a class="link" href="/docs/start/server/">Server quickstart</a>
+						</div>
+						<div class="pane" data-pane="zero" role="tabpanel" hidden>
+							<div class="pane-bar mono small muted">app.ts</div>
+							<pre class="mono"><code><span class="kw">import</span> {'{'} Zero {'}'} <span class="kw">from</span> <span class="str">'@rocicorp/zero'</span>;
+
+<span class="kw">const</span> zero = <span class="kw">new</span> Zero({'{'}
+  server: <span class="str">'http://localhost:4848/sync'</span>,
+  <span class="c">// the rest of your options are unchanged</span>
+{'}'});</code></pre>
+							<a class="link" href="/docs/integrations/zero/">Zero clients</a>
+						</div>
 					</div>
 				</div>
 			</section>
 
-			<section class="open" id="open" data-station="open">
-				<h2>Built in the open</h2>
-				<p>Apache-2.0. The roadmap, the design discussions and every change happen on GitHub.</p>
-				<div class="ctas">
-					<a class="btn primary" href={repo}>View on GitHub</a>
-					<a class="btn" href="/docs/project/status/">What works today</a>
+			<!-- close -->
+			<section class="row open" id="open" data-station="open">
+				<h2 class="statement">Built in the open</h2>
+				<div class="open-side">
+					<p>Apache-2.0. The roadmap, the design discussions and every change happen on GitHub.</p>
+					<div class="ctas">
+						<a class="btn primary" href={repo}>View on GitHub</a>
+						<a class="btn" href="/docs/project/status/">What works today</a>
+					</div>
 				</div>
 			</section>
 		</main>
@@ -268,861 +334,24 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 			import { startField, startSpine } from '../scripts/field';
 			import { startScale } from '../scripts/scale';
 			import { startWindow } from '../scripts/window';
+			import { startPreviews } from '../scripts/previews';
 			startField();
 			startSpine();
 			start();
 			startScale();
 			startWindow();
+			startPreviews();
+
+			const choices = document.querySelectorAll<HTMLButtonElement>('.choice');
+			const panes = document.querySelectorAll<HTMLElement>('.pane');
+			const show = (name: string) => {
+				choices.forEach((c) => c.setAttribute('aria-selected', String(c.dataset.pane === name)));
+				panes.forEach((p) => (p.hidden = p.dataset.pane !== name));
+			};
+			choices.forEach((c) => {
+				c.addEventListener('click', () => show(c.dataset.pane!));
+				c.addEventListener('mouseenter', () => show(c.dataset.pane!));
+			});
 		</script>
 	</body>
 </html>
-
-<style is:global>
-	/* unslop direction (after github.com/heydamir/unslop, Damir Sokolovsky, CC BY 4.0)
-	   product: an engine that turns PostgreSQL queries into live subscriptions
-	   character: fast, exact, a little hot
-	   world: the write-ahead log at night, signal through fibre
-	   moments: the router, the 10,000-subscriber field, the window
-	   signature: the WAL position in mono */
-	:root {
-		--bg: #080a1c;
-		--surface: #0d1026;
-		--raised: #141838;
-		--line: rgba(238, 236, 255, 0.08);
-		--line-2: rgba(238, 236, 255, 0.14);
-		--fg: #eeecff;
-		--fg-2: #aeadc9;
-		--muted: #7a7996;
-		--accent: #ff7a59;
-		--hot-1: #ff3d8b;
-		--hot-2: #ff9a3c;
-		--add: #4fd69c;
-		--del: #ff4f7b;
-		--upd: #ffb547;
-		--font: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
-		--mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-		--ease: cubic-bezier(0.2, 0.7, 0.2, 1);
-		color-scheme: dark;
-	}
-	* {
-		box-sizing: border-box;
-	}
-	html {
-		scroll-behavior: smooth;
-	}
-	body {
-		margin: 0;
-		background: var(--bg);
-		color: var(--fg);
-		font: 400 16px/1.6 var(--font);
-		-webkit-font-smoothing: antialiased;
-		overflow-x: hidden;
-		position: relative;
-	}
-	a {
-		color: inherit;
-	}
-	code {
-		font-family: var(--mono);
-		font-size: 0.88em;
-		background: var(--raised);
-		padding: 0 4px;
-		border-radius: 4px;
-	}
-	.mono {
-		font-family: var(--mono);
-		font-variant-numeric: tabular-nums;
-	}
-	.small {
-		font-size: 13px;
-	}
-	.muted {
-		color: var(--muted);
-	}
-	main > section {
-		max-width: 1160px;
-		margin: 0 auto;
-		padding: 0 24px;
-		position: relative;
-	}
-	h1,
-	h2,
-	h3 {
-		font-weight: 500;
-		text-wrap: balance;
-		margin: 0;
-	}
-	h2 {
-		font-size: clamp(28px, 3.6vw, 40px);
-		line-height: 1.15;
-		letter-spacing: -0.02em;
-		margin-bottom: 16px;
-	}
-	h3 {
-		font-size: 17px;
-		margin-bottom: 8px;
-	}
-
-	#field {
-		position: fixed;
-		inset: 0;
-		width: 100vw;
-		height: 100vh;
-		z-index: 0;
-		pointer-events: none;
-	}
-	main,
-	.foot {
-		position: relative;
-		z-index: 1;
-	}
-
-	.top {
-		position: sticky;
-		top: 0;
-		z-index: 5;
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		height: 64px;
-		padding: 0 24px;
-		background: rgba(8, 10, 28, 0.88);
-		border-bottom: 1px solid var(--line);
-	}
-	.brand {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		text-decoration: none;
-		font: 500 16px var(--mono);
-	}
-	.mark {
-		width: 24px;
-		height: 24px;
-		fill: none;
-		stroke: var(--accent);
-		stroke-width: 2.2;
-		stroke-linecap: round;
-	}
-	.mark circle {
-		fill: var(--accent);
-		stroke: none;
-	}
-	.top nav {
-		display: flex;
-		gap: 24px;
-		font-size: 14px;
-	}
-	.top nav a {
-		color: var(--fg-2);
-		text-decoration: none;
-		transition: color 0.15s var(--ease);
-	}
-	.top nav a:hover {
-		color: var(--fg);
-	}
-
-	.hero {
-		padding-top: 96px !important;
-		padding-bottom: 40px !important;
-		animation: rise 0.7s var(--ease) both;
-	}
-	@keyframes rise {
-		from {
-			opacity: 0;
-			transform: translateY(12px);
-		}
-	}
-	.eyebrow {
-		color: var(--muted);
-		font-size: 13px;
-		margin: 0 0 20px;
-	}
-	h1 {
-		font-size: clamp(40px, 6.4vw, 76px);
-		line-height: 1.04;
-		letter-spacing: -0.035em;
-		max-width: 920px;
-	}
-	.lede {
-		max-width: 620px;
-		font-size: 19px;
-		line-height: 1.55;
-		color: var(--fg-2);
-		margin: 24px 0 32px;
-	}
-	.ctas {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 12px;
-	}
-	.btn {
-		display: inline-flex;
-		align-items: center;
-		height: 44px;
-		padding: 0 20px;
-		border-radius: 10px;
-		border: 1px solid var(--line-2);
-		background: var(--surface);
-		text-decoration: none;
-		font-weight: 500;
-		font-size: 15px;
-		transition:
-			background-color 0.15s var(--ease),
-			border-color 0.15s var(--ease);
-	}
-	.btn:hover {
-		background: var(--raised);
-	}
-	.btn:active {
-		transform: scale(0.98);
-	}
-	.btn.primary {
-		background: var(--fg);
-		color: var(--bg);
-		border-color: var(--fg);
-	}
-	.btn.primary:hover {
-		background: #ffffff;
-	}
-	a:focus-visible,
-	button:focus-visible,
-	input:focus-visible {
-		outline: 2px solid var(--accent);
-		outline-offset: 2px;
-	}
-
-	.router-wrap {
-		margin-top: 24px !important;
-	}
-	.router {
-		border: 1px solid var(--line);
-		border-radius: 16px;
-		background: var(--surface);
-		padding: 16px;
-		overflow-x: auto;
-	}
-	.router-head {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: space-between;
-		align-items: center;
-		gap: 12px 24px;
-		margin-bottom: 8px;
-	}
-	.controls {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 8px;
-	}
-	.controls > span {
-		margin-right: 4px;
-	}
-	.key {
-		height: 32px;
-		padding: 0 12px;
-		border-radius: 8px;
-		border: 1px solid var(--line-2);
-		border-bottom-width: 2px;
-		background: var(--raised);
-		color: var(--fg);
-		font-size: 12px;
-		cursor: pointer;
-		transition:
-			background-color 0.15s var(--ease),
-			border-color 0.15s var(--ease);
-	}
-	.key:hover {
-		border-color: rgba(255, 122, 89, 0.5);
-	}
-	.key:active {
-		transform: translateY(1px);
-		border-bottom-width: 1px;
-	}
-	.key.ghost {
-		background: transparent;
-		color: var(--fg-2);
-	}
-	.stats {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px 16px;
-		color: var(--muted);
-	}
-	.stats b {
-		color: var(--fg);
-		font-weight: 500;
-	}
-	#router {
-		width: 100%;
-		min-width: 720px;
-		height: auto;
-		display: block;
-	}
-	#router .lbl {
-		fill: var(--muted);
-		font: 12px var(--mono);
-	}
-	#router .engine {
-		fill: var(--raised);
-		stroke: var(--accent);
-		stroke-width: 1.5;
-	}
-	#router .engine-t {
-		fill: var(--fg);
-		font: 500 15px var(--mono);
-	}
-	#router .engine-lsn {
-		fill: var(--accent);
-		font: 12px var(--mono);
-	}
-	#router .wire {
-		stroke: rgba(255, 122, 89, 0.22);
-		stroke-width: 1.5;
-		fill: none;
-	}
-	#router .sub rect {
-		fill: var(--raised);
-		stroke: var(--line-2);
-		stroke-width: 1;
-		transition:
-			fill 0.3s var(--ease),
-			stroke 0.3s var(--ease);
-	}
-	#router .sub text {
-		fill: var(--fg-2);
-		font: 12px var(--mono);
-	}
-	#router .sub .q {
-		fill: var(--muted);
-		font-size: 11px;
-	}
-	#router .sub.hit rect {
-		stroke: var(--accent);
-		fill: rgba(255, 122, 89, 0.1);
-	}
-	#router .sub .badge {
-		font: 500 13px var(--mono);
-		transition: opacity 0.6s var(--ease);
-	}
-	#router .pkt text {
-		font: 11px var(--mono);
-		fill: #2a0712;
-	}
-	.note {
-		margin: 12px 0 0;
-	}
-
-	.scale,
-	.window {
-		margin-top: 160px !important;
-		display: grid;
-		grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-		gap: 56px;
-		align-items: center;
-	}
-	.scale p,
-	.window p {
-		color: var(--fg-2);
-		font-size: 17px;
-		margin: 0 0 24px;
-	}
-	.slider {
-		display: flex;
-		align-items: center;
-		gap: 16px;
-		margin-bottom: 24px;
-	}
-	.slider input {
-		flex: 1;
-		accent-color: var(--accent);
-	}
-	.slider b {
-		font-weight: 500;
-		min-width: 64px;
-		text-align: right;
-	}
-	.scale-stats {
-		margin: 0 0 24px;
-		display: grid;
-		border-top: 1px solid var(--line);
-	}
-	.scale-stats div {
-		display: flex;
-		justify-content: space-between;
-		align-items: baseline;
-		padding: 12px 0;
-		border-bottom: 1px solid var(--line);
-	}
-	.scale-stats dt {
-		color: var(--fg-2);
-		font-size: 15px;
-	}
-	.scale-stats dd {
-		margin: 0;
-		font-size: 20px;
-		font-weight: 500;
-	}
-	#sc-look,
-	#win-reads {
-		color: var(--accent);
-	}
-	.scale-canvas {
-		border: 1px solid var(--line);
-		border-radius: 16px;
-		background: var(--surface);
-		aspect-ratio: 7 / 5;
-		overflow: hidden;
-	}
-	.scale-canvas canvas {
-		width: 100%;
-		height: 100%;
-		display: block;
-	}
-
-	.link {
-		color: var(--accent);
-		text-decoration: none;
-		font-weight: 500;
-	}
-	.link:hover {
-		text-decoration: underline;
-	}
-	.query-card {
-		border: 1px solid var(--line);
-		border-radius: 16px;
-		background: var(--surface);
-		overflow: hidden;
-	}
-	.qc-head {
-		padding: 16px 20px;
-		font-size: 13px;
-		line-height: 1.7;
-		border-bottom: 1px solid var(--line);
-		color: var(--fg-2);
-	}
-	.kw {
-		color: #9fa6ff;
-	}
-	.str {
-		color: var(--upd);
-	}
-	.c {
-		color: var(--muted);
-	}
-	.rows {
-		list-style: none;
-		margin: 0;
-		padding: 8px;
-		font-size: 13px;
-	}
-	.rows li {
-		display: grid;
-		grid-template-columns: 56px minmax(0, 1fr) 72px 48px;
-		gap: 8px;
-		align-items: center;
-		height: 40px;
-		padding: 0 12px;
-		border-radius: 8px;
-		color: var(--fg-2);
-		transition:
-			background-color 0.2s var(--ease),
-			opacity 0.3s var(--ease);
-	}
-	.rows li.live {
-		cursor: pointer;
-		color: var(--fg);
-	}
-	.rows li.live:hover {
-		background: var(--raised);
-	}
-	.rows li.live:hover .close {
-		opacity: 1;
-	}
-	.rows li .close {
-		opacity: 0;
-		color: var(--del);
-		text-align: right;
-		transition: opacity 0.15s var(--ease);
-	}
-	.rows li.buf {
-		opacity: 0.45;
-	}
-	.rows li.enter {
-		animation: enter 0.45s var(--ease);
-	}
-	@keyframes enter {
-		from {
-			opacity: 0;
-			transform: translateY(8px);
-			background: rgba(255, 122, 89, 0.16);
-		}
-	}
-	.rows .sep {
-		display: block;
-		height: auto;
-		padding: 8px 12px 4px;
-		font-size: 11px;
-		color: var(--muted);
-		border-top: 1px dashed var(--line-2);
-		border-radius: 0;
-		margin-top: 4px;
-	}
-	.rows .sep.frontier {
-		border-top-color: rgba(255, 122, 89, 0.5);
-		color: var(--accent);
-	}
-	.qc-log {
-		border-top: 1px solid var(--line);
-		padding: 12px 20px;
-		font-size: 12px;
-		height: 96px;
-		overflow: hidden;
-		color: var(--muted);
-		display: flex;
-		flex-direction: column;
-	}
-	.qc-log .a {
-		color: var(--add);
-	}
-	.qc-log .d {
-		color: var(--del);
-	}
-	.qc-log .r {
-		color: var(--accent);
-	}
-
-	.caps {
-		margin-top: 160px !important;
-	}
-	.cap-grid {
-		display: grid;
-		grid-template-columns: repeat(4, minmax(0, 1fr));
-		gap: 24px;
-		border-top: 1px solid var(--line);
-		margin-top: 32px;
-		padding-top: 24px;
-	}
-	.cap-grid p {
-		color: var(--fg-2);
-		font-size: 15px;
-		margin: 0;
-	}
-
-	.numbers {
-		margin-top: 160px !important;
-	}
-	.big {
-		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 24px;
-		margin-bottom: 20px;
-	}
-	.big div {
-		border-top: 1px solid var(--line-2);
-		padding-top: 20px;
-	}
-	.big b {
-		display: block;
-		font-size: clamp(40px, 5.4vw, 64px);
-		font-weight: 400;
-		letter-spacing: -0.03em;
-		line-height: 1;
-		margin-bottom: 12px;
-	}
-	.big span {
-		color: var(--fg-2);
-		font-size: 15px;
-	}
-	.numbers a {
-		color: var(--accent);
-	}
-
-	.demos {
-		margin-top: 160px !important;
-	}
-	.demos > p {
-		margin: 0;
-	}
-	.demo-grid {
-		display: grid;
-		grid-template-columns: 2fr 1fr 1fr;
-		gap: 16px;
-		margin-top: 32px;
-	}
-	.demo {
-		display: block;
-		text-decoration: none;
-		border: 1px solid var(--line);
-		border-radius: 16px;
-		padding: 24px;
-		background: var(--surface);
-		transition:
-			background-color 0.15s var(--ease),
-			border-color 0.15s var(--ease);
-	}
-	.demo.wide {
-		grid-row: span 2;
-	}
-	.demo:hover {
-		background: var(--raised);
-		border-color: var(--line-2);
-	}
-	.demo h3 {
-		margin: 12px 0 8px;
-		font-size: 20px;
-	}
-	.demo.wide h3 {
-		font-size: 28px;
-	}
-	.demo p {
-		margin: 0;
-		color: var(--fg-2);
-		font-size: 15px;
-	}
-
-	.use {
-		margin-top: 160px !important;
-	}
-	.use-grid {
-		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 16px;
-		margin-top: 32px;
-	}
-	.use-card {
-		border: 1px solid var(--line);
-		border-radius: 16px;
-		padding: 24px;
-		background: var(--surface);
-		display: flex;
-		flex-direction: column;
-		min-width: 0;
-	}
-	.use-card p {
-		margin: 0 0 16px;
-		font-size: 14px;
-	}
-	.use-card pre {
-		margin: 0 0 16px;
-		padding: 16px;
-		background: var(--bg);
-		border: 1px solid var(--line);
-		border-radius: 8px;
-		font-size: 12px;
-		line-height: 1.6;
-		overflow-x: auto;
-		flex: 1;
-	}
-	.use-card pre code {
-		background: none;
-		padding: 0;
-		font-size: inherit;
-	}
-
-	.open {
-		margin: 160px auto 96px !important;
-	}
-	.open p {
-		color: var(--fg-2);
-		font-size: 17px;
-		margin: 0 0 24px;
-	}
-	.foot {
-		display: flex;
-		justify-content: space-between;
-		flex-wrap: wrap;
-		gap: 8px;
-		max-width: 1160px;
-		margin: 0 auto;
-		padding: 24px;
-		border-top: 1px solid var(--line);
-	}
-	.foot a {
-		text-decoration: none;
-	}
-	.foot a:hover {
-		color: var(--fg);
-	}
-
-	#orb {
-		position: fixed;
-		left: 0;
-		top: 0;
-		z-index: 4;
-		pointer-events: none;
-		opacity: 0;
-		transition: opacity 0.3s var(--ease);
-		will-change: transform;
-	}
-	#orb.on {
-		opacity: 1;
-	}
-	#orb .core {
-		position: absolute;
-		width: 10px;
-		height: 10px;
-		margin: -5px 0 0 -5px;
-		border-radius: 50%;
-		background: var(--accent);
-	}
-	#orb .ring {
-		position: absolute;
-		width: 40px;
-		height: 40px;
-		margin: -20px 0 0 -20px;
-		border-radius: 50%;
-		border: 1px solid rgba(255, 122, 89, 0.5);
-	}
-	#orb .orb-label {
-		position: absolute;
-		left: 28px;
-		top: 8px;
-		white-space: nowrap;
-		font-size: 11px;
-		color: var(--fg-2);
-		background: rgba(8, 10, 28, 0.9);
-		border: 1px solid var(--line-2);
-		padding: 2px 8px;
-		border-radius: 6px;
-	}
-	#orb .orb-label b {
-		color: var(--fg);
-		font-weight: 500;
-	}
-
-	#spine {
-		position: fixed;
-		left: 28px;
-		top: 120px;
-		bottom: 64px;
-		z-index: 3;
-		display: none;
-	}
-	#spine .track {
-		position: absolute;
-		left: 0;
-		top: 0;
-		bottom: 0;
-		width: 1px;
-		background: var(--line-2);
-	}
-	#spine-fill {
-		position: absolute;
-		inset: 0;
-		background: linear-gradient(var(--hot-1), var(--hot-2));
-		transform-origin: top;
-		transform: scaleY(0);
-	}
-	#spine-lsn {
-		position: absolute;
-		left: 12px;
-		transform: translateY(-50%);
-		font-size: 11px;
-		color: var(--accent);
-		white-space: nowrap;
-	}
-	#spine .stations {
-		list-style: none;
-		margin: 0;
-		padding: 0;
-		position: absolute;
-		left: 12px;
-		top: 0;
-		bottom: 0;
-		display: flex;
-		flex-direction: column;
-		justify-content: space-between;
-		font-size: 11px;
-		pointer-events: auto;
-	}
-	#spine .stations li {
-		color: var(--muted);
-		cursor: pointer;
-		margin-top: 28px;
-		position: relative;
-		transition: color 0.2s var(--ease);
-	}
-	#spine .stations li span {
-		position: absolute;
-		left: -15px;
-		top: 50%;
-		width: 5px;
-		height: 5px;
-		margin-top: -2px;
-		border-radius: 50%;
-		background: var(--muted);
-	}
-	#spine .stations li.on {
-		color: var(--fg-2);
-	}
-	#spine .stations li.on span {
-		background: var(--accent);
-	}
-	@media (min-width: 1320px) {
-		#spine {
-			display: block;
-		}
-	}
-
-	@media (max-width: 960px) {
-		.scale,
-		.window,
-		.big,
-		.use-grid {
-			grid-template-columns: minmax(0, 1fr);
-			gap: 32px;
-		}
-		.cap-grid {
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-		}
-		.demo-grid {
-			grid-template-columns: 1fr 1fr;
-		}
-		.demo.wide {
-			grid-column: span 2;
-			grid-row: auto;
-		}
-		.hero {
-			padding-top: 64px !important;
-		}
-		.scale,
-		.window,
-		.caps,
-		.numbers,
-		.demos,
-		.use {
-			margin-top: 112px !important;
-		}
-	}
-	@media (max-width: 560px) {
-		.cap-grid,
-		.demo-grid {
-			grid-template-columns: minmax(0, 1fr);
-		}
-		.demo.wide {
-			grid-column: auto;
-		}
-		.top nav {
-			gap: 16px;
-			font-size: 13px;
-		}
-		.top nav a:nth-child(3) {
-			display: none;
-		}
-		.rows li {
-			grid-template-columns: 44px minmax(0, 1fr) 64px 40px;
-		}
-		main > section,
-		.top {
-			padding-left: 16px;
-			padding-right: 16px;
-		}
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.hero {
-			animation: none;
-		}
-	}
-</style>

@@ -49,7 +49,7 @@ export function startField() {
 
 	const resize = () => {
 		dpr = Math.min(window.devicePixelRatio || 1, 2);
-		colHalf = Math.min(580, window.innerWidth / 2 - 24);
+		colHalf = Math.min(620, window.innerWidth / 2 - 24);
 		w = window.innerWidth;
 		h = window.innerHeight;
 		canvas.width = w * dpr;
