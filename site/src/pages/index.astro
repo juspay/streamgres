@@ -23,6 +23,12 @@ const description =
 		/>
 	</head>
 	<body>
+		<canvas id="field" aria-hidden="true"></canvas>
+		<div id="orb" aria-hidden="true"><span class="ring"></span><span class="core"></span><span class="orb-label mono"><b id="orb-count">0</b> deltas received</span></div>
+		<aside id="spine" aria-hidden="true">
+			<div class="track"><div id="spine-fill"></div><span id="spine-lsn" class="mono">0/16B3A20</span></div>
+			<ol class="stations mono"></ol>
+		</aside>
 		<header class="top">
 			<a class="brand" href="/" aria-label="Streamgres home">
 				<svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
@@ -43,7 +49,7 @@ const description =
 
 		<main>
 			<!-- HERO -->
-			<section class="hero">
+			<section class="hero" id="subscribe" data-station="subscribe">
 				<p class="eyebrow mono"><span class="dot"></span> open source · Rust · PostgreSQL</p>
 				<h1>Every commit,<br /><span class="flow">streamed to exactly<br />who needs it.</span></h1>
 				<p class="lede">
@@ -57,7 +63,7 @@ const description =
 			</section>
 
 			<!-- ROUTER VISUAL -->
-			<section class="router-wrap" aria-label="Animation: commits routed to matching subscriptions">
+			<section class="router-wrap reveal" id="route" data-station="route" aria-label="Animation: commits routed to matching subscriptions">
 				<div class="router-head">
 					<div class="mono small muted">postgres wal → streamgres → subscriptions</div>
 					<div class="stats mono small">
@@ -101,7 +107,7 @@ const description =
 			<div class="ticker mono" aria-hidden="true"><div class="ticker-track" id="ticker"></div></div>
 
 			<!-- LIVE QUERY -->
-			<section class="split">
+			<section class="split reveal" id="window" data-station="window">
 				<div>
 					<h2>A query that stays true.</h2>
 					<p>
@@ -127,7 +133,7 @@ const description =
 			</section>
 
 			<!-- CAPABILITIES -->
-			<section class="caps">
+			<section class="caps reveal" id="engine" data-station="engine">
 				<h2>Built so a write costs the same at 100 or 10,000 subscribers.</h2>
 				<div class="cap-grid">
 					<article>
@@ -164,7 +170,7 @@ const description =
 			</section>
 
 			<!-- NUMBERS -->
-			<section class="numbers">
+			<section class="numbers reveal" id="measure" data-station="measure">
 				<div class="big">
 					<div><b class="mono">0.9<small>µs</small></b><span>to route a write at 100 subscriptions</span></div>
 					<div><b class="mono">3.7<small>µs</small></b><span>at 10,000 subscriptions</span></div>
@@ -177,7 +183,7 @@ const description =
 			</section>
 
 			<!-- DEMOS -->
-			<section class="demos">
+			<section class="demos reveal" id="demos" data-station="demos">
 				<h2>Seen live at the booth.</h2>
 				<p class="muted">Multiplayer apps where every phone and every screen is a live query.</p>
 				<div class="demo-grid">
@@ -205,7 +211,7 @@ const description =
 			</section>
 
 			<!-- USE IT -->
-			<section class="use">
+			<section class="use reveal" id="use" data-station="use">
 				<h2>Use it your way.</h2>
 				<div class="use-grid">
 					<div class="use-card">
@@ -238,7 +244,7 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 			</section>
 
 			<!-- OPEN -->
-			<section class="open">
+			<section class="open reveal" id="open" data-station="open">
 				<h2>Built in the open.</h2>
 				<p>Apache-2.0. The roadmap, the design discussions and every change happen on GitHub.</p>
 				<div class="ctas">
@@ -256,6 +262,10 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 
 		<script>
 			import { start } from '../scripts/stream';
+			import { startField, startSpine, startReveal } from '../scripts/field';
+			startField();
+			startSpine();
+			startReveal();
 			start();
 		</script>
 	</body>
@@ -288,6 +298,7 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 	body {
 		margin: 0;
 		background: var(--bg);
+		position: relative;
 		color: var(--fg);
 		font: 400 16px/1.6 var(--font);
 		-webkit-font-smoothing: antialiased;
@@ -957,6 +968,248 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 		.flow,
 		.ticker-track,
 		.dot {
+			animation: none;
+		}
+	}
+	/* the river */
+	#field {
+		position: fixed;
+		inset: 0;
+		width: 100vw;
+		height: 100vh;
+		z-index: 0;
+		pointer-events: none;
+	}
+	main,
+	.top,
+	.foot,
+	.ticker {
+		position: relative;
+		z-index: 1;
+	}
+	.top {
+		position: sticky;
+		z-index: 5;
+	}
+
+	/* the subscriber orb */
+	#orb {
+		position: fixed;
+		left: 0;
+		top: 0;
+		z-index: 4;
+		pointer-events: none;
+		opacity: 0;
+		transition: opacity 0.4s;
+		will-change: transform;
+	}
+	#orb.on {
+		opacity: 1;
+	}
+	#orb .core {
+		position: absolute;
+		width: 14px;
+		height: 14px;
+		margin: -7px 0 0 -7px;
+		border-radius: 50%;
+		background: var(--stream);
+		box-shadow:
+			0 0 18px 4px rgba(62, 230, 193, 0.7),
+			0 0 60px 20px rgba(62, 230, 193, 0.25);
+	}
+	#orb .ring {
+		position: absolute;
+		width: 56px;
+		height: 56px;
+		margin: -28px 0 0 -28px;
+		border-radius: 50%;
+		border: 1px solid rgba(62, 230, 193, 0.45);
+		animation: ring 2.4s linear infinite;
+	}
+	@keyframes ring {
+		0% {
+			transform: scale(0.6);
+			opacity: 1;
+		}
+		100% {
+			transform: scale(2.4);
+			opacity: 0;
+		}
+	}
+	#orb .orb-label {
+		position: absolute;
+		left: 22px;
+		top: 12px;
+		white-space: nowrap;
+		font-size: 11px;
+		color: var(--fg-2);
+		background: rgba(6, 8, 13, 0.7);
+		border: 1px solid rgba(62, 230, 193, 0.25);
+		padding: 2px 8px;
+		border-radius: 999px;
+	}
+	#orb .orb-label b {
+		color: var(--stream-ink);
+		font-weight: 500;
+	}
+
+	/* the WAL spine */
+	#spine {
+		position: fixed;
+		left: 28px;
+		top: 120px;
+		bottom: 60px;
+		z-index: 3;
+		display: none;
+	}
+	#spine .track {
+		position: absolute;
+		left: 0;
+		top: 0;
+		bottom: 0;
+		width: 2px;
+		background: var(--line);
+		border-radius: 2px;
+	}
+	#spine-fill {
+		position: absolute;
+		inset: 0;
+		background: linear-gradient(var(--stream), #6fb8ff);
+		transform-origin: top;
+		transform: scaleY(0);
+		box-shadow: 0 0 12px rgba(62, 230, 193, 0.6);
+	}
+	#spine-lsn {
+		position: absolute;
+		left: 10px;
+		transform: translateY(-50%);
+		font-size: 11px;
+		color: var(--stream-ink);
+		white-space: nowrap;
+	}
+	#spine-lsn::before {
+		content: '';
+		position: absolute;
+		left: -15px;
+		top: 50%;
+		width: 8px;
+		height: 8px;
+		margin-top: -4px;
+		border-radius: 50%;
+		background: var(--stream);
+		box-shadow: 0 0 12px var(--stream);
+	}
+	#spine .stations {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		position: absolute;
+		left: 14px;
+		top: 0;
+		bottom: 0;
+		display: flex;
+		flex-direction: column;
+		justify-content: space-between;
+		font-size: 11px;
+		pointer-events: auto;
+	}
+	#spine .stations li {
+		color: var(--muted);
+		opacity: 0.5;
+		cursor: pointer;
+		transition: opacity 0.3s, color 0.3s;
+		padding-left: 0;
+		position: relative;
+		margin-top: 28px;
+	}
+	#spine .stations li span {
+		position: absolute;
+		left: -17px;
+		top: 50%;
+		width: 6px;
+		height: 6px;
+		margin-top: -3px;
+		border-radius: 50%;
+		background: var(--muted);
+	}
+	#spine .stations li.on {
+		color: var(--fg-2);
+		opacity: 1;
+	}
+	#spine .stations li.on span {
+		background: var(--stream);
+	}
+	@media (min-width: 1320px) {
+		#spine {
+			display: block;
+		}
+	}
+
+	/* sections rise as they arrive */
+	.reveal {
+		opacity: 0;
+		transform: translateY(40px);
+		transition:
+			opacity 0.9s ease,
+			transform 0.9s cubic-bezier(0.2, 0.7, 0.2, 1);
+	}
+	.reveal.in {
+		opacity: 1;
+		transform: none;
+	}
+
+	/* glass, so the river shows through */
+	.router,
+	.query-card,
+	.demo,
+	.use-card,
+	.btn:not(.primary) {
+		backdrop-filter: blur(10px);
+		-webkit-backdrop-filter: blur(10px);
+	}
+	.router {
+		background-color: rgba(12, 16, 23, 0.55) !important;
+	}
+	.query-card,
+	.use-card {
+		background: rgba(12, 16, 23, 0.72);
+	}
+	.demo {
+		background: linear-gradient(160deg, rgba(18, 24, 35, 0.75), rgba(12, 16, 23, 0.6));
+	}
+	.cap-grid article {
+		background: rgba(6, 8, 13, 0.72);
+		backdrop-filter: blur(8px);
+	}
+	.cap-grid {
+		background: rgba(232, 236, 244, 0.08);
+	}
+	.ticker {
+		background: rgba(12, 16, 23, 0.6);
+		backdrop-filter: blur(8px);
+	}
+	.hero::before {
+		content: '';
+		position: absolute;
+		inset: 20px -80px -20px -120px;
+		z-index: -1;
+		background: radial-gradient(ellipse 60% 70% at 35% 50%, rgba(6, 8, 13, 0.92), rgba(6, 8, 13, 0.6) 55%, transparent 80%);
+		pointer-events: none;
+	}
+	.split > div:first-child,
+	.caps h2,
+	.demos h2,
+	.use h2,
+	.open {
+		text-shadow: 0 0 24px rgba(6, 8, 13, 0.95);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.reveal {
+			opacity: 1;
+			transform: none;
+			transition: none;
+		}
+		#orb .ring {
 			animation: none;
 		}
 	}
