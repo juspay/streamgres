@@ -45,6 +45,7 @@ export default defineConfig({
 						{ label: 'Engine internals (main)', slug: 'docs/library/guide' },
 						{ label: 'The application server', slug: 'docs/server/app-server' },
 						{ label: 'Zero clients', slug: 'docs/integrations/zero' },
+						{ label: 'Migrate from zero-cache', slug: 'docs/integrations/migrate-from-zero-cache' },
 					],
 				},
 				{
@@ -55,6 +56,7 @@ export default defineConfig({
 						{ label: 'Configuration', slug: 'docs/server/configuration' },
 						{ label: 'Deploy', slug: 'docs/operate/deploy' },
 						{ label: 'Observability', slug: 'docs/operate/observability' },
+						{ label: 'Troubleshooting', slug: 'docs/operate/troubleshooting' },
 					],
 				},
 				{

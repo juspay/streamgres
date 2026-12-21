@@ -7,8 +7,8 @@ import { Steps } from '@astrojs/starlight/components';
 
 This quickstart uses the published `streamgres` crate from crates.io. It keeps query results current from PostgreSQL's logical change stream, so reads through `load_live` can be served from memory. Allow about ten minutes, including database setup.
 
-:::note[Two code lines]
-The published crate follows the `streamlib` branch. The repository's default `main` branch contains the WebSocket server and its internal engine API. For the supported crate API, use [docs.rs](https://docs.rs/streamgres/latest/streamgres/) and the steps below.
+:::note[Library or server]
+This page covers the published crate, `streamgres` 0.1.2, built from the [`streamlib` branch](https://github.com/juspay/streamgres/tree/streamlib). The WebSocket sync server on `main` is a separate program; see the [server quickstart](/docs/start/server/).
 :::
 
 <Steps>
@@ -26,7 +26,13 @@ The published crate follows the `streamlib` branch. The repository's default `ma
    tokio = { version = "1", features = ["full"] }
    ```
 
-2. Prepare PostgreSQL. Enable logical replication and run this SQL as an administrator (change the sample password):
+2. Prepare PostgreSQL. Turn on logical replication, then restart PostgreSQL:
+
+   ```sql
+   ALTER SYSTEM SET wal_level = logical;
+   ```
+
+   Then run this SQL as an administrator (change the sample password):
 
    ```sql
    CREATE ROLE app LOGIN REPLICATION PASSWORD 'change-me';
@@ -44,23 +50,36 @@ The published crate follows the `streamlib` branch. The repository's default `ma
 
    Set `DATABASE_URL` to the `app` role's connection string. `Streamgres::start` reports a setup error with the SQL it needs if the publication is missing or does not cover the configured schemas.
 
-3. Replace `src/main.rs`:
+3. Replace `src/main.rs`. It reads the same query every two seconds and prints where each answer came from:
 
    ```rust
+   use std::time::Duration;
+
    use streamgres::{Config, Sql, Streamgres};
 
    #[tokio::main]
    async fn main() -> Result<(), Box<dyn std::error::Error>> {
-       let database_url = std::env::var("DATABASE_URL")?;
-       let sg = Streamgres::start(Config::new(database_url)).await?;
+       let sg = Streamgres::start(Config::new(std::env::var("DATABASE_URL")?)).await?;
 
-       let rows = sg
-           .load_live(Sql::new(
-               "SELECT id, status FROM tickets WHERE org_id = $1",
-           ).bind(7i64))
-           .await?;
+       // Read the same query every two seconds for a minute.
+       for _ in 0..30 {
+           let (rows, trace) = sg
+               .load_live(Sql::new("SELECT id, status FROM tickets WHERE org_id = $1").bind(7i64))
+               .with_trace()
+               .await;
 
-       println!("{} rows returned", rows.len());
+           let mut line = Vec::new();
+           for row in rows?.iter() {
+               // Cells come in PostgreSQL's binary format.
+               let id = i64::from_be_bytes(row.bytes(0).ok_or("id is NULL")?.try_into()?);
+               let status = std::str::from_utf8(row.bytes(1).ok_or("status is NULL")?)?;
+               line.push(format!("#{id} {status}"));
+           }
+           println!("{} (served from {:?})", line.join(", "), trace.served);
+
+           tokio::time::sleep(Duration::from_secs(2)).await;
+       }
+
        sg.shutdown().await;
        Ok(())
    }
@@ -72,15 +91,37 @@ The published crate follows the `streamlib` branch. The repository's default `ma
    DATABASE_URL='postgres://app:change-me@localhost/app' cargo run
    ```
 
-   Replace the example URL with your local database credentials. The first read goes to PostgreSQL. Streamgres keeps the query current from committed changes; later reads can come from memory while it is caught up.
+   The first read goes to PostgreSQL while Streamgres loads the query; the reads after it come from memory. The output looks like this:
+
+   ```text
+   #1 open (served from Postgres)
+   #1 open (served from Memory)
+   #1 open (served from Memory)
+   ```
+
+5. While it runs, change the data from `psql`:
+
+   ```sql
+   UPDATE tickets SET status = 'closed' WHERE id = 1;
+   INSERT INTO tickets VALUES (3, 7, 'open');
+   ```
+
+   The next reads show both changes, still from memory. Streamgres applied them from PostgreSQL's change stream; nothing re-ran the query:
+
+   ```text
+   #1 closed, #3 open (served from Memory)
+   ```
 
 </Steps>
 
-## What this gives you
+## What just happened
 
-- Keep using SQL for reads; Streamgres tracks the query result from PostgreSQL's change feed.
-- Read rows from memory when the cache is current, or from PostgreSQL when it is not.
-- Use the crate's own runtime and connection pool; your application does not need to create a Tokio runtime for synchronous use, though this quickstart uses async Rust.
+- **The first read** went to PostgreSQL and registered the query.
+- **Every read after it** came from memory, kept current from PostgreSQL's change stream.
+- **Your writes** reached the result through that stream: an update to a held row, and a new row that matches.
+- **If memory cannot answer**, because the query is still loading or Streamgres is behind, the read goes to PostgreSQL instead.
+
+The crate brings its own runtime and connection pool; `.wait()` gives a blocking call for code without async.
 
 The result cells use PostgreSQL's binary format. See the [crate API docs](https://docs.rs/streamgres/latest/streamgres/) for `Row`, `Column`, health status, trace details, synchronous calls and supported query forms.
 

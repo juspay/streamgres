@@ -30,4 +30,6 @@ The full list, with what is not supported yet, is in [Query semantics](/docs/con
 
 - **Try it in five minutes:** [Library quickstart](/docs/start/library/), no database needed
 - **Understand it:** [How it works](/docs/concepts/how-it-works/)
+- **Coming from zero-cache:** [Migrate from zero-cache](/docs/integrations/migrate-from-zero-cache/)
 - **Run it in production:** [Deploy](/docs/operate/deploy/)
+- **Something wrong:** [Troubleshooting](/docs/operate/troubleshooting/)
