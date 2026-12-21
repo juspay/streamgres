@@ -102,7 +102,8 @@ pooling. It defaults to `STREAMGRES_PG_DSN`, preserving direct reads when
 unset. The PgBouncer database must resolve to the same PostgreSQL database
 and server as the direct DSN: each read imports a snapshot minted over the
 direct connection. Reads run in one `BEGIN`/`COMMIT` transaction, so the
-PgBouncer backend remains assigned through snapshot import and query. Keep
+PgBouncer backend remains assigned through snapshot import and query, and they
+prepare no statements, so `max_prepared_statements` can have any value. Keep
 the feed and snapshot minting on the direct DSN. `STREAMGRES_READ_CONNECTIONS`
 limits concurrent reads sent toward PgBouncer; `STREAMGRES_READ_IDLE_CONNECTIONS`
 limits how many Streamgres-to-PgBouncer client connections remain open while
