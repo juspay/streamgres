@@ -58,7 +58,7 @@ export function startWindow() {
 			li.tabIndex = 0;
 			li.setAttribute('role', 'button');
 			li.setAttribute('aria-label', `Close ticket ${r.id}`);
-			li.innerHTML = `<span>#${r.id}</span><span>${r.title}</span><span>team ${r.team}</span><span class="close">close</span>`;
+			li.innerHTML = `<span>#${r.id}</span><span>${r.title}</span><span>team ${r.team}</span><span class="close">close <b aria-hidden="true">×</b></span>`;
 			li.addEventListener('click', () => close(r.id));
 			li.addEventListener('keydown', (e) => {
 				if (e.key === 'Enter' || e.key === ' ') {
@@ -93,8 +93,14 @@ export function startWindow() {
 		if (held.length >= LIMIT) {
 			const moved = held[LIMIT - 1];
 			buffered += 1;
-			if (bufOut) bufOut.textContent = String(buffered);
-			note('a', `+ #${moved.id} moved up from the buffer, no database read`);
+			if (bufOut) {
+				bufOut.textContent = String(buffered);
+				const cell = bufOut.parentElement;
+				cell?.classList.remove('flash');
+				void cell?.offsetWidth;
+				cell?.classList.add('flash');
+			}
+			note('a',`+ #${moved.id} moved up from the buffer, no database read`);
 		}
 		if (held.length <= LIMIT) refill();
 		render();

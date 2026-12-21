@@ -1,20 +1,11 @@
 ---
-title: Using the library
-description: The Streamgres crate's modules, engines, drivers and storage, and how they fit together.
+title: Engine internals on main
+description: How the WebSocket server's internal engine, drivers and storage fit together.
 ---
 
-The Streamgres server is built from a library you can use directly: the same engine, the same drivers, and the same PostgreSQL change feed. Start with the [library quickstart](/docs/start/library/); this page explains the pieces it uses.
+This page describes implementation modules used by the WebSocket server on the repository's default `main` branch. These modules are internal details; they are not the supported API of the published crate.
 
-:::note
-The crate is not yet published to crates.io. Depend on it from Git:
-
-```toml
-[dependencies]
-streamgres = { git = "https://github.com/juspay/streamgres" }
-```
-
-It is version 0.1, so its API can change between commits. The reference documentation is generated from the code with `cargo doc --open`.
-:::
+The published Rust crate is built from the [`streamlib` branch](https://github.com/juspay/streamgres/tree/streamlib) and is available as `streamgres = "0.1.2"`. Start with the [library quickstart](/docs/start/library/) for that API, or read the [crate reference on docs.rs](https://docs.rs/streamgres/latest/streamgres/).
 
 ## The modules
 

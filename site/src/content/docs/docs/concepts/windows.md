@@ -9,7 +9,7 @@ A query like this is a **window**: the top 20 rows by some order.
 SELECT * FROM tickets WHERE status = 'open' ORDER BY created_at DESC LIMIT 20
 ```
 
-A subscriber receives exactly its 20 rows, and then only the changes to them: a newer ticket pushes the oldest one out; a ticket in the window that gets closed leaves, and the next one moves in.
+A subscriber receives up to 20 rows, and then only the changes to them: a newer ticket pushes the oldest one out; a ticket in the window that gets closed leaves, and the next one moves in.
 
 ## The buffer
 
@@ -26,7 +26,7 @@ The engine also tracks the **frontier**: the worst order value it knows is cover
 
 The frontier does two jobs:
 
-- **It filters writes before they arrive.** The condition "better than the frontier" is pushed into the routing index. A write far outside the window never even reaches the subscription.
+- **It filters writes during routing.** The condition "better than the frontier" is added to the routing index. A write far outside the window is filtered out before it reaches the subscription.
 - **It anchors the refill.** The next read starts at the frontier, so it can never skip rows the engine has not read yet. That is what keeps the top-*N* exact.
 
 When the read returns fewer rows than it asked for, the table has no more matching rows. There is then no frontier, and every matching row is held.

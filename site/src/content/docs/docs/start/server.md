@@ -12,12 +12,12 @@ Today the server speaks the [Zero](/docs/integrations/zero/) client protocol, so
 ## Requirements
 
 - Rust **1.88+** (edition 2024), or Docker
-- PostgreSQL with `wal_level = logical`, and about eight free `max_replication_slots` and `max_wal_senders`: one slot for the change feed, plus short-lived slots behind read snapshots. See [PostgreSQL setup](/docs/server/postgres/)
+- PostgreSQL with `wal_level = logical` and spare replication slots and WAL senders for the change feed and read snapshots. See [PostgreSQL setup](/docs/server/postgres/) for sizing details.
 - An application server exposing the query and mutate endpoints a Zero client uses. See [The application server](/docs/server/app-server/)
 
 ## 1. Prepare PostgreSQL
 
-Set `STREAMGRES_MASTER_PG_DSN` to a writable PostgreSQL superuser connection. At startup, Streamgres creates or validates the mutation schema, publication and DDL trigger stack. It refuses to start if an existing object differs from the configured app ID, shard or publication.
+Set `STREAMGRES_MASTER_PG_DSN` to a writable PostgreSQL superuser connection. At startup, Streamgres creates or validates the mutation schema, publication and DDL trigger stack. It refuses to start if an existing object differs from the configured app ID, shard or publication. See [PostgreSQL setup](/docs/server/postgres/) for the required privileges and database settings.
 
 ## 2. Configure
 
@@ -54,7 +54,7 @@ docker run --env-file .env -p 4848:4848 streamgres
 
 The server listens on `0.0.0.0:4848`. `GET /health` returns `503` while it starts and `200` once it is ready to serve queries.
 
-Point the client's `server` option at the server and its base path: `http://<host>:4848/sync` with the `.env.example` settings. Without `STREAMGRES_BASE_PATH` set, the base path is `/zero`.
+Point the Zero client's `server` option at the server and its base path. With the `.env.example` value `STREAMGRES_BASE_PATH=/sync`, use `http://<host>:4848/sync`; if unset, the base path defaults to `/zero`. See [Zero clients](/docs/integrations/zero/) for the client setup.
 
 ## Next
 

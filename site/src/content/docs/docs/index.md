@@ -3,16 +3,16 @@ title: What is Streamgres
 description: A subscription-native sync engine for PostgreSQL, written in Rust.
 ---
 
-Streamgres is a **subscription-native sync engine for PostgreSQL**. You subscribe to a SQL query and keep receiving the *delta*: the rows that entered, left or changed in its result, as soon as the change commits. There is no polling and no re-running of queries.
+Streamgres keeps SQL query results live as PostgreSQL data changes. A client subscribes to a query and receives only the rows that enter, leave or change in the result after a commit. It does not poll or rerun the full query for each write.
 
-Every subscription is an **incrementally maintained view**. Streamgres reads PostgreSQL's logical replication stream, and routes each committed change to exactly the views it affects. The cost of a write depends on how many conditions it matches, not on how many subscriptions exist.
+Each subscription is an **incrementally maintained view**. Streamgres reads PostgreSQL's logical replication stream and uses indexes over query conditions to find affected views. Identical queries can share a view and its rows.
 
 ## Two ways to use it
 
 | | Library | Server |
 | --- | --- | --- |
-| What it is | The engine as a Rust crate | A WebSocket sync server in front of PostgreSQL |
-| Use it when | You want live query results inside your own service | You want clients to subscribe over the network |
+| What it is | A published Rust crate that keeps query results current inside your app | A WebSocket sync server for remote clients |
+| Use it when | Your Rust service should read through a live query cache | Clients should subscribe over the network |
 | Start here | [Library quickstart](/docs/start/library/) | [Server quickstart](/docs/start/server/) |
 
 ## What it supports
@@ -21,8 +21,8 @@ Every subscription is an **incrementally maintained view**. Streamgres reads Pos
 - `ORDER BY` / `LIMIT` windows, refilled from a buffer as rows leave
 - `LEFT`, `RIGHT` and `INNER` joins at any depth, and `EXISTS` anywhere in a filter
 - Shared views: identical queries share one view and one copy of each row
-- A primary, a logical replica or a physical standby as the source
-- New tables and columns picked up while running
+- A primary, logical replica, or physical standby (PostgreSQL 16+) as the source
+- New tables and columns picked up while running; new columns with constant defaults are supported
 
 The full list, with what is not supported yet, is in [Query semantics](/docs/concepts/semantics/) and [Status](/docs/project/status/).
 

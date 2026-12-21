@@ -3,7 +3,7 @@ title: Routing and shared views
 description: How a write finds exactly the subscriptions it affects, and how identical queries share one view.
 ---
 
-Most systems that keep queries live do one of two things on every write: re-run the queries, or check the write against every subscription. Both get slower as subscriptions grow. Streamgres does neither: it looks the write up in an index of conditions.
+To route a write, Streamgres looks up changed column values in indexes of query conditions. It does not re-run every query or compare the row with every subscription.
 
 ## A write is looked up, not checked
 
@@ -17,7 +17,7 @@ Every subscription's filter is normalized to an **OR of ANDs**, and each conditi
 
 When a row changes, each of its column values is looked up once. That yields exactly the conditions it satisfies. Shared counters then fire the subscriptions whose conditions in one AND-group are all met.
 
-**The result:** going from 100 to 10 000 subscriptions, a write still touches the same 3–4 conditions. Routing a write takes 0.9 µs at 100 subscriptions and 3.7 µs at 10 000 (see [Benchmarks](/docs/project/benchmarks/)).
+In the routing benchmark, routing took 0.9 µs per write at 100 subscriptions and 3.7 µs at 10 000. These are single-run measurements on a shared M4 Max; see [Benchmarks](/docs/project/benchmarks/) for the setup and caveats.
 
 ## What a subscription receives
 

@@ -20,15 +20,15 @@ export default defineConfig({
 			},
 			sidebar: [
 				{
-					label: 'Get started',
+					label: 'Start here',
 					items: [
-						{ label: 'What is Streamgres', slug: 'docs' },
+						{ label: 'Overview', slug: 'docs' },
 						{ label: 'Library quickstart', slug: 'docs/start/library' },
 						{ label: 'Server quickstart', slug: 'docs/start/server' },
 					],
 				},
 				{
-					label: 'Concepts',
+					label: 'Understand',
 					items: [
 						{ label: 'How it works', slug: 'docs/concepts/how-it-works' },
 						{ label: 'Routing and shared views', slug: 'docs/concepts/routing' },
@@ -40,25 +40,19 @@ export default defineConfig({
 					],
 				},
 				{
-					label: 'Library',
-					items: [{ label: 'Using the library', slug: 'docs/library/guide' }],
-				},
-				{
-					label: 'Server',
+					label: 'Build and connect',
 					items: [
-						{ label: 'PostgreSQL setup', slug: 'docs/server/postgres' },
+						{ label: 'Engine internals (main)', slug: 'docs/library/guide' },
 						{ label: 'The application server', slug: 'docs/server/app-server' },
-						{ label: 'Schema changes', slug: 'docs/server/schema-changes' },
-						{ label: 'Configuration reference', slug: 'docs/server/configuration' },
+						{ label: 'Zero clients', slug: 'docs/integrations/zero' },
 					],
-				},
-				{
-					label: 'Integrations',
-					items: [{ label: 'Zero clients', slug: 'docs/integrations/zero' }],
 				},
 				{
 					label: 'Operate',
 					items: [
+						{ label: 'PostgreSQL setup', slug: 'docs/server/postgres' },
+						{ label: 'Schema changes', slug: 'docs/server/schema-changes' },
+						{ label: 'Configuration', slug: 'docs/server/configuration' },
 						{ label: 'Deploy', slug: 'docs/operate/deploy' },
 						{ label: 'Observability', slug: 'docs/operate/observability' },
 					],

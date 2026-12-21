@@ -3,7 +3,10 @@ title: Status
 description: What works in Streamgres today, its limitations, and what is being built next.
 ---
 
-Streamgres is built in the open. This page says what works today and what does not, so you can decide whether it fits.
+Streamgres is built in the open. The repository has two related entry points:
+
+- **`main`:** the WebSocket sync server and its internal engine implementation.
+- **`streamlib` branch:** source for the published Rust crate, currently version 0.1.2 on [crates.io](https://crates.io/crates/streamgres), with its [supported API documented on docs.rs](https://docs.rs/streamgres/latest/streamgres/).
 
 ## Works today
 
@@ -15,9 +18,9 @@ Streamgres is built in the open. This page says what works today and what does n
 - The server: Zero protocol v51, Prometheus metrics, OTLP push, structured logs, health and readiness endpoints, graceful shutdown
 - Clients that reconnect within `STREAMGRES_GROUP_TTL_MS` are caught up instead of starting over
 - Connections admitted only as the user the application server vouches for
-- The engine as a Rust library (not yet published to crates.io)
 
-## Limitations
+
+## Server and engine limitations (`main`)
 
 | Limitation | Effect |
 | --- | --- |
@@ -28,9 +31,8 @@ Streamgres is built in the open. This page says what works today and what does n
 | Filters are not capped in size | A pathological `OR` of `AND`s can be large after normalization |
 | Unsupported SQL | `LIKE` / `ILIKE`, `NOT EXISTS`, JSON operators, aggregates |
 
-## Being built
+## Being built on `main`
 
-- **Library:** publishing the crate to crates.io
 - **Benchmark:** an open, reproducible benchmark across sync engines; see [Benchmarks](/docs/project/benchmarks/)
 - **Engine:** aggregates (`GROUP BY`, `COUNT`), change notifications with previous values
 - **Client:** Streamgres's own protocol and client, in design

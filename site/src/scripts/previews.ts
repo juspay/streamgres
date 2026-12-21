@@ -6,13 +6,14 @@
 type Draw = (ctx: CanvasRenderingContext2D, w: number, h: number, t: number) => void;
 
 const HOT = (f: number, a = 1) => {
-	const g = Math.round(61 + 93 * f);
-	const b = Math.round(139 - 79 * f);
-	return `rgba(255,${g},${b},${a})`;
+	const r = Math.round(113 + 134 * f);
+	const g = Math.round(149 + 100 * f);
+	const b = Math.round(226 + 29 * f);
+	return `rgba(${r},${g},${b},${a})`;
 };
 const BG = '#090a11';
-const DIM = 'rgba(238,236,255,0.10)';
-const MID = 'rgba(238,236,255,0.28)';
+const DIM = 'rgba(230,238,255,0.10)';
+const MID = 'rgba(230,238,255,0.28)';
 
 function book(): Draw {
 	const levels = 14;
@@ -36,13 +37,19 @@ function book(): Draw {
 		ctx.fillStyle = MID;
 		ctx.textAlign = 'center';
 		ctx.fillText(`BTC  ${mid.toFixed(1)}`, cx, 26);
+		ctx.textAlign = 'left';
+		ctx.fillStyle = 'rgba(79,214,156,.8)';
+		ctx.fillText('BID', 16, top - 10);
+		ctx.textAlign = 'right';
+		ctx.fillStyle = 'rgba(255,117,128,.85)';
+		ctx.fillText('ASK', w - 16, top - 10);
 		for (let i = 0; i < levels; i++) {
 			const y = top + i * rowH;
 			const bw = bids[i] * (cx - 24);
 			const aw = asks[i] * (cx - 24);
-			ctx.fillStyle = HOT(0.1, 0.25 + bids[i] * 0.5);
+			ctx.fillStyle = `rgba(79,214,156,${0.2 + bids[i] * 0.52})`;
 			ctx.fillRect(cx - 4 - bw, y, bw, rowH - 3);
-			ctx.fillStyle = HOT(0.9, 0.25 + asks[i] * 0.5);
+			ctx.fillStyle = `rgba(255,117,128,${0.2 + asks[i] * 0.52})`;
 			ctx.fillRect(cx + 4, y, aw, rowH - 3);
 		}
 		if (flash > 0) {
@@ -99,8 +106,11 @@ function fire(): Draw {
 		for (let y = 0; y < rows; y++) {
 			for (let x = 0; x < cols; x++) {
 				const v = grid[y * cols + x];
-				if (v > 0) ctx.fillStyle = HOT(1 - v, 0.35 + v * 0.65);
-				else if (v < 0) ctx.fillStyle = `rgba(238,236,255,${0.03 - v * 0.05})`;
+				if (v > 0) {
+					const heat = Math.max(0, Math.min(1, v));
+					ctx.fillStyle = `rgba(255,${Math.round(118 + 105 * (1 - heat))},${Math.round(58 + 18 * (1 - heat))},${0.28 + heat * 0.72})`;
+				}
+				else if (v < 0) ctx.fillStyle = `rgba(230,238,255,${0.03 - v * 0.05})`;
 				else ctx.fillStyle = DIM;
 				ctx.fillRect(x * cell + 1, y * cell + 1, cell - 2, cell - 2);
 			}
@@ -150,7 +160,7 @@ function dig(): Draw {
 			for (let x = 0; x < cols; x++) {
 				const b = blocks[y * cols + x];
 				if (b === 0) continue;
-				ctx.fillStyle = b === 3 ? HOT(x / cols, 0.95) : b === 2 ? 'rgba(238,236,255,0.18)' : DIM;
+				ctx.fillStyle = b === 3 ? HOT(x / cols, 0.95) : b === 2 ? 'rgba(230,238,255,0.18)' : DIM;
 				ctx.fillRect(x * cell + 0.5, y * cell + 0.5, cell - 1, cell - 1);
 			}
 		}
@@ -177,7 +187,7 @@ function paint(): Draw {
 		const wave = Math.abs(Math.sin((y / n) * Math.PI * 3 + x / 8)) < 0.18;
 		if (d < 0.32) return HOT(x / n, 1);
 		if (wave) return HOT(1 - y / n, 0.8);
-		return `rgba(238,236,255,${0.05 + (1 - d) * 0.08})`;
+		return `rgba(230,238,255,${0.05 + (1 - d) * 0.08})`;
 	};
 	let k = 0;
 	let hold = 0;
@@ -208,6 +218,7 @@ function paint(): Draw {
 
 const MONO = '11px "Geist Mono", ui-monospace, monospace';
 const TITLES = ['login timeout', 'export CSV', 'dark mode', 'flaky test', 'slow search', 'invoice PDF', 'rate limit', 'cache miss'];
+const initialized = new WeakSet<HTMLCanvasElement>();
 
 // Live queries: a result whose rows enter at the top and change in place.
 function live(): Draw {
@@ -239,9 +250,9 @@ function live(): Draw {
 				ctx.fillRect(8, y + 2, w - 16, rh - 4);
 				r.flash = Math.max(0, r.flash - 0.04);
 			}
-			ctx.fillStyle = '#f2f1f7';
+			ctx.fillStyle = '#f7f9ff';
 			ctx.fillText(`#${r.id}`, 16, y + rh / 2 + 4);
-			ctx.fillStyle = 'rgba(242,241,247,0.55)';
+			ctx.fillStyle = 'rgba(247,249,255,0.55)';
 			ctx.fillText(r.title, 64, y + rh / 2 + 4);
 		});
 	};
@@ -310,11 +321,11 @@ function win(): Draw {
 		rows.forEach((id, i) => {
 			const y = 14 + i * rh + (i >= 5 ? rh * 0.5 : 0);
 			const liveRow = i < 5;
-			ctx.fillStyle = liveRow ? 'rgba(242,241,247,0.06)' : 'transparent';
+			ctx.fillStyle = liveRow ? 'rgba(247,249,255,0.06)' : 'transparent';
 			ctx.fillRect(12, y, w - 24, rh - 4);
-			ctx.fillStyle = liveRow ? '#f2f1f7' : 'rgba(242,241,247,0.32)';
+			ctx.fillStyle = liveRow ? '#f7f9ff' : 'rgba(247,249,255,0.32)';
 			ctx.fillText(`#${id}`, 20, y + rh / 2 + 2);
-			ctx.fillStyle = liveRow ? 'rgba(242,241,247,0.55)' : 'rgba(242,241,247,0.2)';
+			ctx.fillStyle = liveRow ? 'rgba(247,249,255,0.55)' : 'rgba(247,249,255,0.2)';
 			ctx.fillText(liveRow ? 'open' : 'buffer', w - 70, y + rh / 2 + 2);
 		});
 		const fy = 14 + 10 * rh + rh * 0.5;
@@ -351,25 +362,25 @@ function join(): Draw {
 		ctx.font = MONO;
 		const px = w / 2;
 		const py = 46;
-		ctx.strokeStyle = 'rgba(242,241,247,0.2)';
-		ctx.fillStyle = 'rgba(242,241,247,0.06)';
+		ctx.strokeStyle = 'rgba(247,249,255,0.2)';
+		ctx.fillStyle = 'rgba(247,249,255,0.06)';
 		ctx.fillRect(px - 60, py - 18, 120, 36);
 		ctx.strokeRect(px - 60, py - 18, 120, 36);
-		ctx.fillStyle = '#f2f1f7';
+		ctx.fillStyle = '#f7f9ff';
 		ctx.textAlign = 'center';
 		ctx.fillText('ticket #12', px, py + 4);
 		const slotY = (i: number) => 110 + i * ((h - 130) / 4);
 		for (let i = 0; i < 4; i++) {
 			const y = slotY(i);
-			ctx.strokeStyle = kids[i] ? 'rgba(255,122,89,0.45)' : 'rgba(242,241,247,0.08)';
+			ctx.strokeStyle = kids[i] ? 'rgba(255,122,89,0.45)' : 'rgba(247,249,255,0.08)';
 			ctx.beginPath();
 			ctx.moveTo(px, py + 18);
 			ctx.lineTo(px, y - 14);
 			ctx.lineTo(w * 0.28, y - 14);
 			ctx.stroke();
-			ctx.fillStyle = kids[i] ? 'rgba(255,122,89,0.12)' : 'rgba(242,241,247,0.03)';
+			ctx.fillStyle = kids[i] ? 'rgba(255,122,89,0.12)' : 'rgba(247,249,255,0.03)';
 			ctx.fillRect(w * 0.28, y - 28, w * 0.6, 28);
-			ctx.fillStyle = kids[i] ? '#f2f1f7' : 'rgba(242,241,247,0.2)';
+			ctx.fillStyle = kids[i] ? '#f7f9ff' : 'rgba(247,249,255,0.2)';
 			ctx.textAlign = 'left';
 			ctx.fillText(kids[i] ? `comment · #12` : '·', w * 0.28 + 10, y - 10);
 			ctx.textAlign = 'center';
@@ -382,7 +393,7 @@ function join(): Draw {
 			const down = y - (py + 18);
 			const x = d < down ? px : px - (d - down);
 			const yy = d < down ? py + 18 + d : y;
-			ctx.fillStyle = '#ff9a3c';
+			ctx.fillStyle = '#f7f9ff';
 			ctx.beginPath();
 			ctx.arc(x, yy, 4, 0, Math.PI * 2);
 			ctx.fill();
@@ -410,7 +421,7 @@ function lsn(): Draw {
 		ctx.font = MONO;
 		const line = h * 0.42;
 		const head = w * 0.7;
-		ctx.fillStyle = 'rgba(242,241,247,0.12)';
+		ctx.fillStyle = 'rgba(247,249,255,0.12)';
 		ctx.fillRect(0, line, w, 1);
 		for (let x = (t * 2) % 24; x < w; x += 24) ctx.fillRect(x, line - 3, 1, 6);
 		let pos = 0;
@@ -418,21 +429,21 @@ function lsn(): Draw {
 			c.x += 2.2;
 			const passed = c.x >= head;
 			if (passed) pos = Math.max(pos, c.lsn);
-			ctx.fillStyle = passed ? 'rgba(242,241,247,0.35)' : HOT(Math.min(1, c.x / head), 1);
+			ctx.fillStyle = passed ? 'rgba(247,249,255,0.35)' : HOT(Math.min(1, c.x / head), 1);
 			ctx.fillRect(c.x - 3, line - 8, 6, 16);
 		}
 		while (commits.length && commits[0].x > w + 20) commits.shift();
-		ctx.strokeStyle = '#ff7a59';
+		ctx.strokeStyle = '#a9c3ff';
 		ctx.beginPath();
 		ctx.moveTo(head, line - 34);
 		ctx.lineTo(head, line + 34);
 		ctx.stroke();
-		ctx.fillStyle = '#ff7a59';
+		ctx.fillStyle = '#a9c3ff';
 		ctx.textAlign = 'center';
 		ctx.fillText('engine', head, line - 42);
-		ctx.fillStyle = '#f2f1f7';
+		ctx.fillStyle = '#f7f9ff';
 		ctx.fillText(pos ? `0/${pos.toString(16).toUpperCase()}` : '0/16B3A20', head, line + 54);
-		ctx.fillStyle = 'rgba(242,241,247,0.4)';
+		ctx.fillStyle = 'rgba(247,249,255,0.4)';
 		ctx.textAlign = 'left';
 		ctx.fillText('wal · commit order', 14, h - 16);
 	};
@@ -443,9 +454,11 @@ const MAKERS: Record<string, () => Draw> = { book, fire, dig, paint, live, route
 export function startPreviews() {
 	const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 	document.querySelectorAll<HTMLCanvasElement>('canvas[data-preview]').forEach((canvas) => {
+		if (initialized.has(canvas)) return;
 		const make = MAKERS[canvas.dataset.preview ?? ''];
 		const ctx = canvas.getContext('2d');
 		if (!make || !ctx) return;
+		initialized.add(canvas);
 		const draw = make();
 		let w = 0;
 		let h = 0;

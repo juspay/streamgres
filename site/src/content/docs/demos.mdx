@@ -4,17 +4,22 @@ description: Live, multiplayer demos where every screen and every phone is a liv
 template: splash
 ---
 
+import DemoPreview from '../../components/DemoPreview.astro';
+import ProjectFeature from '../../components/ProjectFeature.astro';
+
 Each demo is a real app on PostgreSQL. Visitors join from their phones by scanning a QR code, and everything they see, on the phone and on the big screen, is a live query that Streamgres keeps up to date from the write-ahead log.
 
 ## Tickstorm
 
 **Ten thousand live alerts over real market data.**
 
+<DemoPreview kind="book" label="tickstorm · order book" />
+
 Live order books from Binance, Coinbase and Kraken land in PostgreSQL at about 1,000–2,500 row writes a second. Ten thousand price alerts are held open against Streamgres, plus one per visitor's phone. Each change wakes only the alerts it lands in.
 
 > The market wrote 48,210 rows while you watched. Your alert woke 3 times.
 
-| What it shows | How |
+| What it demonstrates | How it works |
 | --- | --- |
 | Write cost independent of subscribers | A write reaches only the alerts whose conditions it matches; the screen shows wakes per write from Streamgres's own counters |
 | Identical queries share work | Alerts snap to a price grid, so the 10,000 alerts are about 5,000 engine queries; a visitor whose alert already exists is answered from the shared result |
@@ -30,9 +35,11 @@ SELECT * FROM book WHERE
 
 **A multiplayer arena where every pixel is a row.**
 
+<DemoPreview kind="fire" label="wildfire run · shared arena" />
+
 A 64 × 36 pixel arena on the big screen; each visitor's phone becomes a D-pad. Fires start at random and spread one ring at a time; players dodge, throw water and revive each other. The game loop is SQL, one transaction per tick, and every player's view is a live query.
 
-| What it shows | How |
+| What it demonstrates | How it works |
 | --- | --- |
 | Many writers, many readers | Every move, fire ring and score is a row change, delivered to every phone and the big screen |
 | Changes from anywhere | The presenter can run `INSERT INTO fires …` in `psql`, and the fire appears on every screen within about a quarter of a second |
@@ -42,9 +49,11 @@ A 64 × 36 pixel arena on the big screen; each visitor's phone becomes a D-pad. 
 
 **One mountain, everyone mining it at once.**
 
+<DemoPreview kind="dig" label="deep dig · shared terrain" />
+
 Visitors dig down a shared mountain from their phones: dirt, rock, deep stone, and ores worth points. Pickaxes upgrade with coins, crystals appear deep in the mountain, and the hour's top scorer wins. Every block broken is a row change that every other miner sees.
 
-| What it shows | How |
+| What it demonstrates | How it works |
 | --- | --- |
 | Live shared state | Every tap is a write to PostgreSQL, and every phone and the big screen see the change within milliseconds |
 | Latency you can see | The phone shows how long your last tap took to reach the screens; the big screen shows taps a second and the time from PostgreSQL to the screen |
@@ -53,13 +62,17 @@ Visitors dig down a shared mountain from their phones: dirt, rock, deep stone, a
 
 **A million-pixel picture painted live.**
 
+<DemoPreview kind="paint" label="streamgres canvas · shared image" />
+
 One big picture, about 1333 × 750 pixels, painted one pixel at a time by bots and visitors towards a goal image. Every pixel is a row change, delivered live to every screen; when the picture is finished, every screen plays a timelapse of it.
 
-| What it shows | How |
+| What it demonstrates | How it works |
 | --- | --- |
 | High write rates | Bots paint 20–30 pixels a second, plus visitors |
 | Partitioned live queries | Each screen holds one live query per band of the picture |
 
 ---
+
+<ProjectFeature />
 
 All four run on the [Streamgres server](/docs/start/server/) with Zero clients. To build your own, start with the [library quickstart](/docs/start/library/) or the [server quickstart](/docs/start/server/).

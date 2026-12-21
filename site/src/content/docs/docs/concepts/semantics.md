@@ -6,7 +6,7 @@ description: What Streamgres queries support, and how changes reach subscribers.
 ## Supported
 
 - **Filters:** `AND`, `OR`, `=`, `!=` (or `<>`), `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`
-- **Windows:** `ORDER BY` with `LIMIT`. A subscriber receives exactly its page and the changes to it.
+- **Windows:** `ORDER BY` with `LIMIT`. A subscriber receives up to its page limit, then the changes to those rows as the window moves.
 - **Joins:** `LEFT`, `RIGHT` and `INNER` at any depth; joins on several columns
 - **`EXISTS`** anywhere in a filter, including inside `OR`
 - **Per-parent limits:** the top *n* children of each parent row

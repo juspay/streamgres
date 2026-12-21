@@ -25,81 +25,56 @@ const description =
 		/>
 	</head>
 	<body>
-		<canvas id="field" aria-hidden="true"></canvas>
-		<div id="orb" aria-hidden="true">
-			<span class="ring"></span><span class="core"></span>
-			<span class="orb-label mono"><b id="orb-count">0</b> deltas to you</span>
-		</div>
-		<aside id="spine" aria-hidden="true">
-			<div class="track"><div id="spine-fill"></div><span id="spine-lsn" class="mono">0/16B3A20</span></div>
-			<ol class="stations mono"></ol>
-		</aside>
+		<div id="cursor-grid" aria-hidden="true"></div>
 
 		<header class="top">
 			<a class="brand" href="/" aria-label="Streamgres home">
-				<svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
-					<path d="M3 10 C 11 10, 13 16, 21 16 S 29 22, 29 22" />
-					<path d="M3 16 H 21" />
-					<path d="M3 22 C 11 22, 13 16, 21 16" />
-					<circle cx="21" cy="16" r="3" />
+				<svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
+					<path d="M13 6h23l8 10h10l-9 38H22l-8-10H4L13 6Zm8 10-4 18h9L16 44h22l4-18h-9l12-10H21Z" fill-rule="evenodd" />
 				</svg>
 				<span>streamgres</span>
 			</a>
-			<nav aria-label="Site">
+			<nav id="site-nav" aria-label="Site">
 				<a href="/docs/">Docs</a>
 				<a href="/demos/">Demos</a>
 				<a href="/docs/project/benchmarks/">Benchmarks</a>
 				<a href="/docs/project/status/">Status</a>
 			</nav>
+			<button class="nav-toggle mono" type="button" aria-controls="site-nav" aria-expanded="false" aria-label="Open site navigation">Menu <span aria-hidden="true">+</span></button>
 			<a class="btn small-btn" href={repo}>GitHub</a>
 		</header>
 
 		<main>
 			<!-- hero -->
-			<section class="row hero" id="subscribe" data-station="subscribe">
-				<p class="eyebrow mono"><span class="pip"></span>open source · Rust · PostgreSQL</p>
-				<h1>Every commit, streamed to<br />exactly the queries it changes</h1>
-				<div class="ctas">
-					<a class="btn primary" href="/docs/start/library/">Get started</a>
-					<a class="btn" href="/docs/">Read the docs</a>
-				</div>
-
-				<div class="stairs">
-					<article class="stair s1">
-						<p><b>Live queries.</b> Subscribe to SQL and get the rows, then only what changes.</p>
-						<a class="more" href="/docs/">Learn more <span>→</span></a>
-						<div class="mini"><canvas data-preview="live"></canvas></div>
-					</article>
-					<article class="stair s2">
-						<p><b>Routed, not re-run.</b> A write is looked up once and reaches only matching queries.</p>
-						<a class="more" href="/docs/concepts/routing/">Learn more <span>→</span></a>
-						<div class="mini"><canvas data-preview="route"></canvas></div>
-					</article>
-					<article class="stair s3">
-						<p><b>Windows.</b> <code>ORDER BY … LIMIT</code> refills from a buffer, not the database.</p>
-						<a class="more" href="/docs/concepts/windows/">Learn more <span>→</span></a>
-						<div class="mini"><canvas data-preview="win"></canvas></div>
-					</article>
-					<article class="stair s4">
-						<p><b>Joins.</b> Related rows stay live across tables, at any depth.</p>
-						<a class="more" href="/docs/concepts/joins/">Learn more <span>→</span></a>
-						<div class="mini"><canvas data-preview="join"></canvas></div>
-					</article>
-					<article class="stair s5">
-						<p><b>One position.</b> Every update follows the WAL, in commit order.</p>
-						<a class="more" href="/docs/concepts/consistency/">Learn more <span>→</span></a>
-						<div class="mini"><canvas data-preview="lsn"></canvas></div>
-					</article>
+			<section class="row hero" id="subscribe">
+				<div class="hero-intro">
+					<div class="hero-copy">
+						<p class="eyebrow mono"><span class="pip"></span>open source · Rust · PostgreSQL</p>
+						<h1>Keep your query <span>live.</span></h1>
+						<p class="hero-deck">Subscribe to SQL once. Streamgres reads each PostgreSQL commit and sends only the rows that changed in your result.</p>
+						<div class="ctas">
+							<a class="btn primary" href="/docs/start/library/">Get started</a>
+							<a class="btn" href="/docs/concepts/how-it-works/">See how it works</a>
+						</div>
+					</div>
+					<div class="hero-live" id="hero-live" aria-label="Live example of a ticket write routed to a matching query">
+						<div class="hero-live-head mono"><span><i class="pip"></i>live query</span><span>tickets · team 3 · open</span></div>
+						<div class="hero-live-query mono"><span class="kw">SELECT</span> id, title <span class="kw">FROM</span> tickets<br /><span class="kw">WHERE</span> status = <span class="str">'open'</span> <span class="kw">AND</span> team = 3</div>
+						<div class="hero-live-rule"><span></span><span class="mono" id="hero-lsn">WAL · COMMIT 0/16B3A20</span><span></span></div>
+						<div class="hero-live-delta mono" id="hero-delta" aria-live="off"><span class="delta-tag" id="hero-op">UPDATE</span><span id="hero-row">#1842 · ticket</span><b>→</b><span class="delta-state" id="hero-state">still in result</span></div>
+						<div class="hero-live-foot mono"><span>one commit · one query</span><span>matching view · 01 / 06</span></div>
+					</div>
 				</div>
 			</section>
 
 			<!-- 01 router -->
-			<section class="row sec-row" data-station="route" id="route">
-				<header class="sec-head">
-					<span class="ghost mono" aria-hidden="true">01</span>
+			<section class="row sec-row" id="route">
+				<header class="route-intro">
 					<div>
-						<p class="statement">Commit a write and follow it. <span>It leaves the WAL, enters the engine, and reaches only the subscriptions it changes.</span></p>
+						<p class="eyebrow mono"><span class="pip"></span>01 · ROUTING</p>
+						<h2 class="route-title">One commit.<br /><span>Only matching queries move.</span></h2>
 					</div>
+					<p class="route-summary">Make a write and follow its delta. Unaffected subscriptions stay untouched.</p>
 				</header>
 			</section>
 			<section class="band router-band" aria-label="Commits routed to matching subscriptions">
@@ -118,59 +93,31 @@ const description =
 							<span><b id="st-skip">–</b> subscriptions untouched per write</span>
 						</div>
 					</div>
-					<div class="router-scroll">
-						<svg id="router" viewBox="0 0 1000 380" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Animation of writes flowing from the WAL into Streamgres and on to matching subscriptions">
-							<defs>
-								<linearGradient id="ir" x1="0" x2="1">
-									<stop offset="0" stop-color="#ff3d8b" />
-									<stop offset="1" stop-color="#ff9a3c" />
-								</linearGradient>
-								<linearGradient id="lane" x1="0" x2="1">
-									<stop offset="0" stop-color="#ff3d8b" stop-opacity="0" />
-									<stop offset="1" stop-color="#ff9a3c" stop-opacity=".6" />
-								</linearGradient>
-							</defs>
-							<g id="wires"></g>
-							<rect x="0" y="189" width="440" height="2" fill="url(#lane)" />
-							<text x="0" y="172" class="lbl">wal · commit order</text>
-							<g id="engine">
-								<rect x="440" y="140" width="120" height="100" rx="12" class="engine" />
-								<text x="500" y="184" class="engine-t" text-anchor="middle">streamgres</text>
-								<text x="500" y="206" class="engine-lsn" text-anchor="middle" id="lsn">0/16B3A20</text>
-							</g>
-							<g id="subs"></g>
-							<g id="packets"></g>
-						</svg>
-					</div>
+					<div class="fan" id="fan">
+							<svg class="fan-lines" id="fan-lines" aria-hidden="true"></svg>
+							<div class="fan-write">
+								<p class="fan-label mono"><span class="pip"></span>the row · click a field to change it</p>
+								<article class="ticket" id="ticket">
+									<header class="ticket-top mono"><span class="op-tag" id="t-op">UPDATE</span><span id="t-lsn">0/16B3A20</span></header>
+									<h3 class="ticket-title"><span class="mono muted" id="t-id">#0</span> <span id="t-title">waiting</span></h3>
+									<div class="ticket-fields">
+										<button type="button" class="field" data-field="status"><span class="field-k mono">status</span><span class="field-v" id="t-status"></span></button>
+										<button type="button" class="field" data-field="prio"><span class="field-k mono">priority</span><span class="field-v" id="t-prio"></span></button>
+										<button type="button" class="field" data-field="team"><span class="field-k mono">team</span><span class="field-v" id="t-team"></span></button>
+									</div>
+								</article>
+								<p class="fan-score mono" id="fan-score" aria-live="polite">reached <b>0</b> of 8 subscriptions</p>
+							</div>
+							<div class="fan-spine" aria-hidden="true">
+								<span class="spine-node mono">streamgres<br /><b id="spine-lsn">0/16B3A20</b></span>
+							</div>
+							<ol class="subs" id="subs-list" aria-label="Eight subscriptions; the ones a write changes light up"></ol>
+						</div>
 				</div>
 			</section>
 
-			<!-- 02 sphere -->
-			<section class="row split right-bleed scale" id="scale" data-station="scale">
-				<div class="split-text">
-					<span class="ghost mono small-ghost" aria-hidden="true">02</span>
-					<h2 class="bar mono"><span>A WRITE COSTS THE SAME</span><span>AT ANY SCALE</span></h2>
-					<p class="sub mono">EACH DOT IS A LIVE SUBSCRIPTION.</p>
-					<p>
-						Drag the slider up to 10,000 subscriptions and watch each write light only the few whose results it
-						changes. Streamgres finds them with one index lookup per column, not by checking every query.
-					</p>
-					<label class="slider">
-						<span class="mono small muted">subscriptions</span>
-						<input type="range" id="scale-n" min="1" max="4" step="0.01" value="3.7" />
-						<b class="mono" id="scale-n-out">5,012</b>
-					</label>
-					<dl class="stat-list">
-						<div><dt>reached by the last write</dt><dd class="mono" id="sc-hit">0</dd></div>
-						<div><dt>lookups by Streamgres</dt><dd class="mono hot" id="sc-look">4</dd></div>
-						<div><dt>checks to re-run every query</dt><dd class="mono" id="sc-naive">5,012</dd></div>
-					</dl>
-				</div>
-				<div class="sphere-wrap"><canvas id="scale-canvas" aria-label="A sphere of subscriptions, lighting up as writes reach them"></canvas></div>
-			</section>
-
-			<!-- 03 window -->
-			<section class="row split left-bleed window" id="window" data-station="window">
+			<!-- 02 window -->
+			<section class="row split left-bleed window" id="window">
 				<div class="bleed-panel query-card">
 					<div class="qc-head mono">
 						<span class="kw">SELECT</span> * <span class="kw">FROM</span> tickets <span class="kw">WHERE</span> status = <span class="str">'open'</span><br />
@@ -180,124 +127,148 @@ const description =
 					<div class="qc-log mono" id="win-log"></div>
 				</div>
 				<div class="split-text">
-					<span class="ghost mono small-ghost" aria-hidden="true">03</span>
-					<h2 class="bar mono"><span>BREAK THE WINDOW</span><span>WATCH IT REFILL</span></h2>
+					<h2 class="route-title split-title">Close a ticket.<br /><span>Watch it refill.</span></h2>
 					<p class="sub mono">CLICK A TICKET TO CLOSE IT.</p>
 					<p>
 						The query keeps the five newest open tickets. Close one and the next moves up from the buffer
 						Streamgres keeps, with no database read. Only when the buffer runs dry does it go back to
 						PostgreSQL.
 					</p>
-					<dl class="stat-list">
-						<div><dt>database reads</dt><dd class="mono hot" id="win-reads">1</dd></div>
-						<div><dt>rows served from the buffer</dt><dd class="mono" id="win-buffered">0</dd></div>
+					<dl class="win-stats">
+						<div><dt>database reads</dt><dd class="mono" id="win-reads">1</dd></div>
+						<div class="buffered"><dt>rows served from the buffer</dt><dd class="mono" id="win-buffered">0</dd></div>
 					</dl>
 					<a class="more" href="/docs/concepts/windows/">How windows work <span>→</span></a>
 				</div>
 			</section>
 
-			<!-- 04 engine -->
-			<section class="row index" id="engine" data-station="engine">
-				<header class="sec-head">
-					<span class="ghost mono" aria-hidden="true">04</span>
-					<p class="statement">What the engine does. <span>Four properties that hold for every subscription, at any scale.</span></p>
-				</header>
-				<ol class="spec">
-					<li>
-						<span class="n mono">SHARED VIEWS</span>
-						<h3>Identical queries share one view</h3>
-						<p>One copy of each row, however many subscribers. A new subscriber is served from memory, without a database read.</p>
-					</li>
-					<li>
-						<span class="n mono">JOINS</span>
-						<h3>Joins stay live across tables</h3>
-						<p><code>LEFT</code>, <code>RIGHT</code> and <code>INNER</code> at any depth, <code>EXISTS</code> anywhere in a filter, and the top n children per parent.</p>
-					</li>
-					<li>
-						<span class="n mono">CONSISTENCY</span>
-						<h3>One position in the log</h3>
-						<p>Initial reads are never ahead of the engine's WAL position, so a row never goes backwards.</p>
-					</li>
-					<li>
-						<span class="n mono">POSTGRES</span>
-						<h3>Your database, unchanged</h3>
-						<p>Follows a primary, a logical replica or a physical standby. New tables and columns are picked up while it runs.</p>
-					</li>
-				</ol>
-			</section>
-
-			<!-- 05 numbers -->
-			<section class="band numbers" id="measure" data-station="measure">
-				<div class="big">
-					<div class="stat-box"><p class="box-bar mono">routing a write</p><b>0.9<small>µs</small></b><span>at 100 subscriptions</span></div>
-					<div class="stat-box"><p class="box-bar mono">routing a write</p><b>3.7<small>µs</small></b><span>at 10,000 subscriptions</span></div>
-					<div class="stat-box"><p class="box-bar mono">commit to client</p><b>34<small>ms</small></b><span>p99, 200 clients on one channel</span></div>
+			<!-- 03 benchmarks -->
+			<section class="band benchmark" id="measure">
+				<div class="benchmark-inner">
+					<header class="benchmark-heading">
+						<div class="benchmark-heading-copy">
+							<p class="eyebrow mono"><span class="pip"></span>measured on one Apple M4 Max</p>
+							<h2>Benchmarks in the open</h2>
+							<p>Routing time rises from 0.9 to 3.7 microseconds as subscriptions grow 100×. Each write still checks the conditions it touches, not every subscription.</p>
+						</div>
+					</header>
+					<div class="benchmark-grid">
+						<div class="bench-panel route-bench">
+							<div class="bench-panel-head"><h3>Routing cost</h3><span class="mono">µs per write</span></div>
+							<svg class="bench-chart" viewBox="0 0 620 270" role="img" aria-label="Routing costs: 0.9 microseconds at 100 subscriptions, 1.7 microseconds at 1,000, and 3.7 microseconds at 10,000">
+								<defs>
+									<linearGradient id="routing-area" x1="0" y1="43" x2="0" y2="210" gradientUnits="userSpaceOnUse">
+										<stop offset="0" stop-color="#ff8a4c" stop-opacity=".24" />
+										<stop offset="1" stop-color="#ff8a4c" stop-opacity="0" />
+									</linearGradient>
+								</defs>
+								<path class="chart-grid" d="M72 210H590 M72 165H590 M72 120H590 M72 75H590 M72 30H590" />
+								<path class="chart-area" d="M112 170 L332 133 L552 43 L552 210 H112 Z" />
+								<text x="18" y="214">0</text><text x="18" y="169">1</text><text x="18" y="124">2</text><text x="18" y="79">3</text><text x="18" y="34">4</text>
+								<path class="chart-line" d="M112 170 L332 133 L552 43" />
+								<circle class="chart-point" data-point="100" cx="112" cy="170" r="7" />
+								<circle class="chart-point" data-point="1000" cx="332" cy="133" r="7" />
+								<circle class="chart-point selected" data-point="10000" cx="552" cy="43" r="7" />
+								<text class="chart-value" x="112" y="153">0.9 µs</text><text class="chart-value" x="332" y="116">1.7 µs</text><text class="chart-value" x="552" y="26">3.7 µs</text>
+								<text x="112" y="246" text-anchor="middle">100</text><text x="332" y="246" text-anchor="middle">1,000</text><text x="552" y="246" text-anchor="middle">10,000 subscriptions</text>
+							</svg>
+							<div class="bench-select" role="group" aria-label="Select subscription count">
+								<button type="button" data-bench-count="100">100</button>
+								<button type="button" data-bench-count="1000">1,000</button>
+								<button type="button" data-bench-count="10000" aria-pressed="true">10,000</button>
+							</div>
+							<p class="bench-readout mono" id="bench-readout" aria-live="polite">3.7 µs per write at 10,000 subscriptions</p>
+						</div>
+						<div class="bench-panel wire-bench">
+							<div class="bench-panel-head"><h3>Over the wire</h3><span class="mono">200 clients · one channel</span></div>
+							<div class="wire-lead"><b>1,000</b><span>updates / second<br />200,000 client rows / second</span></div>
+							<dl class="wire-stats">
+								<div><dt>every row delivered</dt><dd>yes</dd></div>
+								<div><dt>commit → client · median</dt><dd>28 ms</dd></div>
+								<div><dt>commit → client · p99</dt><dd>34 ms</dd></div>
+								<div><dt>CPU</dt><dd>1.2 cores</dd></div>
+							</dl>
+							<div class="wire-secondary"><b>20 channels</b><span>7,400 updates / second · every row delivered · 1.7 cores</span></div>
+						</div>
+					</div>
+					<div class="benchmark-comparison" id="benchmark-comparison" aria-label="Cross-engine benchmark status">
+						<div class="comparison-heading"><h3>Cross-engine comparison</h3><p>Same app, same data, same hardware for every engine. Results are published with the harness, so anyone can rerun them.</p></div>
+						<a class="more" href="/docs/project/benchmarks/#an-open-benchmark-for-sync-engines">Follow the method <span>→</span></a>
+					</div>
+					<div class="bench-bottom">
+						<div class="bench-run"><div><span class="mono small muted">RUN THE ROUTING BENCHMARK</span><code id="bench-command">cargo run --release --bin bench</code></div><button class="bench-copy" id="bench-copy" type="button">Copy command</button><span id="bench-copy-status" class="sr-only" aria-live="polite"></span></div>
+						<p class="bench-method"><span class="mono small muted">NEXT COMPARISON</span> First result time, p50/p95/p99 latency, memory, fan-out, and reconnect time. <a href="/docs/project/benchmarks/">Read the method</a></p>
+					</div>
+					<p class="benchmark-caveat mono small muted">Single runs on a shared M4 Max. Use these as Streamgres measurements, not as a comparison with other systems.</p>
 				</div>
-				<p class="mono small muted band-note">
-					Single runs on one Apple M4 Max, from the harness in the repository. An open benchmark across sync
-					engines is being built in public · <a href="/docs/project/benchmarks/">how it's measured</a>
-				</p>
 			</section>
 
-			<!-- 06 demos -->
-			<section class="row demos" id="demos" data-station="demos">
-				<header class="sec-head">
-					<span class="ghost mono" aria-hidden="true">06</span>
-					<div>
-						<h2 class="bar mono"><span>SEEN LIVE</span><span>AT THE BOOTH</span></h2>
-						<p class="sub mono">MULTIPLAYER APPS WHERE EVERY<br />SCREEN IS A LIVE QUERY.</p>
+			<!-- 04 built with streamgres -->
+			<section class="showcase" id="demos">
+				<header class="row showcase-head">
+					<div class="showcase-head-in">
+						<div>
+							<p class="eyebrow mono"><span class="pip"></span>04 · BUILT WITH STREAMGRES</p>
+							<h2 class="route-title">Built with Streamgres.<br /><span>Every screen a live query.</span></h2>
+						</div>
+						<a class="more" href="/demos/">All demos <span>→</span></a>
 					</div>
 				</header>
-				<div class="cascade">
-					<a class="win w1" href="/demos/#streamgres-canvas"><div class="win-bar mono">canvas.demo<span>⊠</span></div><canvas data-preview="paint"></canvas></a>
-					<a class="win w2" href="/demos/#deep-dig"><div class="win-bar mono">deep-dig.demo<span>⊠</span></div><canvas data-preview="dig"></canvas></a>
-					<a class="win w3" href="/demos/#wildfire-run"><div class="win-bar mono">wildfire-run.demo<span>⊠</span></div><canvas data-preview="fire"></canvas></a>
-					<a class="win w4" href="/demos/#tickstorm"><div class="win-bar mono">tickstorm.demo<span>⊠</span></div><canvas data-preview="book"></canvas></a>
-					<figure class="quote">
-						<blockquote>The market wrote 48,210 rows while you watched. Your alert woke 3 times.</blockquote>
-						<figcaption class="mono small muted">Tickstorm's screen · 10,000 alerts over live order books from Binance, Coinbase and Kraken</figcaption>
-						<a class="more" href="/demos/">All demos <span>→</span></a>
-					</figure>
+				<div class="mosaic-wrap">
+					<div class="mosaic">
+						<a class="tile t-big" href="/demos/#tickstorm"><canvas data-preview="book"></canvas><span class="tile-tag mono">streamgres team</span><span class="tile-meta"><b>Tickstorm</b><span>10,000 alerts over live order books</span></span></a>
+						<a class="tile t-big" href="/demos/#deep-dig"><canvas data-preview="dig"></canvas><span class="tile-tag mono">streamgres team</span><span class="tile-meta"><b>Deep Dig</b><span>One mountain, mined at once</span></span></a>
+						<a class="tile t-yours t-tall" href="https://github.com/juspay/streamgres/discussions/new?category=show-and-tell"><span class="yours-plus" aria-hidden="true">+</span><span class="tile-meta"><b>Your project here</b><span>Share it in Show and tell</span></span></a>
+						<a class="tile t-yours t-tall" href="https://github.com/juspay/streamgres/discussions/new?category=show-and-tell"><span class="yours-plus" aria-hidden="true">+</span><span class="tile-meta"><b>Your project here</b><span>A video and a demo link</span></span></a>
+					</div>
+					<aside class="select-note" id="select-note" aria-labelledby="select-note-title">
+						<button type="button" class="select-close" id="select-close" aria-label="Close">×</button>
+						<h3 class="mono" id="select-note-title">How are projects selected?</h3>
+						<p class="mono">We feature projects shared in <a href="https://github.com/juspay/streamgres/discussions">GitHub Discussions</a> under Show and tell.</p>
+						<p class="mono">To help us find yours, share a short video and a demo link.</p>
+					</aside>
+					<a class="submit-pill mono" href="https://github.com/juspay/streamgres/discussions/new?category=show-and-tell">submit project</a>
 				</div>
 			</section>
 
-			<!-- 07 use -->
-			<section class="row use" id="use" data-station="use">
+			<!-- 05 use -->
+			<section class="row use" id="use">
 				<header class="sec-head">
-					<span class="ghost mono" aria-hidden="true">07</span>
-					<p class="statement">Use it your way. <span>Embed the engine, run the server, or connect the clients you have.</span></p>
+					<p class="statement">Use it your way. <span>Add the crate to a Rust app, run the server, or connect Zero clients.</span></p>
 				</header>
 				<div class="switcher">
 					<div class="choices" role="tablist" aria-label="Ways to use Streamgres">
-						<button role="tab" class="choice" aria-selected="true" data-pane="rust">
-							<span class="mono small muted">LIBRARY</span>
-							<span class="choice-t">Embed it in Rust</span>
+						<button id="use-rust-tab" role="tab" class="choice" aria-selected="true" aria-controls="use-rust-panel" tabindex="0" data-pane="rust">
+							<span class="mono small muted">RUST LIBRARY · v0.1.2</span>
+							<span class="choice-t">Cache reads in Rust</span>
 						</button>
-						<button role="tab" class="choice" aria-selected="false" data-pane="server">
+						<button id="use-server-tab" role="tab" class="choice" aria-selected="false" aria-controls="use-server-panel" tabindex="-1" data-pane="server">
 							<span class="mono small muted">SERVER</span>
 							<span class="choice-t">Run the server</span>
 						</button>
-						<button role="tab" class="choice" aria-selected="false" data-pane="zero">
+						<button id="use-zero-tab" role="tab" class="choice" aria-selected="false" aria-controls="use-zero-panel" tabindex="-1" data-pane="zero">
 							<span class="mono small muted">CLIENTS</span>
 							<span class="choice-t">Connect Zero clients</span>
 						</button>
 					</div>
 					<div class="panes">
-						<div class="pane" data-pane="rust" role="tabpanel">
-							<div class="pane-bar mono small muted">src/main.rs</div>
-							<pre class="mono"><code><span class="c">// Cargo.toml: streamgres = {'{'} git = "https://github.com/juspay/streamgres" {'}'}</span>
-<span class="kw">let</span> query = parse_read(<span class="str">"SELECT * FROM tickets WHERE status = 'OPEN'"</span>, &amp;catalog)?;
-<span class="kw">let</span> (sub, initial) = ivm.register_query(query);
+						<div class="pane" id="use-rust-panel" data-pane="rust" role="tabpanel" aria-labelledby="use-rust-tab" tabindex="0">
+							<div class="pane-bar mono small muted"><span>src/main.rs</span><button type="button" class="pane-copy mono" data-copy>Copy</button></div>
+							<pre class="mono"><code><span class="c">// Cargo.toml: streamgres = "0.1.2"</span>
+<span class="kw">let</span> sg = Streamgres::start(Config::new(database_url)).await?;
+<span class="kw">let</span> rows = sg
+    .load_live(
+        Sql::new(<span class="str">"SELECT id, status FROM tickets WHERE org_id = $1"</span>)
+            .bind(7i64),
+    )
+    .await?;
 
-<span class="kw">let</span> write = parse_write(<span class="str">"UPDATE tickets SET status = 'CLOSED' WHERE id = 1"</span>, &amp;catalog)?;
-storage.apply(&amp;write);
-<span class="kw">for</span> delta <span class="kw">in</span> ivm.incremental_update(&amp;write) {'{'}
-    <span class="c">// Delete(#1): ticket 1 left the result</span>
-{'}'}</code></pre>
+<span class="kw">println!</span>(<span class="str">"{'{}'} live tickets"</span>, rows.len());
+sg.shutdown().await;</code></pre>
 							<a class="more pane-link" href="/docs/start/library/">Library quickstart <span>→</span></a>
 						</div>
-						<div class="pane" data-pane="server" role="tabpanel" hidden>
-							<div class="pane-bar mono small muted">terminal</div>
+						<div class="pane" id="use-server-panel" data-pane="server" role="tabpanel" aria-labelledby="use-server-tab" tabindex="0" hidden>
+							<div class="pane-bar mono small muted"><span>terminal</span><button type="button" class="pane-copy mono" data-copy>Copy</button></div>
 							<pre class="mono"><code><span class="c"># PostgreSQL with wal_level = logical</span>
 cp .env.example .env
 docker build -f docker/server/Dockerfile -t streamgres .
@@ -307,8 +278,8 @@ docker run --env-file .env -p 4848:4848 streamgres
 curl http://localhost:4848/health</code></pre>
 							<a class="more pane-link" href="/docs/start/server/">Server quickstart <span>→</span></a>
 						</div>
-						<div class="pane" data-pane="zero" role="tabpanel" hidden>
-							<div class="pane-bar mono small muted">app.ts</div>
+						<div class="pane" id="use-zero-panel" data-pane="zero" role="tabpanel" aria-labelledby="use-zero-tab" tabindex="0" hidden>
+							<div class="pane-bar mono small muted"><span>app.ts</span><button type="button" class="pane-copy mono" data-copy>Copy</button></div>
 							<pre class="mono"><code><span class="kw">import</span> {'{'} Zero {'}'} <span class="kw">from</span> <span class="str">'@rocicorp/zero'</span>;
 
 <span class="kw">const</span> zero = <span class="kw">new</span> Zero({'{'}
@@ -322,13 +293,19 @@ curl http://localhost:4848/health</code></pre>
 			</section>
 
 			<!-- close -->
-			<section class="row open" id="open" data-station="open">
-				<h2 class="closing">Built in the open</h2>
-				<div class="open-side">
-					<p>Apache-2.0. The roadmap, the design discussions and every change happen on GitHub.</p>
-					<div class="ctas">
-						<a class="btn primary" href={repo}>View on GitHub</a>
-						<a class="btn" href="/docs/project/status/">What works today</a>
+			<section class="row open" id="open">
+				<div class="open-inner">
+					<div class="open-lead">
+						<p class="eyebrow mono"><span class="pip"></span>OPEN SOURCE · APACHE-2.0</p>
+						<h2 class="closing">Built in the open</h2>
+					</div>
+					<div class="open-side">
+						<p>Start with the published Rust crate, or explore the server source and follow the project’s roadmap.</p>
+						<div class="ctas">
+							<a class="btn primary" href="/docs/start/library/">Start with Rust</a>
+							<a class="btn" href={repo}>View server source</a>
+						</div>
+						<p class="open-note mono small muted"><span class="pip"></span>SERVER · MAIN BRANCH · LIBRARY · STREAMLIB BRANCH · CRATES.IO v0.1.2</p>
 					</div>
 				</div>
 			</section>
@@ -341,26 +318,102 @@ curl http://localhost:4848/health</code></pre>
 
 		<script>
 			import { start } from '../scripts/stream';
-			import { startField, startSpine } from '../scripts/field';
-			import { startScale } from '../scripts/scale';
 			import { startWindow } from '../scripts/window';
 			import { startPreviews } from '../scripts/previews';
-			startField();
-			startSpine();
 			start();
-			startScale();
 			startWindow();
 			startPreviews();
 
 			const choices = document.querySelectorAll<HTMLButtonElement>('.choice');
 			const panes = document.querySelectorAll<HTMLElement>('.pane');
 			const show = (name: string) => {
-				choices.forEach((c) => c.setAttribute('aria-selected', String(c.dataset.pane === name)));
+				choices.forEach((c) => {
+					const selected = c.dataset.pane === name;
+					c.setAttribute('aria-selected', String(selected));
+					c.tabIndex = selected ? 0 : -1;
+				});
 				panes.forEach((p) => (p.hidden = p.dataset.pane !== name));
 			};
 			choices.forEach((c) => {
 				c.addEventListener('click', () => show(c.dataset.pane!));
-				c.addEventListener('mouseenter', () => show(c.dataset.pane!));
+				c.addEventListener('keydown', (event) => {
+					const current = Array.from(choices).indexOf(c);
+					const next = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? (current + 1) % choices.length
+						: event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? (current - 1 + choices.length) % choices.length
+						: event.key === 'Home' ? 0
+						: event.key === 'End' ? choices.length - 1
+						: -1;
+					if (next < 0) return;
+					event.preventDefault();
+					choices[next].focus();
+					show(choices[next].dataset.pane!);
+				});
+			});
+
+			const top = document.querySelector<HTMLElement>('.top');
+			const navToggle = document.querySelector<HTMLButtonElement>('.nav-toggle');
+			const siteNav = document.querySelector<HTMLElement>('#site-nav');
+			const closeMenu = () => {
+				top?.removeAttribute('data-menu-open');
+				navToggle?.setAttribute('aria-expanded', 'false');
+				navToggle?.setAttribute('aria-label', 'Open site navigation');
+			};
+			navToggle?.addEventListener('click', () => {
+				const open = navToggle.getAttribute('aria-expanded') !== 'true';
+				navToggle.setAttribute('aria-expanded', String(open));
+				navToggle.setAttribute('aria-label', open ? 'Close site navigation' : 'Open site navigation');
+				top?.toggleAttribute('data-menu-open', open);
+			});
+			siteNav?.querySelectorAll('a').forEach((link) => link.addEventListener('click', closeMenu));
+			document.addEventListener('keydown', (event) => {
+				if (event.key === 'Escape') closeMenu();
+			});
+
+			const benchValues: Record<string, string> = { '100': '0.9', '1000': '1.7', '10000': '3.7' };
+			const benchReadout = document.querySelector<HTMLElement>('#bench-readout');
+			document.querySelectorAll<HTMLButtonElement>('[data-bench-count]').forEach((button) => {
+				button.addEventListener('click', () => {
+					const count = button.dataset.benchCount!;
+					document.querySelectorAll('[data-bench-count]').forEach((item) => item.setAttribute('aria-pressed', String(item === button)));
+					document.querySelectorAll('.chart-point').forEach((point) => point.classList.toggle('selected', (point as SVGCircleElement).dataset.point === count));
+					benchReadout!.textContent = `${benchValues[count]} µs per write at ${Number(count).toLocaleString()} subscriptions`;
+				});
+			});
+			if (matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches) {
+				const grid = document.querySelector<HTMLElement>('#cursor-grid');
+				window.addEventListener('pointermove', (event) => {
+					grid?.style.setProperty('--mx', `${event.clientX}px`);
+					grid?.style.setProperty('--my', `${event.clientY}px`);
+					grid?.classList.add('on');
+				}, { passive: true });
+				document.documentElement.addEventListener('pointerleave', () => grid?.classList.remove('on'));
+			}
+
+			document.querySelector('#select-close')?.addEventListener('click', () => {
+				document.querySelector<HTMLElement>('#select-note')!.hidden = true;
+			});
+
+			document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((button) =>
+				button.addEventListener('click', async () => {
+					const code = button.closest('.pane')?.querySelector('pre')?.textContent ?? '';
+					try {
+						await navigator.clipboard.writeText(code);
+						button.textContent = 'Copied';
+					} catch {
+						button.textContent = 'Select to copy';
+					}
+					setTimeout(() => (button.textContent = 'Copy'), 1600);
+				}),
+			);
+
+			document.querySelector<HTMLButtonElement>('#bench-copy')?.addEventListener('click', async () => {
+				const status = document.querySelector<HTMLElement>('#bench-copy-status');
+				try {
+					await navigator.clipboard.writeText(document.querySelector('#bench-command')!.textContent!);
+					status!.textContent = 'Benchmark command copied.';
+				} catch {
+					status!.textContent = 'Select the command above to copy it.';
+				}
 			});
 		</script>
 	</body>

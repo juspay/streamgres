@@ -3,6 +3,8 @@ title: How it works
 description: The routing index, shared frames, join tree and runtime behind Streamgres.
 ---
 
+A subscription starts with a database read at a consistent snapshot. After that, committed changes arrive from PostgreSQL's logical replication stream. Streamgres routes each change to matching subscriptions and sends only the resulting row additions, removals or updates.
+
 ```text
 clients                       Streamgres                             PostgreSQL
   │                              │                                        │
@@ -15,7 +17,7 @@ clients                       Streamgres                             PostgreSQL
   │<─ delta: rows added/removed ─┤                                        │
 ```
 
-## The engine
+## Inside the engine
 
 The engine has four parts.
 
@@ -28,7 +30,7 @@ The engine has four parts.
 - For a write, each column value is looked up once, which yields exactly the conditions it satisfies.
 - Shared counters then fire the subscriptions whose conditions are all met.
 
-This is why a write touches the same 3–4 conditions whether there are 100 or 10 000 subscriptions.
+The routing work depends on the indexed conditions matched by a write. Delivery work also depends on how many subscriptions the write actually affects.
 
 ### 2. Shared frames
 
