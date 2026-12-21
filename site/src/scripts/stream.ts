@@ -1,14 +1,15 @@
-// The homepage animation: a simulated `tickets` table, a stream of writes,
-// and six subscriptions. Each write is routed with the rule Streamgres uses:
-// a subscription receives a delta only when the row entered, left or changed
-// inside its result.
+// The hero router: a simulated `tickets` table, a stream of writes, and six
+// subscriptions. Each write is routed with the rule Streamgres uses: a
+// subscription receives a delta only when the row entered, left or changed
+// inside its result. Visitors can commit writes themselves.
 
 type Row = { id: number; title: string; status: 'open' | 'closed'; team: 1 | 2 | 3; prio: 'low' | 'high' };
 type Kind = 'add' | 'del' | 'upd';
+type Op = 'insert' | 'update' | 'delete';
 type Write = { sql: string; before?: Row; after?: Row };
 
 const SVG = 'http://www.w3.org/2000/svg';
-const TITLES = [
+export const TITLES = [
 	'login timeout', 'export to CSV', 'dark mode', 'flaky test', 'slow search', 'invoice PDF',
 	'webhook retry', 'SSO redirect', 'rate limit', 'mobile layout', 'cache miss', 'audit log',
 	'billing email', 'upload fails', 'typo in docs', 'memory leak', 'sort order', 'push token',
@@ -50,15 +51,15 @@ export function start() {
 		table.set(r.id, r);
 	}
 
-	const nextWrite = (): Write => {
-		const roll = Math.random();
-		if (roll < 0.4 || table.size < 20) {
+	const nextWrite = (op?: Op): Write => {
+		const pick = op ?? (Math.random() < 0.4 || table.size < 20 ? 'insert' : Math.random() < 0.8 ? 'update' : 'delete');
+		if (pick === 'insert' || table.size === 0) {
 			const r = newRow();
 			table.set(r.id, r);
-			return { sql: `INSERT #${r.id}`, after: r };
+			return { sql: `INSERT #${r.id} team=${r.team}`, after: r };
 		}
 		const before = rand([...table.values()]);
-		if (roll < 0.85 || table.size < 25) {
+		if (pick === 'update') {
 			const after = { ...before };
 			const field = rand(['status', 'status', 'prio', 'team'] as const);
 			if (field === 'status') after.status = before.status === 'open' ? 'closed' : 'open';
@@ -81,9 +82,7 @@ export function start() {
 		return null;
 	};
 
-	setupTicker();
 	const router = setupRouter(reduced);
-	const query = setupQuery(table);
 	let writes = 0;
 	let deltas = 0;
 	let untouched = 0;
@@ -91,9 +90,8 @@ export function start() {
 	const stDeltas = document.getElementById('st-deltas');
 	const stSkip = document.getElementById('st-skip');
 
-	const tick = () => {
-		if (document.hidden) return;
-		const w = nextWrite();
+	const commit = (op?: Op) => {
+		const w = nextWrite(op);
 		lsn += 0x40 + Math.floor(Math.random() * 0x400);
 		const hits = SUBS.map((s) => route(w, s.pred));
 		const touched = hits.filter(Boolean).length;
@@ -105,36 +103,38 @@ export function start() {
 			if (stDeltas) stDeltas.textContent = deltas.toLocaleString();
 			if (stSkip) stSkip.textContent = `${(untouched / writes).toFixed(1)} of ${SUBS.length}`;
 		});
-		query?.apply(w);
 	};
-	tick();
-	setInterval(tick, reduced ? 2600 : 1100);
-}
 
-function setupTicker() {
-	const track = document.getElementById('ticker');
-	if (!track) return;
-	const ops = ['INSERT', 'UPDATE', 'UPDATE', 'DELETE'];
-	const tables = ['tickets', 'comments', 'users', 'orders', 'book', 'pixels'];
-	let lsn = 0x16a0000;
-	const parts: string[] = [];
-	for (let i = 0; i < 28; i++) {
-		lsn += 0x80 + Math.floor(Math.random() * 0x900);
-		parts.push(
-			`<span><span class="k">0/${hex(lsn)}</span> COMMIT ${rand(ops)} ${rand(tables)} #${100 + Math.floor(Math.random() * 900)}</span>`,
-		);
-	}
-	track.innerHTML = parts.join('') + parts.join('');
+	let auto = !reduced;
+	const autoBtn = document.getElementById('auto');
+	const setAuto = (on: boolean) => {
+		auto = on;
+		if (autoBtn) {
+			autoBtn.textContent = `auto: ${on ? 'on' : 'off'}`;
+			autoBtn.setAttribute('aria-pressed', String(on));
+		}
+	};
+	setAuto(auto);
+	autoBtn?.addEventListener('click', () => setAuto(!auto));
+	document.querySelectorAll<HTMLButtonElement>('[data-op]').forEach((b) =>
+		b.addEventListener('click', () => {
+			setAuto(false);
+			commit(b.dataset.op as Op);
+		}),
+	);
+
+	commit();
+	setInterval(() => {
+		if (auto && !document.hidden) commit();
+	}, 1200);
 }
 
 function setupRouter(reduced: boolean) {
-	const svg = document.getElementById('router');
 	const wires = document.getElementById('wires');
 	const subsG = document.getElementById('subs');
 	const packets = document.getElementById('packets');
 	const lsnText = document.getElementById('lsn');
-	const glow = document.getElementById('engine-glow');
-	if (!svg || !wires || !subsG || !packets || !lsnText || !glow) return null;
+	if (!wires || !subsG || !packets || !lsnText) return null;
 
 	const boxes: { g: SVGGElement; badge: SVGTextElement; path: SVGPathElement; timer?: number }[] = [];
 	SUBS.forEach((s, i) => {
@@ -143,7 +143,7 @@ function setupRouter(reduced: boolean) {
 		const path = el('path', { d: `M560 190 C 630 190, 630 ${cy}, 700 ${cy}`, class: 'wire' }) as SVGPathElement;
 		wires.appendChild(path);
 		const g = el('g', { class: 'sub' }) as SVGGElement;
-		g.appendChild(el('rect', { x: 700, y, width: 300, height: 48, rx: 10 }));
+		g.appendChild(el('rect', { x: 700, y, width: 300, height: 48, rx: 8 }));
 		const name = el('text', { x: 716, y: y + 20 });
 		name.textContent = `subscription ${i + 1}`;
 		const q = el('text', { x: 716, y: y + 38, class: 'q' });
@@ -169,7 +169,7 @@ function setupRouter(reduced: boolean) {
 		};
 		requestAnimationFrame(frame);
 	};
-	const ease = (t: number) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
+	const ease = (t: number) => 1 - (1 - t) ** 3;
 
 	const hit = (i: number, kind: Kind) => {
 		const b = boxes[i];
@@ -181,14 +181,14 @@ function setupRouter(reduced: boolean) {
 		b.timer = window.setTimeout(() => {
 			b.g.classList.remove('hit');
 			b.badge.setAttribute('opacity', '0');
-		}, 700);
+		}, 800);
 	};
 
 	return {
 		send(sql: string, lsn: string, hits: (Kind | null)[], counted: () => void) {
 			const w = sql.length * 6.8 + 18;
 			const pill = el('g', { class: 'pkt' });
-			pill.appendChild(el('rect', { x: 0, y: -11, width: w, height: 22, fill: 'var(--stream)' }));
+			pill.appendChild(el('rect', { x: 0, y: -11, width: w, height: 22, rx: 6, fill: 'url(#ir)' }));
 			const label = el('text', { x: 9, y: 4 });
 			label.textContent = sql;
 			pill.appendChild(label);
@@ -196,7 +196,7 @@ function setupRouter(reduced: boolean) {
 			const from = -w;
 			const to = 440 - w;
 			animate(
-				1500,
+				1100,
 				(t) => {
 					pill.setAttribute('transform', `translate(${from + (to - from) * ease(t)} 190)`);
 					pill.setAttribute('opacity', String(t > 0.85 ? 1 - (t - 0.85) / 0.15 : 1));
@@ -204,7 +204,6 @@ function setupRouter(reduced: boolean) {
 				() => {
 					pill.remove();
 					lsnText.textContent = lsn;
-					glow.animate?.([{ opacity: 1 }, { opacity: 0.4 }], { duration: 500 });
 					counted();
 					hits.forEach((kind, i) => {
 						if (!kind) return;
@@ -213,7 +212,7 @@ function setupRouter(reduced: boolean) {
 						const dot = el('circle', { r: 5, fill: COLORS[kind] });
 						packets.appendChild(dot);
 						animate(
-							650,
+							550,
 							(t) => {
 								const p = path.getPointAtLength(len * ease(t));
 								dot.setAttribute('cx', String(p.x));
@@ -227,64 +226,6 @@ function setupRouter(reduced: boolean) {
 					});
 				},
 			);
-		},
-	};
-}
-
-function setupQuery(table: Map<number, Row>) {
-	const list = document.getElementById('rows');
-	const log = document.getElementById('qlog');
-	if (!list || !log) return null;
-	const top = () =>
-		[...table.values()]
-			.filter((r) => r.status === 'open')
-			.sort((a, b) => b.id - a.id)
-			.slice(0, 5);
-	const items = new Map<number, HTMLLIElement>();
-	const make = (r: Row) => {
-		const li = document.createElement('li');
-		li.innerHTML = `<span class="id">#${r.id}</span><span>${r.title}</span><span>team ${r.team}</span><span>${r.prio}</span>`;
-		return li;
-	};
-	const note = (cls: string, text: string) => {
-		const d = document.createElement('div');
-		d.className = cls;
-		d.textContent = text;
-		log.appendChild(d);
-		while (log.children.length > 4) log.firstElementChild?.remove();
-	};
-	const render = (changed?: number) => {
-		const rows = top();
-		const keep = new Set(rows.map((r) => r.id));
-		for (const [id, li] of items) {
-			if (!keep.has(id)) {
-				li.remove();
-				items.delete(id);
-				note('d', `− #${id} left the window`);
-			}
-		}
-		rows.forEach((r, i) => {
-			let li = items.get(r.id);
-			if (!li) {
-				li = make(r);
-				items.set(r.id, li);
-				note('a', `+ #${r.id} entered`);
-			} else if (r.id === changed) {
-				const fresh = make(r);
-				fresh.className = 'flash';
-				li.replaceWith(fresh);
-				items.set(r.id, fresh);
-				li = fresh;
-				note('u', `~ #${r.id} changed`);
-			}
-			if (list.children[i] !== li) list.insertBefore(li, list.children[i] ?? null);
-		});
-	};
-	render();
-	log.innerHTML = '';
-	return {
-		apply(w: Write) {
-			render(w.before && w.after ? w.after.id : undefined);
 		},
 	};
 }

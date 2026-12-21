@@ -18,17 +18,21 @@ const description =
 		<link rel="preconnect" href="https://fonts.googleapis.com" />
 		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 		<link
-			href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+			href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap"
 			rel="stylesheet"
 		/>
 	</head>
 	<body>
 		<canvas id="field" aria-hidden="true"></canvas>
-		<div id="orb" aria-hidden="true"><span class="ring"></span><span class="core"></span><span class="orb-label mono"><b id="orb-count">0</b> deltas received</span></div>
+		<div id="orb" aria-hidden="true">
+			<span class="ring"></span><span class="core"></span>
+			<span class="orb-label mono"><b id="orb-count">0</b> deltas to you</span>
+		</div>
 		<aside id="spine" aria-hidden="true">
 			<div class="track"><div id="spine-fill"></div><span id="spine-lsn" class="mono">0/16B3A20</span></div>
 			<ol class="stations mono"></ol>
 		</aside>
+
 		<header class="top">
 			<a class="brand" href="/" aria-label="Streamgres home">
 				<svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
@@ -43,54 +47,57 @@ const description =
 				<a href="/docs/">Docs</a>
 				<a href="/demos/">Demos</a>
 				<a href="/docs/project/benchmarks/">Benchmarks</a>
-				<a href={repo} class="gh">GitHub</a>
+				<a href={repo}>GitHub</a>
 			</nav>
 		</header>
 
 		<main>
-			<!-- HERO -->
 			<section class="hero" id="subscribe" data-station="subscribe">
-				<p class="eyebrow mono"><span class="dot"></span> open source · Rust · PostgreSQL</p>
-				<h1>Every commit,<br /><span class="flow">streamed to exactly<br />who needs it.</span></h1>
+				<p class="eyebrow mono">open source · Rust · PostgreSQL</p>
+				<h1>Every commit, streamed to exactly the queries it changes</h1>
 				<p class="lede">
 					Subscribe to SQL. Streamgres reads PostgreSQL's write-ahead log and sends each change only to the
-					queries it touches. Incrementally, in commit order, with no polling and no re-running queries.
+					subscriptions whose results it touches, in commit order, with no polling and no re-running queries.
 				</p>
 				<div class="ctas">
-					<a class="btn primary" href="/docs/start/library/">Try it in 5 minutes →</a>
-					<a class="btn" href={repo}>Star on GitHub</a>
+					<a class="btn primary" href="/docs/start/library/">Try it in 5 minutes</a>
+					<a class="btn" href={repo}>View on GitHub</a>
 				</div>
 			</section>
 
-			<!-- ROUTER VISUAL -->
-			<section class="router-wrap reveal" id="route" data-station="route" aria-label="Animation: commits routed to matching subscriptions">
-				<div class="router-head">
-					<div class="mono small muted">postgres wal → streamgres → subscriptions</div>
-					<div class="stats mono small">
-						<span><b id="st-writes">0</b> writes</span>
-						<span><b id="st-deltas">0</b> deltas sent</span>
-						<span><b id="st-skip">–</b> subscriptions untouched per write</span>
-					</div>
-				</div>
+			<section class="router-wrap" id="route" data-station="route" aria-label="Commits routed to matching subscriptions">
 				<div class="router">
-					<svg id="router" viewBox="0 0 1000 380" preserveAspectRatio="xMidYMid meet" role="img">
+					<div class="router-head">
+						<div class="controls">
+							<span class="mono small muted">commit a write</span>
+							<button class="key mono" data-op="insert">INSERT</button>
+							<button class="key mono" data-op="update">UPDATE</button>
+							<button class="key mono" data-op="delete">DELETE</button>
+							<button class="key mono ghost" id="auto" aria-pressed="true">auto: on</button>
+						</div>
+						<div class="stats mono small">
+							<span><b id="st-writes">0</b> writes</span>
+							<span><b id="st-deltas">0</b> deltas</span>
+							<span><b id="st-skip">–</b> subscriptions untouched per write</span>
+						</div>
+					</div>
+					<svg id="router" viewBox="0 0 1000 380" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Animation of writes flowing from the WAL into Streamgres and on to matching subscriptions">
 						<defs>
-							<linearGradient id="lane" x1="0" x2="1">
-								<stop offset="0" stop-color="var(--stream)" stop-opacity="0" />
-								<stop offset="1" stop-color="var(--stream)" stop-opacity=".55" />
+							<linearGradient id="ir" x1="0" x2="1">
+								<stop offset="0" stop-color="#ff3d8b" />
+								<stop offset="1" stop-color="#ff9a3c" />
 							</linearGradient>
-							<radialGradient id="glow">
-								<stop offset="0" stop-color="var(--stream)" stop-opacity=".5" />
-								<stop offset="1" stop-color="var(--stream)" stop-opacity="0" />
-							</radialGradient>
+							<linearGradient id="lane" x1="0" x2="1">
+								<stop offset="0" stop-color="#ff3d8b" stop-opacity="0" />
+								<stop offset="1" stop-color="#ff9a3c" stop-opacity=".6" />
+							</linearGradient>
 						</defs>
 						<g id="wires"></g>
-						<rect x="0" y="188" width="440" height="4" fill="url(#lane)" rx="2" />
-						<text x="0" y="172" class="lbl">WAL · commit order</text>
-						<circle cx="500" cy="190" r="90" fill="url(#glow)" id="engine-glow" />
+						<rect x="0" y="189" width="440" height="2" fill="url(#lane)" />
+						<text x="0" y="172" class="lbl">wal · commit order</text>
 						<g id="engine">
-							<rect x="440" y="140" width="120" height="100" rx="16" class="engine" />
-							<text x="500" y="182" class="engine-t" text-anchor="middle">streamgres</text>
+							<rect x="440" y="140" width="120" height="100" rx="12" class="engine" />
+							<text x="500" y="184" class="engine-t" text-anchor="middle">streamgres</text>
 							<text x="500" y="206" class="engine-lsn" text-anchor="middle" id="lsn">0/16B3A20</text>
 						</g>
 						<g id="subs"></g>
@@ -98,159 +105,155 @@ const description =
 					</svg>
 				</div>
 				<p class="mono small muted note">
-					Simulated in your browser with the same rule the engine uses: a write reaches a subscription only if
-					the row entered, left or changed inside its result.
+					Runs in your browser with the engine's rule: a write reaches a subscription only when a row enters,
+					leaves or changes inside its result
 				</p>
 			</section>
 
-			<!-- TICKER -->
-			<div class="ticker mono" aria-hidden="true"><div class="ticker-track" id="ticker"></div></div>
-
-			<!-- LIVE QUERY -->
-			<section class="split reveal" id="window" data-station="window">
-				<div>
-					<h2>A query that stays true.</h2>
+			<section class="scale" id="scale" data-station="scale">
+				<div class="scale-text">
+					<h2>A write costs the same at 10 or 10,000 subscribers</h2>
 					<p>
-						Subscribe once and the result keeps itself up to date. Rows enter, leave and change as commits land.
-						Each subscriber receives only the delta, never the whole result again.
+						Each dot is a live subscription. Drag the slider and watch a write light up only the few whose
+						results it changes. Streamgres finds them with one index lookup per column, not by checking every
+						query.
 					</p>
-					<ul class="ticks">
-						<li><code>ORDER BY … LIMIT</code> windows refill from a buffer, usually without a database read</li>
-						<li>Joins and <code>EXISTS</code> stay live across tables</li>
-						<li>Initial rows come from a snapshot never ahead of the stream, so nothing goes backwards</li>
-					</ul>
-					<a class="link" href="/docs/concepts/how-it-works/">How it works →</a>
+					<label class="slider">
+						<span class="mono small muted">subscriptions</span>
+						<input type="range" id="scale-n" min="1" max="4" step="0.01" value="3.5" />
+						<b class="mono" id="scale-n-out">3,162</b>
+					</label>
+					<dl class="scale-stats">
+						<div><dt>reached by the last write</dt><dd class="mono" id="sc-hit">0</dd></div>
+						<div><dt>lookups by Streamgres</dt><dd class="mono" id="sc-look">4</dd></div>
+						<div><dt>checks to re-run every query</dt><dd class="mono" id="sc-naive">3,162</dd></div>
+					</dl>
+				</div>
+				<div class="scale-canvas"><canvas id="scale-canvas" aria-label="Grid of subscriptions, lighting up as writes reach them"></canvas></div>
+			</section>
+
+			<section class="window" id="window" data-station="window">
+				<div class="window-text">
+					<h2>Break the window, watch it refill</h2>
+					<p>
+						This query keeps the five newest open tickets. Click one to close it. It leaves, and the next ticket
+						moves up from the buffer Streamgres keeps, with no database read. Only when the buffer runs dry does
+						it go back to PostgreSQL.
+					</p>
+					<dl class="scale-stats">
+						<div><dt>database reads</dt><dd class="mono" id="win-reads">1</dd></div>
+						<div><dt>rows served from the buffer</dt><dd class="mono" id="win-buffered">0</dd></div>
+					</dl>
+					<a class="link" href="/docs/concepts/windows/">How windows work</a>
 				</div>
 				<div class="query-card">
 					<div class="qc-head mono">
-						<span class="kw">SELECT</span> * <span class="kw">FROM</span> tickets<br />
-						<span class="kw">WHERE</span> status = <span class="str">'open'</span><br />
+						<span class="kw">SELECT</span> * <span class="kw">FROM</span> tickets <span class="kw">WHERE</span> status = <span class="str">'open'</span><br />
 						<span class="kw">ORDER BY</span> id <span class="kw">DESC LIMIT</span> 5
 					</div>
-					<ol class="rows mono" id="rows"></ol>
-					<div class="qc-log mono" id="qlog"></div>
+					<ol class="rows mono" id="win-rows"></ol>
+					<div class="qc-log mono" id="win-log"></div>
 				</div>
 			</section>
 
-			<!-- CAPABILITIES -->
-			<section class="caps reveal" id="engine" data-station="engine">
-				<h2>Built so a write costs the same at 100 or 10,000 subscribers.</h2>
+			<section class="caps" id="engine" data-station="engine">
+				<h2>What the engine does</h2>
 				<div class="cap-grid">
 					<article>
-						<span class="num mono">01</span>
-						<h3>Routed, not re-run</h3>
-						<p>Filters are indexed per column. A write is looked up once and reaches only the conditions it satisfies: 3–4 of them whether there are 100 subscriptions or 10,000.</p>
-					</article>
-					<article>
-						<span class="num mono">02</span>
 						<h3>Shared views</h3>
-						<p>Identical queries share one view and one copy of each row. A new subscriber is served from memory, without touching the database.</p>
+						<p>Identical queries share one view and one copy of each row. A new subscriber is served from memory, without a database read.</p>
 					</article>
 					<article>
-						<span class="num mono">03</span>
-						<h3>Windows that refill</h3>
-						<p><code>ORDER BY … LIMIT</code> results stay exact as rows come and go, refilled from a buffer the engine keeps.</p>
-					</article>
-					<article>
-						<span class="num mono">04</span>
 						<h3>Joins, live</h3>
-						<p><code>LEFT</code>, <code>RIGHT</code> and <code>INNER</code> joins at any depth, <code>EXISTS</code> anywhere in a filter, and the top <i>n</i> children per parent.</p>
+						<p><code>LEFT</code>, <code>RIGHT</code> and <code>INNER</code> joins at any depth, <code>EXISTS</code> anywhere in a filter, and the top n children per parent.</p>
 					</article>
 					<article>
-						<span class="num mono">05</span>
 						<h3>One position in the log</h3>
-						<p>The engine sits at one point in the WAL. Initial reads are never ahead of it, so no subscriber sees a row go backwards.</p>
+						<p>The engine sits at one point in the WAL. Initial reads are never ahead of it, so a row never goes backwards.</p>
 					</article>
 					<article>
-						<span class="num mono">06</span>
-						<h3>Your Postgres, untouched</h3>
+						<h3>Your PostgreSQL, unchanged</h3>
 						<p>Follows a primary, a logical replica or a physical standby. New tables and columns are picked up while it runs.</p>
 					</article>
 				</div>
 			</section>
 
-			<!-- NUMBERS -->
-			<section class="numbers reveal" id="measure" data-station="measure">
+			<section class="numbers" id="measure" data-station="measure">
 				<div class="big">
-					<div><b class="mono">0.9<small>µs</small></b><span>to route a write at 100 subscriptions</span></div>
-					<div><b class="mono">3.7<small>µs</small></b><span>at 10,000 subscriptions</span></div>
-					<div><b class="mono">34<small>ms</small></b><span>p99 commit-to-client, 200 clients on one channel</span></div>
+					<div><b class="mono">0.9 µs</b><span>to route a write at 100 subscriptions</span></div>
+					<div><b class="mono">3.7 µs</b><span>at 10,000 subscriptions</span></div>
+					<div><b class="mono">34 ms</b><span>p99 commit to client, 200 clients on one channel</span></div>
 				</div>
 				<p class="mono small muted">
-					Single runs on one Apple M4 Max from the repository's harness. An open benchmark across sync engines is
-					being built in public. <a href="/docs/project/benchmarks/">Method →</a>
+					Single runs on one Apple M4 Max, from the harness in the repository. An open benchmark across sync
+					engines is being built in public. <a href="/docs/project/benchmarks/">How it's measured</a>
 				</p>
 			</section>
 
-			<!-- DEMOS -->
-			<section class="demos reveal" id="demos" data-station="demos">
-				<h2>Seen live at the booth.</h2>
-				<p class="muted">Multiplayer apps where every phone and every screen is a live query.</p>
+			<section class="demos" id="demos" data-station="demos">
+				<h2>Seen live at the booth</h2>
+				<p class="muted">Multiplayer apps where every phone and every screen is a live query</p>
 				<div class="demo-grid">
-					<a href="/demos/#tickstorm" class="demo">
-						<span class="tag mono">10,000 alerts</span>
+					<a href="/demos/#tickstorm" class="demo wide">
+						<span class="mono small muted">10,000 alerts over real order books</span>
 						<h3>Tickstorm</h3>
-						<p>Live order books from three exchanges. Each change wakes only the alerts it lands in.</p>
+						<p>Live order books from Binance, Coinbase and Kraken. Each change wakes only the alerts it lands in.</p>
 					</a>
 					<a href="/demos/#wildfire-run" class="demo">
-						<span class="tag mono">every pixel a row</span>
+						<span class="mono small muted">every pixel a row</span>
 						<h3>Wildfire Run</h3>
 						<p>A phone-controlled arena where fire spreads one ring at a time.</p>
 					</a>
 					<a href="/demos/#deep-dig" class="demo">
-						<span class="tag mono">tap → every screen</span>
+						<span class="mono small muted">tap to every screen</span>
 						<h3>Deep Dig</h3>
 						<p>One mountain, everyone mining it at once.</p>
 					</a>
 					<a href="/demos/#streamgres-canvas" class="demo">
-						<span class="tag mono">1M pixels</span>
+						<span class="mono small muted">a million pixels</span>
 						<h3>Canvas</h3>
-						<p>A huge picture painted live by bots and visitors.</p>
+						<p>A picture painted live by bots and visitors.</p>
 					</a>
 				</div>
 			</section>
 
-			<!-- USE IT -->
-			<section class="use reveal" id="use" data-station="use">
-				<h2>Use it your way.</h2>
+			<section class="use" id="use" data-station="use">
+				<h2>Use it your way</h2>
 				<div class="use-grid">
 					<div class="use-card">
 						<h3>Embed it in Rust</h3>
-						<p class="muted">Run the engine inside your own service.</p>
+						<p class="muted">Run the engine inside your own service</p>
 						<pre class="mono"><code><span class="c">// Cargo.toml</span>
 streamgres = {'{'} git = <span class="str">"https://github.com/juspay/streamgres"</span> {'}'}
 
 <span class="kw">let</span> (sub, rows) = ivm.register_query(query);
 <span class="kw">let</span> deltas = ivm.incremental_update(&amp;write);</code></pre>
-						<a class="link" href="/docs/start/library/">Library quickstart →</a>
+						<a class="link" href="/docs/start/library/">Library quickstart</a>
 					</div>
 					<div class="use-card">
 						<h3>Run the server</h3>
-						<p class="muted">A WebSocket sync server in front of PostgreSQL.</p>
-						<pre class="mono"><code><span class="c"># metrics, health checks, slim image</span>
-docker build -f docker/server/Dockerfile -t streamgres .
+						<p class="muted">A WebSocket sync server in front of PostgreSQL</p>
+						<pre class="mono"><code>docker build -f docker/server/Dockerfile -t streamgres .
 docker run --env-file .env -p 4848:4848 streamgres</code></pre>
-						<a class="link" href="/docs/start/server/">Server quickstart →</a>
+						<a class="link" href="/docs/start/server/">Server quickstart</a>
 					</div>
 					<div class="use-card">
 						<h3>Connect Zero clients</h3>
-						<p class="muted">Unmodified <code>@rocicorp/zero</code> clients connect today.</p>
+						<p class="muted">Unmodified <code>@rocicorp/zero</code> clients connect today</p>
 						<pre class="mono"><code><span class="kw">new</span> Zero({'{'}
   server: <span class="str">'http://host:4848/sync'</span>,
 {'}'})</code></pre>
-						<a class="link" href="/docs/integrations/zero/">Zero clients →</a>
+						<a class="link" href="/docs/integrations/zero/">Zero clients</a>
 					</div>
 				</div>
 			</section>
 
-			<!-- OPEN -->
-			<section class="open reveal" id="open" data-station="open">
-				<h2>Built in the open.</h2>
+			<section class="open" id="open" data-station="open">
+				<h2>Built in the open</h2>
 				<p>Apache-2.0. The roadmap, the design discussions and every change happen on GitHub.</p>
 				<div class="ctas">
-					<a class="btn primary" href={repo}>GitHub</a>
+					<a class="btn primary" href={repo}>View on GitHub</a>
 					<a class="btn" href="/docs/project/status/">What works today</a>
-					<a class="btn" href="/docs/project/contributing/">Contribute</a>
 				</div>
 			</section>
 		</main>
@@ -262,31 +265,43 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 
 		<script>
 			import { start } from '../scripts/stream';
-			import { startField, startSpine, startReveal } from '../scripts/field';
+			import { startField, startSpine } from '../scripts/field';
+			import { startScale } from '../scripts/scale';
+			import { startWindow } from '../scripts/window';
 			startField();
 			startSpine();
-			startReveal();
 			start();
+			startScale();
+			startWindow();
 		</script>
 	</body>
 </html>
 
 <style is:global>
+	/* unslop direction (after github.com/heydamir/unslop, Damir Sokolovsky, CC BY 4.0)
+	   product: an engine that turns PostgreSQL queries into live subscriptions
+	   character: fast, exact, a little hot
+	   world: the write-ahead log at night, signal through fibre
+	   moments: the router, the 10,000-subscriber field, the window
+	   signature: the WAL position in mono */
 	:root {
-		--bg: #06080d;
-		--surface: #0c1017;
-		--raised: #121823;
-		--line: rgba(232, 236, 244, 0.08);
-		--fg: #e8ecf4;
-		--fg-2: #aab2c3;
-		--muted: #7d8699;
-		--stream: #3ee6c1;
-		--stream-ink: #7ff3d8;
-		--add: #3ee6c1;
-		--del: #ff6b81;
-		--upd: #ffc65c;
+		--bg: #080a1c;
+		--surface: #0d1026;
+		--raised: #141838;
+		--line: rgba(238, 236, 255, 0.08);
+		--line-2: rgba(238, 236, 255, 0.14);
+		--fg: #eeecff;
+		--fg-2: #aeadc9;
+		--muted: #7a7996;
+		--accent: #ff7a59;
+		--hot-1: #ff3d8b;
+		--hot-2: #ff9a3c;
+		--add: #4fd69c;
+		--del: #ff4f7b;
+		--upd: #ffb547;
 		--font: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
 		--mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+		--ease: cubic-bezier(0.2, 0.7, 0.2, 1);
 		color-scheme: dark;
 	}
 	* {
@@ -298,11 +313,11 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 	body {
 		margin: 0;
 		background: var(--bg);
-		position: relative;
 		color: var(--fg);
 		font: 400 16px/1.6 var(--font);
 		-webkit-font-smoothing: antialiased;
 		overflow-x: hidden;
+		position: relative;
 	}
 	a {
 		color: inherit;
@@ -311,11 +326,12 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 		font-family: var(--mono);
 		font-size: 0.88em;
 		background: var(--raised);
-		padding: 0.1em 0.35em;
+		padding: 0 4px;
 		border-radius: 4px;
 	}
 	.mono {
 		font-family: var(--mono);
+		font-variant-numeric: tabular-nums;
 	}
 	.small {
 		font-size: 13px;
@@ -327,124 +343,106 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 		max-width: 1160px;
 		margin: 0 auto;
 		padding: 0 24px;
+		position: relative;
 	}
 	h1,
 	h2,
 	h3 {
-		font-weight: 600;
-		letter-spacing: -0.02em;
+		font-weight: 500;
 		text-wrap: balance;
 		margin: 0;
 	}
 	h2 {
-		font-size: clamp(28px, 4vw, 40px);
+		font-size: clamp(28px, 3.6vw, 40px);
 		line-height: 1.15;
+		letter-spacing: -0.02em;
 		margin-bottom: 16px;
 	}
 	h3 {
-		font-size: 18px;
+		font-size: 17px;
 		margin-bottom: 8px;
 	}
 
-	/* header */
+	#field {
+		position: fixed;
+		inset: 0;
+		width: 100vw;
+		height: 100vh;
+		z-index: 0;
+		pointer-events: none;
+	}
+	main,
+	.foot {
+		position: relative;
+		z-index: 1;
+	}
+
 	.top {
 		position: sticky;
 		top: 0;
-		z-index: 10;
+		z-index: 5;
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		padding: 14px 24px;
-		background: color-mix(in srgb, var(--bg) 80%, transparent);
-		backdrop-filter: blur(12px);
+		height: 64px;
+		padding: 0 24px;
+		background: rgba(8, 10, 28, 0.88);
 		border-bottom: 1px solid var(--line);
 	}
 	.brand {
 		display: flex;
 		align-items: center;
-		gap: 10px;
+		gap: 12px;
 		text-decoration: none;
-		font: 500 17px var(--mono);
-		letter-spacing: -0.02em;
+		font: 500 16px var(--mono);
 	}
 	.mark {
-		width: 26px;
-		height: 26px;
+		width: 24px;
+		height: 24px;
 		fill: none;
-		stroke: var(--stream);
+		stroke: var(--accent);
 		stroke-width: 2.2;
 		stroke-linecap: round;
 	}
 	.mark circle {
-		fill: var(--stream);
+		fill: var(--accent);
 		stroke: none;
 	}
 	.top nav {
 		display: flex;
-		gap: 22px;
+		gap: 24px;
 		font-size: 14px;
 	}
 	.top nav a {
 		color: var(--fg-2);
 		text-decoration: none;
+		transition: color 0.15s var(--ease);
 	}
 	.top nav a:hover {
 		color: var(--fg);
 	}
-	.top nav .gh {
-		color: var(--stream-ink);
-	}
 
-	/* hero */
 	.hero {
-		padding-top: 88px !important;
-		padding-bottom: 32px !important;
-		position: relative;
+		padding-top: 96px !important;
+		padding-bottom: 40px !important;
+		animation: rise 0.7s var(--ease) both;
+	}
+	@keyframes rise {
+		from {
+			opacity: 0;
+			transform: translateY(12px);
+		}
 	}
 	.eyebrow {
-		color: var(--fg-2);
+		color: var(--muted);
 		font-size: 13px;
-		display: flex;
-		align-items: center;
-		gap: 8px;
 		margin: 0 0 20px;
 	}
-	.dot {
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		background: var(--stream);
-		box-shadow: 0 0 0 0 var(--stream);
-		animation: pulse 2s infinite;
-	}
-	@keyframes pulse {
-		0% {
-			box-shadow: 0 0 0 0 rgba(62, 230, 193, 0.6);
-		}
-		100% {
-			box-shadow: 0 0 0 10px rgba(62, 230, 193, 0);
-		}
-	}
 	h1 {
-		font-size: clamp(40px, 7vw, 84px);
-		line-height: 1.02;
+		font-size: clamp(40px, 6.4vw, 76px);
+		line-height: 1.04;
 		letter-spacing: -0.035em;
-	}
-	.flow {
-		background: linear-gradient(90deg, var(--fg) 0%, var(--stream) 35%, #6fb8ff 60%, var(--fg) 90%);
-		background-size: 250% 100%;
-		-webkit-background-clip: text;
-		background-clip: text;
-		color: transparent;
-		animation: flow 7s linear infinite;
-	}
-	@keyframes flow {
-		from {
-			background-position: 100% 0;
-		}
-		to {
-			background-position: -150% 0;
-		}
+		max-width: 920px;
 	}
 	.lede {
 		max-width: 620px;
@@ -461,57 +459,100 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 	.btn {
 		display: inline-flex;
 		align-items: center;
-		padding: 11px 18px;
+		height: 44px;
+		padding: 0 20px;
 		border-radius: 10px;
-		border: 1px solid var(--line);
+		border: 1px solid var(--line-2);
 		background: var(--surface);
 		text-decoration: none;
 		font-weight: 500;
 		font-size: 15px;
-		transition: border-color 0.15s, transform 0.15s;
+		transition:
+			background-color 0.15s var(--ease),
+			border-color 0.15s var(--ease);
 	}
 	.btn:hover {
-		border-color: color-mix(in srgb, var(--stream) 50%, transparent);
-		transform: translateY(-1px);
+		background: var(--raised);
+	}
+	.btn:active {
+		transform: scale(0.98);
 	}
 	.btn.primary {
-		background: var(--stream);
-		color: #04110d;
-		border-color: var(--stream);
+		background: var(--fg);
+		color: var(--bg);
+		border-color: var(--fg);
+	}
+	.btn.primary:hover {
+		background: #ffffff;
+	}
+	a:focus-visible,
+	button:focus-visible,
+	input:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
 	}
 
-	/* router */
 	.router-wrap {
-		margin-top: 40px !important;
+		margin-top: 24px !important;
+	}
+	.router {
+		border: 1px solid var(--line);
+		border-radius: 16px;
+		background: var(--surface);
+		padding: 16px;
+		overflow-x: auto;
 	}
 	.router-head {
 		display: flex;
 		flex-wrap: wrap;
 		justify-content: space-between;
-		gap: 8px 24px;
+		align-items: center;
+		gap: 12px 24px;
 		margin-bottom: 8px;
+	}
+	.controls {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
+	}
+	.controls > span {
+		margin-right: 4px;
+	}
+	.key {
+		height: 32px;
+		padding: 0 12px;
+		border-radius: 8px;
+		border: 1px solid var(--line-2);
+		border-bottom-width: 2px;
+		background: var(--raised);
+		color: var(--fg);
+		font-size: 12px;
+		cursor: pointer;
+		transition:
+			background-color 0.15s var(--ease),
+			border-color 0.15s var(--ease);
+	}
+	.key:hover {
+		border-color: rgba(255, 122, 89, 0.5);
+	}
+	.key:active {
+		transform: translateY(1px);
+		border-bottom-width: 1px;
+	}
+	.key.ghost {
+		background: transparent;
+		color: var(--fg-2);
 	}
 	.stats {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 4px 18px;
+		gap: 4px 16px;
 		color: var(--muted);
 	}
 	.stats b {
-		color: var(--stream-ink);
+		color: var(--fg);
 		font-weight: 500;
-	}
-	.router {
-		border: 1px solid var(--line);
-		border-radius: 16px;
-		background:
-			radial-gradient(ellipse at 50% 50%, rgba(62, 230, 193, 0.06), transparent 60%),
-			linear-gradient(var(--line) 1px, transparent 1px) 0 0 / 40px 40px,
-			linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / 40px 40px,
-			var(--surface);
-		padding: 12px;
-		overflow-x: auto;
-		overflow-y: hidden;
 	}
 	#router {
 		width: 100%;
@@ -525,7 +566,7 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 	}
 	#router .engine {
 		fill: var(--raised);
-		stroke: var(--stream);
+		stroke: var(--accent);
 		stroke-width: 1.5;
 	}
 	#router .engine-t {
@@ -533,19 +574,21 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 		font: 500 15px var(--mono);
 	}
 	#router .engine-lsn {
-		fill: var(--stream-ink);
+		fill: var(--accent);
 		font: 12px var(--mono);
 	}
 	#router .wire {
-		stroke: rgba(62, 230, 193, 0.18);
+		stroke: rgba(255, 122, 89, 0.22);
 		stroke-width: 1.5;
 		fill: none;
 	}
 	#router .sub rect {
 		fill: var(--raised);
-		stroke: var(--line);
+		stroke: var(--line-2);
 		stroke-width: 1;
-		transition: fill 0.3s, stroke 0.3s;
+		transition:
+			fill 0.3s var(--ease),
+			stroke 0.3s var(--ease);
 	}
 	#router .sub text {
 		fill: var(--fg-2);
@@ -556,88 +599,90 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 		font-size: 11px;
 	}
 	#router .sub.hit rect {
-		stroke: var(--stream);
-		fill: rgba(62, 230, 193, 0.1);
+		stroke: var(--accent);
+		fill: rgba(255, 122, 89, 0.1);
 	}
 	#router .sub .badge {
 		font: 500 13px var(--mono);
-		transition: opacity 0.6s;
-	}
-	#router .pkt rect {
-		rx: 6;
+		transition: opacity 0.6s var(--ease);
 	}
 	#router .pkt text {
 		font: 11px var(--mono);
-		fill: #04110d;
+		fill: #2a0712;
 	}
 	.note {
-		margin: 10px 0 0;
+		margin: 12px 0 0;
 	}
 
-	/* ticker */
-	.ticker {
-		margin: 96px 0;
-		border-block: 1px solid var(--line);
-		overflow: hidden;
-		white-space: nowrap;
-		font-size: 13px;
-		color: var(--muted);
-		background: var(--surface);
-		mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
-	}
-	.ticker-track {
-		display: inline-block;
-		padding: 12px 0;
-		animation: tick 60s linear infinite;
-	}
-	.ticker-track span {
-		margin-right: 36px;
-	}
-	.ticker-track .k {
-		color: var(--stream-ink);
-	}
-	@keyframes tick {
-		from {
-			transform: translateX(0);
-		}
-		to {
-			transform: translateX(-50%);
-		}
-	}
-
-	/* live query */
-	.split {
+	.scale,
+	.window {
+		margin-top: 160px !important;
 		display: grid;
-		grid-template-columns: 1fr 1fr;
+		grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
 		gap: 56px;
 		align-items: center;
 	}
-	.split p {
+	.scale p,
+	.window p {
 		color: var(--fg-2);
 		font-size: 17px;
+		margin: 0 0 24px;
 	}
-	.ticks {
-		padding: 0;
-		list-style: none;
+	.slider {
+		display: flex;
+		align-items: center;
+		gap: 16px;
+		margin-bottom: 24px;
+	}
+	.slider input {
+		flex: 1;
+		accent-color: var(--accent);
+	}
+	.slider b {
+		font-weight: 500;
+		min-width: 64px;
+		text-align: right;
+	}
+	.scale-stats {
+		margin: 0 0 24px;
+		display: grid;
+		border-top: 1px solid var(--line);
+	}
+	.scale-stats div {
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+		padding: 12px 0;
+		border-bottom: 1px solid var(--line);
+	}
+	.scale-stats dt {
 		color: var(--fg-2);
-		margin: 20px 0 24px;
+		font-size: 15px;
 	}
-	.ticks li {
-		padding-left: 22px;
-		position: relative;
-		margin: 10px 0;
+	.scale-stats dd {
+		margin: 0;
+		font-size: 20px;
+		font-weight: 500;
 	}
-	.ticks li::before {
-		content: '';
-		position: absolute;
-		left: 0;
-		top: 0.6em;
-		width: 10px;
-		height: 2px;
-		background: var(--stream);
+	#sc-look,
+	#win-reads {
+		color: var(--accent);
 	}
+	.scale-canvas {
+		border: 1px solid var(--line);
+		border-radius: 16px;
+		background: var(--surface);
+		aspect-ratio: 7 / 5;
+		overflow: hidden;
+	}
+	.scale-canvas canvas {
+		width: 100%;
+		height: 100%;
+		display: block;
+	}
+
 	.link {
-		color: var(--stream-ink);
+		color: var(--accent);
 		text-decoration: none;
 		font-weight: 500;
 	}
@@ -649,17 +694,16 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 		border-radius: 16px;
 		background: var(--surface);
 		overflow: hidden;
-		box-shadow: 0 30px 80px -40px rgba(62, 230, 193, 0.25);
 	}
 	.qc-head {
 		padding: 16px 20px;
-		font-size: 13.5px;
+		font-size: 13px;
 		line-height: 1.7;
 		border-bottom: 1px solid var(--line);
 		color: var(--fg-2);
 	}
 	.kw {
-		color: #8fb6ff;
+		color: #9fa6ff;
 	}
 	.str {
 		color: var(--upd);
@@ -671,56 +715,73 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 		list-style: none;
 		margin: 0;
 		padding: 8px;
-		min-height: 236px;
 		font-size: 13px;
 	}
 	.rows li {
 		display: grid;
-		grid-template-columns: 56px 1fr 72px 56px;
+		grid-template-columns: 56px minmax(0, 1fr) 72px 48px;
 		gap: 8px;
-		padding: 8px 12px;
+		align-items: center;
+		height: 40px;
+		padding: 0 12px;
 		border-radius: 8px;
 		color: var(--fg-2);
-		animation: enter 0.5s ease-out;
+		transition:
+			background-color 0.2s var(--ease),
+			opacity 0.3s var(--ease);
 	}
-	.rows li .id {
+	.rows li.live {
+		cursor: pointer;
 		color: var(--fg);
 	}
-	.rows li.flash {
-		animation: flash 0.9s ease-out;
+	.rows li.live:hover {
+		background: var(--raised);
+	}
+	.rows li.live:hover .close {
+		opacity: 1;
+	}
+	.rows li .close {
+		opacity: 0;
+		color: var(--del);
+		text-align: right;
+		transition: opacity 0.15s var(--ease);
+	}
+	.rows li.buf {
+		opacity: 0.45;
+	}
+	.rows li.enter {
+		animation: enter 0.45s var(--ease);
 	}
 	@keyframes enter {
 		from {
 			opacity: 0;
-			transform: translateX(-16px);
-			background: rgba(62, 230, 193, 0.18);
-		}
-		to {
-			opacity: 1;
-			transform: none;
+			transform: translateY(8px);
+			background: rgba(255, 122, 89, 0.16);
 		}
 	}
-	@keyframes flash {
-		from {
-			background: rgba(255, 198, 92, 0.18);
-		}
-		to {
-			background: transparent;
-		}
+	.rows .sep {
+		display: block;
+		height: auto;
+		padding: 8px 12px 4px;
+		font-size: 11px;
+		color: var(--muted);
+		border-top: 1px dashed var(--line-2);
+		border-radius: 0;
+		margin-top: 4px;
+	}
+	.rows .sep.frontier {
+		border-top-color: rgba(255, 122, 89, 0.5);
+		color: var(--accent);
 	}
 	.qc-log {
 		border-top: 1px solid var(--line);
-		padding: 10px 20px;
+		padding: 12px 20px;
 		font-size: 12px;
-		height: 92px;
+		height: 96px;
 		overflow: hidden;
 		color: var(--muted);
 		display: flex;
-		flex-direction: column-reverse;
-		justify-content: flex-end;
-	}
-	.qc-log div {
-		animation: enter 0.4s ease-out;
+		flex-direction: column;
 	}
 	.qc-log .a {
 		color: var(--add);
@@ -728,55 +789,20 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 	.qc-log .d {
 		color: var(--del);
 	}
-	.qc-log .u {
-		color: var(--upd);
+	.qc-log .r {
+		color: var(--accent);
 	}
 
-	/* caps */
 	.caps {
-		margin-top: 128px !important;
-	}
-	.caps h2 {
-		max-width: 760px;
+		margin-top: 160px !important;
 	}
 	.cap-grid {
 		display: grid;
-		grid-template-columns: repeat(3, 1fr);
-		gap: 1px;
-		background: var(--line);
-		border: 1px solid var(--line);
-		border-radius: 16px;
-		overflow: hidden;
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+		gap: 24px;
+		border-top: 1px solid var(--line);
 		margin-top: 32px;
-	}
-	.cap-grid article {
-		background: var(--bg);
-		padding: 28px;
-		position: relative;
-		transition: background 0.2s;
-	}
-	.cap-grid article:hover {
-		background: var(--surface);
-	}
-	.cap-grid article::after {
-		content: '';
-		position: absolute;
-		left: 0;
-		top: 0;
-		height: 2px;
-		width: 0;
-		background: var(--stream);
-		transition: width 0.4s ease;
-	}
-	.cap-grid article:hover::after {
-		width: 100%;
-	}
-	.num {
-		color: var(--stream-ink);
-		font-size: 12px;
-	}
-	.cap-grid h3 {
-		margin-top: 12px;
+		padding-top: 24px;
 	}
 	.cap-grid p {
 		color: var(--fg-2);
@@ -784,108 +810,106 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 		margin: 0;
 	}
 
-	/* numbers */
 	.numbers {
-		margin-top: 128px !important;
+		margin-top: 160px !important;
 	}
 	.big {
 		display: grid;
-		grid-template-columns: repeat(3, 1fr);
+		grid-template-columns: repeat(3, minmax(0, 1fr));
 		gap: 24px;
-		margin-bottom: 16px;
+		margin-bottom: 20px;
 	}
 	.big div {
-		border-left: 2px solid var(--stream);
-		padding-left: 20px;
+		border-top: 1px solid var(--line-2);
+		padding-top: 20px;
 	}
 	.big b {
 		display: block;
-		font-size: clamp(44px, 6vw, 72px);
-		font-weight: 500;
-		letter-spacing: -0.04em;
+		font-size: clamp(40px, 5.4vw, 64px);
+		font-weight: 400;
+		letter-spacing: -0.03em;
 		line-height: 1;
-	}
-	.big small {
-		font-size: 0.4em;
-		color: var(--stream-ink);
-		margin-left: 4px;
+		margin-bottom: 12px;
 	}
 	.big span {
 		color: var(--fg-2);
 		font-size: 15px;
 	}
 	.numbers a {
-		color: var(--stream-ink);
+		color: var(--accent);
 	}
 
-	/* demos */
 	.demos {
-		margin-top: 128px !important;
+		margin-top: 160px !important;
+	}
+	.demos > p {
+		margin: 0;
 	}
 	.demo-grid {
 		display: grid;
-		grid-template-columns: repeat(4, 1fr);
+		grid-template-columns: 2fr 1fr 1fr;
 		gap: 16px;
-		margin-top: 28px;
+		margin-top: 32px;
 	}
 	.demo {
 		display: block;
 		text-decoration: none;
 		border: 1px solid var(--line);
-		border-radius: 14px;
-		padding: 22px;
-		background: linear-gradient(160deg, var(--raised), var(--surface));
-		transition: transform 0.2s, border-color 0.2s;
+		border-radius: 16px;
+		padding: 24px;
+		background: var(--surface);
+		transition:
+			background-color 0.15s var(--ease),
+			border-color 0.15s var(--ease);
+	}
+	.demo.wide {
+		grid-row: span 2;
 	}
 	.demo:hover {
-		transform: translateY(-3px);
-		border-color: color-mix(in srgb, var(--stream) 50%, transparent);
-	}
-	.tag {
-		font-size: 11px;
-		color: var(--stream-ink);
-		border: 1px solid color-mix(in srgb, var(--stream) 35%, transparent);
-		border-radius: 999px;
-		padding: 2px 8px;
+		background: var(--raised);
+		border-color: var(--line-2);
 	}
 	.demo h3 {
-		margin: 16px 0 6px;
+		margin: 12px 0 8px;
+		font-size: 20px;
+	}
+	.demo.wide h3 {
+		font-size: 28px;
 	}
 	.demo p {
 		margin: 0;
 		color: var(--fg-2);
-		font-size: 14px;
+		font-size: 15px;
 	}
 
-	/* use */
 	.use {
-		margin-top: 128px !important;
+		margin-top: 160px !important;
 	}
 	.use-grid {
 		display: grid;
-		grid-template-columns: repeat(3, 1fr);
+		grid-template-columns: repeat(3, minmax(0, 1fr));
 		gap: 16px;
-		margin-top: 28px;
+		margin-top: 32px;
 	}
 	.use-card {
 		border: 1px solid var(--line);
-		border-radius: 14px;
-		padding: 22px;
+		border-radius: 16px;
+		padding: 24px;
 		background: var(--surface);
 		display: flex;
 		flex-direction: column;
 		min-width: 0;
 	}
 	.use-card p {
-		margin: 0 0 14px;
+		margin: 0 0 16px;
 		font-size: 14px;
 	}
 	.use-card pre {
 		margin: 0 0 16px;
-		padding: 14px;
+		padding: 16px;
 		background: var(--bg);
 		border: 1px solid var(--line);
-		border-radius: 10px;
+		border-radius: 8px;
 		font-size: 12px;
 		line-height: 1.6;
 		overflow-x: auto;
@@ -897,18 +921,13 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 		font-size: inherit;
 	}
 
-	/* open */
 	.open {
-		margin: 128px auto 96px !important;
-		text-align: center;
+		margin: 160px auto 96px !important;
 	}
 	.open p {
 		color: var(--fg-2);
 		font-size: 17px;
 		margin: 0 0 24px;
-	}
-	.open .ctas {
-		justify-content: center;
 	}
 	.foot {
 		display: flex;
@@ -927,72 +946,6 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 		color: var(--fg);
 	}
 
-	@media (max-width: 900px) {
-		.split,
-		.big,
-		.use-grid {
-			grid-template-columns: 1fr;
-		}
-		.cap-grid {
-			grid-template-columns: 1fr 1fr;
-		}
-		.demo-grid {
-			grid-template-columns: 1fr 1fr;
-		}
-		.hero {
-			padding-top: 56px !important;
-		}
-	}
-	@media (max-width: 560px) {
-		.cap-grid,
-		.demo-grid {
-			grid-template-columns: 1fr;
-		}
-		.top nav {
-			gap: 14px;
-			font-size: 13px;
-		}
-		.top nav a:not(.gh):nth-child(3) {
-			display: none;
-		}
-		.rows li {
-			grid-template-columns: 44px 1fr 60px 44px;
-		}
-		main > section,
-		.top {
-			padding-left: 16px;
-			padding-right: 16px;
-		}
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.flow,
-		.ticker-track,
-		.dot {
-			animation: none;
-		}
-	}
-	/* the river */
-	#field {
-		position: fixed;
-		inset: 0;
-		width: 100vw;
-		height: 100vh;
-		z-index: 0;
-		pointer-events: none;
-	}
-	main,
-	.top,
-	.foot,
-	.ticker {
-		position: relative;
-		z-index: 1;
-	}
-	.top {
-		position: sticky;
-		z-index: 5;
-	}
-
-	/* the subscriber orb */
 	#orb {
 		position: fixed;
 		left: 0;
@@ -1000,7 +953,7 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 		z-index: 4;
 		pointer-events: none;
 		opacity: 0;
-		transition: opacity 0.4s;
+		transition: opacity 0.3s var(--ease);
 		will-change: transform;
 	}
 	#orb.on {
@@ -1008,57 +961,42 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 	}
 	#orb .core {
 		position: absolute;
-		width: 14px;
-		height: 14px;
-		margin: -7px 0 0 -7px;
+		width: 10px;
+		height: 10px;
+		margin: -5px 0 0 -5px;
 		border-radius: 50%;
-		background: var(--stream);
-		box-shadow:
-			0 0 18px 4px rgba(62, 230, 193, 0.7),
-			0 0 60px 20px rgba(62, 230, 193, 0.25);
+		background: var(--accent);
 	}
 	#orb .ring {
 		position: absolute;
-		width: 56px;
-		height: 56px;
-		margin: -28px 0 0 -28px;
+		width: 40px;
+		height: 40px;
+		margin: -20px 0 0 -20px;
 		border-radius: 50%;
-		border: 1px solid rgba(62, 230, 193, 0.45);
-		animation: ring 2.4s linear infinite;
-	}
-	@keyframes ring {
-		0% {
-			transform: scale(0.6);
-			opacity: 1;
-		}
-		100% {
-			transform: scale(2.4);
-			opacity: 0;
-		}
+		border: 1px solid rgba(255, 122, 89, 0.5);
 	}
 	#orb .orb-label {
 		position: absolute;
-		left: 22px;
-		top: 12px;
+		left: 28px;
+		top: 8px;
 		white-space: nowrap;
 		font-size: 11px;
 		color: var(--fg-2);
-		background: rgba(6, 8, 13, 0.7);
-		border: 1px solid rgba(62, 230, 193, 0.25);
+		background: rgba(8, 10, 28, 0.9);
+		border: 1px solid var(--line-2);
 		padding: 2px 8px;
-		border-radius: 999px;
+		border-radius: 6px;
 	}
 	#orb .orb-label b {
-		color: var(--stream-ink);
+		color: var(--fg);
 		font-weight: 500;
 	}
 
-	/* the WAL spine */
 	#spine {
 		position: fixed;
 		left: 28px;
 		top: 120px;
-		bottom: 60px;
+		bottom: 64px;
 		z-index: 3;
 		display: none;
 	}
@@ -1067,44 +1005,30 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 		left: 0;
 		top: 0;
 		bottom: 0;
-		width: 2px;
-		background: var(--line);
-		border-radius: 2px;
+		width: 1px;
+		background: var(--line-2);
 	}
 	#spine-fill {
 		position: absolute;
 		inset: 0;
-		background: linear-gradient(var(--stream), #6fb8ff);
+		background: linear-gradient(var(--hot-1), var(--hot-2));
 		transform-origin: top;
 		transform: scaleY(0);
-		box-shadow: 0 0 12px rgba(62, 230, 193, 0.6);
 	}
 	#spine-lsn {
 		position: absolute;
-		left: 10px;
+		left: 12px;
 		transform: translateY(-50%);
 		font-size: 11px;
-		color: var(--stream-ink);
+		color: var(--accent);
 		white-space: nowrap;
-	}
-	#spine-lsn::before {
-		content: '';
-		position: absolute;
-		left: -15px;
-		top: 50%;
-		width: 8px;
-		height: 8px;
-		margin-top: -4px;
-		border-radius: 50%;
-		background: var(--stream);
-		box-shadow: 0 0 12px var(--stream);
 	}
 	#spine .stations {
 		list-style: none;
 		margin: 0;
 		padding: 0;
 		position: absolute;
-		left: 14px;
+		left: 12px;
 		top: 0;
 		bottom: 0;
 		display: flex;
@@ -1115,29 +1039,26 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 	}
 	#spine .stations li {
 		color: var(--muted);
-		opacity: 0.5;
 		cursor: pointer;
-		transition: opacity 0.3s, color 0.3s;
-		padding-left: 0;
-		position: relative;
 		margin-top: 28px;
+		position: relative;
+		transition: color 0.2s var(--ease);
 	}
 	#spine .stations li span {
 		position: absolute;
-		left: -17px;
+		left: -15px;
 		top: 50%;
-		width: 6px;
-		height: 6px;
-		margin-top: -3px;
+		width: 5px;
+		height: 5px;
+		margin-top: -2px;
 		border-radius: 50%;
 		background: var(--muted);
 	}
 	#spine .stations li.on {
 		color: var(--fg-2);
-		opacity: 1;
 	}
 	#spine .stations li.on span {
-		background: var(--stream);
+		background: var(--accent);
 	}
 	@media (min-width: 1320px) {
 		#spine {
@@ -1145,71 +1066,62 @@ docker run --env-file .env -p 4848:4848 streamgres</code></pre>
 		}
 	}
 
-	/* sections rise as they arrive */
-	.reveal {
-		opacity: 0;
-		transform: translateY(40px);
-		transition:
-			opacity 0.9s ease,
-			transform 0.9s cubic-bezier(0.2, 0.7, 0.2, 1);
+	@media (max-width: 960px) {
+		.scale,
+		.window,
+		.big,
+		.use-grid {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 32px;
+		}
+		.cap-grid {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+		.demo-grid {
+			grid-template-columns: 1fr 1fr;
+		}
+		.demo.wide {
+			grid-column: span 2;
+			grid-row: auto;
+		}
+		.hero {
+			padding-top: 64px !important;
+		}
+		.scale,
+		.window,
+		.caps,
+		.numbers,
+		.demos,
+		.use {
+			margin-top: 112px !important;
+		}
 	}
-	.reveal.in {
-		opacity: 1;
-		transform: none;
-	}
-
-	/* glass, so the river shows through */
-	.router,
-	.query-card,
-	.demo,
-	.use-card,
-	.btn:not(.primary) {
-		backdrop-filter: blur(10px);
-		-webkit-backdrop-filter: blur(10px);
-	}
-	.router {
-		background-color: rgba(12, 16, 23, 0.55) !important;
-	}
-	.query-card,
-	.use-card {
-		background: rgba(12, 16, 23, 0.72);
-	}
-	.demo {
-		background: linear-gradient(160deg, rgba(18, 24, 35, 0.75), rgba(12, 16, 23, 0.6));
-	}
-	.cap-grid article {
-		background: rgba(6, 8, 13, 0.72);
-		backdrop-filter: blur(8px);
-	}
-	.cap-grid {
-		background: rgba(232, 236, 244, 0.08);
-	}
-	.ticker {
-		background: rgba(12, 16, 23, 0.6);
-		backdrop-filter: blur(8px);
-	}
-	.hero::before {
-		content: '';
-		position: absolute;
-		inset: 20px -80px -20px -120px;
-		z-index: -1;
-		background: radial-gradient(ellipse 60% 70% at 35% 50%, rgba(6, 8, 13, 0.92), rgba(6, 8, 13, 0.6) 55%, transparent 80%);
-		pointer-events: none;
-	}
-	.split > div:first-child,
-	.caps h2,
-	.demos h2,
-	.use h2,
-	.open {
-		text-shadow: 0 0 24px rgba(6, 8, 13, 0.95);
+	@media (max-width: 560px) {
+		.cap-grid,
+		.demo-grid {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.demo.wide {
+			grid-column: auto;
+		}
+		.top nav {
+			gap: 16px;
+			font-size: 13px;
+		}
+		.top nav a:nth-child(3) {
+			display: none;
+		}
+		.rows li {
+			grid-template-columns: 44px minmax(0, 1fr) 64px 40px;
+		}
+		main > section,
+		.top {
+			padding-left: 16px;
+			padding-right: 16px;
+		}
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.reveal {
-			opacity: 1;
-			transform: none;
-			transition: none;
-		}
-		#orb .ring {
+		.hero {
 			animation: none;
 		}
 	}

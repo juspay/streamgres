@@ -1,4 +1,4 @@
-/* Matches the homepage: near-black, one stream-teal accent. */
+/* Matches the homepage: navy neutrals, one infrared accent. */
 @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
 
 :root {
@@ -8,23 +8,23 @@
 
 /* Dark (Starlight's default theme) */
 :root {
-	--sl-color-accent-low: #0d2a25;
-	--sl-color-accent: #3ee6c1;
-	--sl-color-accent-high: #a8f7e4;
-	--sl-color-white: #e8ecf4;
-	--sl-color-gray-1: #d2d8e3;
-	--sl-color-gray-2: #aab2c3;
-	--sl-color-gray-3: #7d8699;
-	--sl-color-gray-4: #4a5263;
-	--sl-color-gray-5: #232a36;
-	--sl-color-gray-6: #121823;
-	--sl-color-black: #06080d;
+	--sl-color-accent-low: #2a1426;
+	--sl-color-accent: #ff7a59;
+	--sl-color-accent-high: #ffc2b0;
+	--sl-color-white: #eeecff;
+	--sl-color-gray-1: #d6d4ee;
+	--sl-color-gray-2: #aeadc9;
+	--sl-color-gray-3: #7a7996;
+	--sl-color-gray-4: #4a4a68;
+	--sl-color-gray-5: #232645;
+	--sl-color-gray-6: #141838;
+	--sl-color-black: #080a1c;
 }
 
 :root[data-theme='light'] {
-	--sl-color-accent-low: #d9f7ef;
-	--sl-color-accent: #0f9e80;
-	--sl-color-accent-high: #0a5e4d;
+	--sl-color-accent-low: #ffe6de;
+	--sl-color-accent: #d2452a;
+	--sl-color-accent-high: #8a2a16;
 	--sl-color-white: #111827;
 	--sl-color-gray-1: #1f2735;
 	--sl-color-gray-2: #4b5565;

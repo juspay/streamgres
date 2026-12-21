@@ -1,4 +1,4 @@
-// The page background: a river of packets flowing through lanes, like
+// The page background (the stream, in the infrared palette): a river of packets flowing through lanes, like
 // write-ahead log traffic. The cursor is a subscriber: an orb that follows
 // it pulls nearby packets out of the stream and counts the deltas it
 // receives. Scrolling pushes the stream faster, and a spine down the side
@@ -15,13 +15,9 @@ type P = {
 	phase: number;
 	speed: number;
 	size: number;
-	color: string;
 	caught: boolean;
-	hot: string;
 };
 
-const COLORS = ['62,230,193', '62,230,193', '62,230,193', '111,184,255'];
-const CAUGHT = ['62,230,193', '111,184,255', '255,198,92', '255,107,129'];
 
 export function startField() {
 	const canvas = document.getElementById('field') as HTMLCanvasElement | null;
@@ -48,8 +44,6 @@ export function startField() {
 		p.phase = Math.random() * Math.PI * 2;
 		p.speed = 0.6 + Math.random() * 1.6;
 		p.size = Math.random() < 0.08 ? 2.2 : 1 + Math.random() * 0.8;
-		p.color = COLORS[Math.floor(Math.random() * COLORS.length)];
-		p.hot = CAUGHT[Math.floor(Math.random() * CAUGHT.length)];
 		p.caught = false;
 	};
 
@@ -70,7 +64,7 @@ export function startField() {
 			ps.push(p);
 		}
 		ps.length = target;
-		ctx.fillStyle = '#06080d';
+		ctx.fillStyle = '#080a1c';
 		ctx.fillRect(0, 0, w, h);
 	};
 	resize();
@@ -125,7 +119,7 @@ export function startField() {
 			boost *= 0.94;
 			const mult = 1 + boost;
 			ctx.globalCompositeOperation = 'source-over';
-			ctx.fillStyle = 'rgba(6,8,13,0.16)';
+			ctx.fillStyle = 'rgba(8,10,28,0.16)';
 			ctx.fillRect(0, 0, w, h);
 			ctx.globalCompositeOperation = 'lighter';
 			ctx.lineCap = 'round';
@@ -168,12 +162,15 @@ export function startField() {
 
 				// Quiet behind the content column, livelier in the margins.
 				const off = Math.abs(p.x - w / 2) - colHalf;
-				const side = Math.max(0, Math.min(1, (off + 120) / 260));
-				const alpha = p.caught ? 0.9 : 0.06 + 0.32 * side;
-				ctx.strokeStyle = `rgba(${p.caught ? p.hot : p.color},${alpha})`;
+				const side = Math.max(0, Math.min(1, (off - 24) / 220));
+				const alpha = p.caught ? 0.9 : 0.035 + 0.33 * side;
+				const f = Math.max(0, Math.min(1, p.x / w));
+				const g = p.caught ? 200 : Math.round(61 + 93 * f);
+				const b = p.caught ? 170 : Math.round(139 - 79 * f);
+				ctx.strokeStyle = `rgba(255,${g},${b},${alpha})`;
 				ctx.lineWidth = p.size;
 				ctx.beginPath();
-				ctx.moveTo(p.px - p.vx * 5, p.py - p.vy * 5);
+				ctx.moveTo(p.px - p.vx * 5, p.py - p.vy * 1.5);
 				ctx.lineTo(p.x, p.y);
 				ctx.stroke();
 			}
