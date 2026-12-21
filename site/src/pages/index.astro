@@ -1,0 +1,963 @@
+---
+const repo = 'https://github.com/juspay/streamgres';
+const title = 'Streamgres: live queries over PostgreSQL';
+const description =
+	'Subscribe to SQL. Streamgres reads the write-ahead log and sends every commit only to the queries it touches, incrementally and in commit order.';
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>{title}</title>
+		<meta name="description" content={description} />
+		<meta property="og:title" content={title} />
+		<meta property="og:description" content={description} />
+		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+		<link rel="preconnect" href="https://fonts.googleapis.com" />
+		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+		<link
+			href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+			rel="stylesheet"
+		/>
+	</head>
+	<body>
+		<header class="top">
+			<a class="brand" href="/" aria-label="Streamgres home">
+				<svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+					<path d="M3 10 C 11 10, 13 16, 21 16 S 29 22, 29 22" />
+					<path d="M3 16 H 21" />
+					<path d="M3 22 C 11 22, 13 16, 21 16" />
+					<circle cx="21" cy="16" r="3" />
+				</svg>
+				<span>streamgres</span>
+			</a>
+			<nav aria-label="Site">
+				<a href="/docs/">Docs</a>
+				<a href="/demos/">Demos</a>
+				<a href="/docs/project/benchmarks/">Benchmarks</a>
+				<a href={repo} class="gh">GitHub</a>
+			</nav>
+		</header>
+
+		<main>
+			<!-- HERO -->
+			<section class="hero">
+				<p class="eyebrow mono"><span class="dot"></span> open source · Rust · PostgreSQL</p>
+				<h1>Every commit,<br /><span class="flow">streamed to exactly<br />who needs it.</span></h1>
+				<p class="lede">
+					Subscribe to SQL. Streamgres reads PostgreSQL's write-ahead log and sends each change only to the
+					queries it touches. Incrementally, in commit order, with no polling and no re-running queries.
+				</p>
+				<div class="ctas">
+					<a class="btn primary" href="/docs/start/library/">Try it in 5 minutes →</a>
+					<a class="btn" href={repo}>Star on GitHub</a>
+				</div>
+			</section>
+
+			<!-- ROUTER VISUAL -->
+			<section class="router-wrap" aria-label="Animation: commits routed to matching subscriptions">
+				<div class="router-head">
+					<div class="mono small muted">postgres wal → streamgres → subscriptions</div>
+					<div class="stats mono small">
+						<span><b id="st-writes">0</b> writes</span>
+						<span><b id="st-deltas">0</b> deltas sent</span>
+						<span><b id="st-skip">–</b> subscriptions untouched per write</span>
+					</div>
+				</div>
+				<div class="router">
+					<svg id="router" viewBox="0 0 1000 380" preserveAspectRatio="xMidYMid meet" role="img">
+						<defs>
+							<linearGradient id="lane" x1="0" x2="1">
+								<stop offset="0" stop-color="var(--stream)" stop-opacity="0" />
+								<stop offset="1" stop-color="var(--stream)" stop-opacity=".55" />
+							</linearGradient>
+							<radialGradient id="glow">
+								<stop offset="0" stop-color="var(--stream)" stop-opacity=".5" />
+								<stop offset="1" stop-color="var(--stream)" stop-opacity="0" />
+							</radialGradient>
+						</defs>
+						<g id="wires"></g>
+						<rect x="0" y="188" width="440" height="4" fill="url(#lane)" rx="2" />
+						<text x="0" y="172" class="lbl">WAL · commit order</text>
+						<circle cx="500" cy="190" r="90" fill="url(#glow)" id="engine-glow" />
+						<g id="engine">
+							<rect x="440" y="140" width="120" height="100" rx="16" class="engine" />
+							<text x="500" y="182" class="engine-t" text-anchor="middle">streamgres</text>
+							<text x="500" y="206" class="engine-lsn" text-anchor="middle" id="lsn">0/16B3A20</text>
+						</g>
+						<g id="subs"></g>
+						<g id="packets"></g>
+					</svg>
+				</div>
+				<p class="mono small muted note">
+					Simulated in your browser with the same rule the engine uses: a write reaches a subscription only if
+					the row entered, left or changed inside its result.
+				</p>
+			</section>
+
+			<!-- TICKER -->
+			<div class="ticker mono" aria-hidden="true"><div class="ticker-track" id="ticker"></div></div>
+
+			<!-- LIVE QUERY -->
+			<section class="split">
+				<div>
+					<h2>A query that stays true.</h2>
+					<p>
+						Subscribe once and the result keeps itself up to date. Rows enter, leave and change as commits land.
+						Each subscriber receives only the delta, never the whole result again.
+					</p>
+					<ul class="ticks">
+						<li><code>ORDER BY … LIMIT</code> windows refill from a buffer, usually without a database read</li>
+						<li>Joins and <code>EXISTS</code> stay live across tables</li>
+						<li>Initial rows come from a snapshot never ahead of the stream, so nothing goes backwards</li>
+					</ul>
+					<a class="link" href="/docs/concepts/how-it-works/">How it works →</a>
+				</div>
+				<div class="query-card">
+					<div class="qc-head mono">
+						<span class="kw">SELECT</span> * <span class="kw">FROM</span> tickets<br />
+						<span class="kw">WHERE</span> status = <span class="str">'open'</span><br />
+						<span class="kw">ORDER BY</span> id <span class="kw">DESC LIMIT</span> 5
+					</div>
+					<ol class="rows mono" id="rows"></ol>
+					<div class="qc-log mono" id="qlog"></div>
+				</div>
+			</section>
+
+			<!-- CAPABILITIES -->
+			<section class="caps">
+				<h2>Built so a write costs the same at 100 or 10,000 subscribers.</h2>
+				<div class="cap-grid">
+					<article>
+						<span class="num mono">01</span>
+						<h3>Routed, not re-run</h3>
+						<p>Filters are indexed per column. A write is looked up once and reaches only the conditions it satisfies: 3–4 of them whether there are 100 subscriptions or 10,000.</p>
+					</article>
+					<article>
+						<span class="num mono">02</span>
+						<h3>Shared views</h3>
+						<p>Identical queries share one view and one copy of each row. A new subscriber is served from memory, without touching the database.</p>
+					</article>
+					<article>
+						<span class="num mono">03</span>
+						<h3>Windows that refill</h3>
+						<p><code>ORDER BY … LIMIT</code> results stay exact as rows come and go, refilled from a buffer the engine keeps.</p>
+					</article>
+					<article>
+						<span class="num mono">04</span>
+						<h3>Joins, live</h3>
+						<p><code>LEFT</code>, <code>RIGHT</code> and <code>INNER</code> joins at any depth, <code>EXISTS</code> anywhere in a filter, and the top <i>n</i> children per parent.</p>
+					</article>
+					<article>
+						<span class="num mono">05</span>
+						<h3>One position in the log</h3>
+						<p>The engine sits at one point in the WAL. Initial reads are never ahead of it, so no subscriber sees a row go backwards.</p>
+					</article>
+					<article>
+						<span class="num mono">06</span>
+						<h3>Your Postgres, untouched</h3>
+						<p>Follows a primary, a logical replica or a physical standby. New tables and columns are picked up while it runs.</p>
+					</article>
+				</div>
+			</section>
+
+			<!-- NUMBERS -->
+			<section class="numbers">
+				<div class="big">
+					<div><b class="mono">0.9<small>µs</small></b><span>to route a write at 100 subscriptions</span></div>
+					<div><b class="mono">3.7<small>µs</small></b><span>at 10,000 subscriptions</span></div>
+					<div><b class="mono">34<small>ms</small></b><span>p99 commit-to-client, 200 clients on one channel</span></div>
+				</div>
+				<p class="mono small muted">
+					Single runs on one Apple M4 Max from the repository's harness. An open benchmark across sync engines is
+					being built in public. <a href="/docs/project/benchmarks/">Method →</a>
+				</p>
+			</section>
+
+			<!-- DEMOS -->
+			<section class="demos">
+				<h2>Seen live at the booth.</h2>
+				<p class="muted">Multiplayer apps where every phone and every screen is a live query.</p>
+				<div class="demo-grid">
+					<a href="/demos/#tickstorm" class="demo">
+						<span class="tag mono">10,000 alerts</span>
+						<h3>Tickstorm</h3>
+						<p>Live order books from three exchanges. Each change wakes only the alerts it lands in.</p>
+					</a>
+					<a href="/demos/#wildfire-run" class="demo">
+						<span class="tag mono">every pixel a row</span>
+						<h3>Wildfire Run</h3>
+						<p>A phone-controlled arena where fire spreads one ring at a time.</p>
+					</a>
+					<a href="/demos/#deep-dig" class="demo">
+						<span class="tag mono">tap → every screen</span>
+						<h3>Deep Dig</h3>
+						<p>One mountain, everyone mining it at once.</p>
+					</a>
+					<a href="/demos/#streamgres-canvas" class="demo">
+						<span class="tag mono">1M pixels</span>
+						<h3>Canvas</h3>
+						<p>A huge picture painted live by bots and visitors.</p>
+					</a>
+				</div>
+			</section>
+
+			<!-- USE IT -->
+			<section class="use">
+				<h2>Use it your way.</h2>
+				<div class="use-grid">
+					<div class="use-card">
+						<h3>Embed it in Rust</h3>
+						<p class="muted">Run the engine inside your own service.</p>
+						<pre class="mono"><code><span class="c">// Cargo.toml</span>
+streamgres = {'{'} git = <span class="str">"https://github.com/juspay/streamgres"</span> {'}'}
+
+<span class="kw">let</span> (sub, rows) = ivm.register_query(query);
+<span class="kw">let</span> deltas = ivm.incremental_update(&amp;write);</code></pre>
+						<a class="link" href="/docs/start/library/">Library quickstart →</a>
+					</div>
+					<div class="use-card">
+						<h3>Run the server</h3>
+						<p class="muted">A WebSocket sync server in front of PostgreSQL.</p>
+						<pre class="mono"><code><span class="c"># metrics, health checks, slim image</span>
+docker build -f docker/server/Dockerfile -t streamgres .
+docker run --env-file .env -p 4848:4848 streamgres</code></pre>
+						<a class="link" href="/docs/start/server/">Server quickstart →</a>
+					</div>
+					<div class="use-card">
+						<h3>Connect Zero clients</h3>
+						<p class="muted">Unmodified <code>@rocicorp/zero</code> clients connect today.</p>
+						<pre class="mono"><code><span class="kw">new</span> Zero({'{'}
+  server: <span class="str">'http://host:4848/sync'</span>,
+{'}'})</code></pre>
+						<a class="link" href="/docs/integrations/zero/">Zero clients →</a>
+					</div>
+				</div>
+			</section>
+
+			<!-- OPEN -->
+			<section class="open">
+				<h2>Built in the open.</h2>
+				<p>Apache-2.0. The roadmap, the design discussions and every change happen on GitHub.</p>
+				<div class="ctas">
+					<a class="btn primary" href={repo}>GitHub</a>
+					<a class="btn" href="/docs/project/status/">What works today</a>
+					<a class="btn" href="/docs/project/contributing/">Contribute</a>
+				</div>
+			</section>
+		</main>
+
+		<footer class="foot mono small muted">
+			<span>streamgres · Apache-2.0</span>
+			<span><a href="/docs/">docs</a> · <a href="/demos/">demos</a> · <a href={repo}>github</a></span>
+		</footer>
+
+		<script>
+			import { start } from '../scripts/stream';
+			start();
+		</script>
+	</body>
+</html>
+
+<style is:global>
+	:root {
+		--bg: #06080d;
+		--surface: #0c1017;
+		--raised: #121823;
+		--line: rgba(232, 236, 244, 0.08);
+		--fg: #e8ecf4;
+		--fg-2: #aab2c3;
+		--muted: #7d8699;
+		--stream: #3ee6c1;
+		--stream-ink: #7ff3d8;
+		--add: #3ee6c1;
+		--del: #ff6b81;
+		--upd: #ffc65c;
+		--font: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+		--mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+		color-scheme: dark;
+	}
+	* {
+		box-sizing: border-box;
+	}
+	html {
+		scroll-behavior: smooth;
+	}
+	body {
+		margin: 0;
+		background: var(--bg);
+		color: var(--fg);
+		font: 400 16px/1.6 var(--font);
+		-webkit-font-smoothing: antialiased;
+		overflow-x: hidden;
+	}
+	a {
+		color: inherit;
+	}
+	code {
+		font-family: var(--mono);
+		font-size: 0.88em;
+		background: var(--raised);
+		padding: 0.1em 0.35em;
+		border-radius: 4px;
+	}
+	.mono {
+		font-family: var(--mono);
+	}
+	.small {
+		font-size: 13px;
+	}
+	.muted {
+		color: var(--muted);
+	}
+	main > section {
+		max-width: 1160px;
+		margin: 0 auto;
+		padding: 0 24px;
+	}
+	h1,
+	h2,
+	h3 {
+		font-weight: 600;
+		letter-spacing: -0.02em;
+		text-wrap: balance;
+		margin: 0;
+	}
+	h2 {
+		font-size: clamp(28px, 4vw, 40px);
+		line-height: 1.15;
+		margin-bottom: 16px;
+	}
+	h3 {
+		font-size: 18px;
+		margin-bottom: 8px;
+	}
+
+	/* header */
+	.top {
+		position: sticky;
+		top: 0;
+		z-index: 10;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 14px 24px;
+		background: color-mix(in srgb, var(--bg) 80%, transparent);
+		backdrop-filter: blur(12px);
+		border-bottom: 1px solid var(--line);
+	}
+	.brand {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		text-decoration: none;
+		font: 500 17px var(--mono);
+		letter-spacing: -0.02em;
+	}
+	.mark {
+		width: 26px;
+		height: 26px;
+		fill: none;
+		stroke: var(--stream);
+		stroke-width: 2.2;
+		stroke-linecap: round;
+	}
+	.mark circle {
+		fill: var(--stream);
+		stroke: none;
+	}
+	.top nav {
+		display: flex;
+		gap: 22px;
+		font-size: 14px;
+	}
+	.top nav a {
+		color: var(--fg-2);
+		text-decoration: none;
+	}
+	.top nav a:hover {
+		color: var(--fg);
+	}
+	.top nav .gh {
+		color: var(--stream-ink);
+	}
+
+	/* hero */
+	.hero {
+		padding-top: 88px !important;
+		padding-bottom: 32px !important;
+		position: relative;
+	}
+	.eyebrow {
+		color: var(--fg-2);
+		font-size: 13px;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin: 0 0 20px;
+	}
+	.dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--stream);
+		box-shadow: 0 0 0 0 var(--stream);
+		animation: pulse 2s infinite;
+	}
+	@keyframes pulse {
+		0% {
+			box-shadow: 0 0 0 0 rgba(62, 230, 193, 0.6);
+		}
+		100% {
+			box-shadow: 0 0 0 10px rgba(62, 230, 193, 0);
+		}
+	}
+	h1 {
+		font-size: clamp(40px, 7vw, 84px);
+		line-height: 1.02;
+		letter-spacing: -0.035em;
+	}
+	.flow {
+		background: linear-gradient(90deg, var(--fg) 0%, var(--stream) 35%, #6fb8ff 60%, var(--fg) 90%);
+		background-size: 250% 100%;
+		-webkit-background-clip: text;
+		background-clip: text;
+		color: transparent;
+		animation: flow 7s linear infinite;
+	}
+	@keyframes flow {
+		from {
+			background-position: 100% 0;
+		}
+		to {
+			background-position: -150% 0;
+		}
+	}
+	.lede {
+		max-width: 620px;
+		font-size: 19px;
+		line-height: 1.55;
+		color: var(--fg-2);
+		margin: 24px 0 32px;
+	}
+	.ctas {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 12px;
+	}
+	.btn {
+		display: inline-flex;
+		align-items: center;
+		padding: 11px 18px;
+		border-radius: 10px;
+		border: 1px solid var(--line);
+		background: var(--surface);
+		text-decoration: none;
+		font-weight: 500;
+		font-size: 15px;
+		transition: border-color 0.15s, transform 0.15s;
+	}
+	.btn:hover {
+		border-color: color-mix(in srgb, var(--stream) 50%, transparent);
+		transform: translateY(-1px);
+	}
+	.btn.primary {
+		background: var(--stream);
+		color: #04110d;
+		border-color: var(--stream);
+	}
+
+	/* router */
+	.router-wrap {
+		margin-top: 40px !important;
+	}
+	.router-head {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		gap: 8px 24px;
+		margin-bottom: 8px;
+	}
+	.stats {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px 18px;
+		color: var(--muted);
+	}
+	.stats b {
+		color: var(--stream-ink);
+		font-weight: 500;
+	}
+	.router {
+		border: 1px solid var(--line);
+		border-radius: 16px;
+		background:
+			radial-gradient(ellipse at 50% 50%, rgba(62, 230, 193, 0.06), transparent 60%),
+			linear-gradient(var(--line) 1px, transparent 1px) 0 0 / 40px 40px,
+			linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / 40px 40px,
+			var(--surface);
+		padding: 12px;
+		overflow-x: auto;
+		overflow-y: hidden;
+	}
+	#router {
+		width: 100%;
+		min-width: 720px;
+		height: auto;
+		display: block;
+	}
+	#router .lbl {
+		fill: var(--muted);
+		font: 12px var(--mono);
+	}
+	#router .engine {
+		fill: var(--raised);
+		stroke: var(--stream);
+		stroke-width: 1.5;
+	}
+	#router .engine-t {
+		fill: var(--fg);
+		font: 500 15px var(--mono);
+	}
+	#router .engine-lsn {
+		fill: var(--stream-ink);
+		font: 12px var(--mono);
+	}
+	#router .wire {
+		stroke: rgba(62, 230, 193, 0.18);
+		stroke-width: 1.5;
+		fill: none;
+	}
+	#router .sub rect {
+		fill: var(--raised);
+		stroke: var(--line);
+		stroke-width: 1;
+		transition: fill 0.3s, stroke 0.3s;
+	}
+	#router .sub text {
+		fill: var(--fg-2);
+		font: 12px var(--mono);
+	}
+	#router .sub .q {
+		fill: var(--muted);
+		font-size: 11px;
+	}
+	#router .sub.hit rect {
+		stroke: var(--stream);
+		fill: rgba(62, 230, 193, 0.1);
+	}
+	#router .sub .badge {
+		font: 500 13px var(--mono);
+		transition: opacity 0.6s;
+	}
+	#router .pkt rect {
+		rx: 6;
+	}
+	#router .pkt text {
+		font: 11px var(--mono);
+		fill: #04110d;
+	}
+	.note {
+		margin: 10px 0 0;
+	}
+
+	/* ticker */
+	.ticker {
+		margin: 96px 0;
+		border-block: 1px solid var(--line);
+		overflow: hidden;
+		white-space: nowrap;
+		font-size: 13px;
+		color: var(--muted);
+		background: var(--surface);
+		mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
+	}
+	.ticker-track {
+		display: inline-block;
+		padding: 12px 0;
+		animation: tick 60s linear infinite;
+	}
+	.ticker-track span {
+		margin-right: 36px;
+	}
+	.ticker-track .k {
+		color: var(--stream-ink);
+	}
+	@keyframes tick {
+		from {
+			transform: translateX(0);
+		}
+		to {
+			transform: translateX(-50%);
+		}
+	}
+
+	/* live query */
+	.split {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 56px;
+		align-items: center;
+	}
+	.split p {
+		color: var(--fg-2);
+		font-size: 17px;
+	}
+	.ticks {
+		padding: 0;
+		list-style: none;
+		color: var(--fg-2);
+		margin: 20px 0 24px;
+	}
+	.ticks li {
+		padding-left: 22px;
+		position: relative;
+		margin: 10px 0;
+	}
+	.ticks li::before {
+		content: '';
+		position: absolute;
+		left: 0;
+		top: 0.6em;
+		width: 10px;
+		height: 2px;
+		background: var(--stream);
+	}
+	.link {
+		color: var(--stream-ink);
+		text-decoration: none;
+		font-weight: 500;
+	}
+	.link:hover {
+		text-decoration: underline;
+	}
+	.query-card {
+		border: 1px solid var(--line);
+		border-radius: 16px;
+		background: var(--surface);
+		overflow: hidden;
+		box-shadow: 0 30px 80px -40px rgba(62, 230, 193, 0.25);
+	}
+	.qc-head {
+		padding: 16px 20px;
+		font-size: 13.5px;
+		line-height: 1.7;
+		border-bottom: 1px solid var(--line);
+		color: var(--fg-2);
+	}
+	.kw {
+		color: #8fb6ff;
+	}
+	.str {
+		color: var(--upd);
+	}
+	.c {
+		color: var(--muted);
+	}
+	.rows {
+		list-style: none;
+		margin: 0;
+		padding: 8px;
+		min-height: 236px;
+		font-size: 13px;
+	}
+	.rows li {
+		display: grid;
+		grid-template-columns: 56px 1fr 72px 56px;
+		gap: 8px;
+		padding: 8px 12px;
+		border-radius: 8px;
+		color: var(--fg-2);
+		animation: enter 0.5s ease-out;
+	}
+	.rows li .id {
+		color: var(--fg);
+	}
+	.rows li.flash {
+		animation: flash 0.9s ease-out;
+	}
+	@keyframes enter {
+		from {
+			opacity: 0;
+			transform: translateX(-16px);
+			background: rgba(62, 230, 193, 0.18);
+		}
+		to {
+			opacity: 1;
+			transform: none;
+		}
+	}
+	@keyframes flash {
+		from {
+			background: rgba(255, 198, 92, 0.18);
+		}
+		to {
+			background: transparent;
+		}
+	}
+	.qc-log {
+		border-top: 1px solid var(--line);
+		padding: 10px 20px;
+		font-size: 12px;
+		height: 92px;
+		overflow: hidden;
+		color: var(--muted);
+		display: flex;
+		flex-direction: column-reverse;
+		justify-content: flex-end;
+	}
+	.qc-log div {
+		animation: enter 0.4s ease-out;
+	}
+	.qc-log .a {
+		color: var(--add);
+	}
+	.qc-log .d {
+		color: var(--del);
+	}
+	.qc-log .u {
+		color: var(--upd);
+	}
+
+	/* caps */
+	.caps {
+		margin-top: 128px !important;
+	}
+	.caps h2 {
+		max-width: 760px;
+	}
+	.cap-grid {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 1px;
+		background: var(--line);
+		border: 1px solid var(--line);
+		border-radius: 16px;
+		overflow: hidden;
+		margin-top: 32px;
+	}
+	.cap-grid article {
+		background: var(--bg);
+		padding: 28px;
+		position: relative;
+		transition: background 0.2s;
+	}
+	.cap-grid article:hover {
+		background: var(--surface);
+	}
+	.cap-grid article::after {
+		content: '';
+		position: absolute;
+		left: 0;
+		top: 0;
+		height: 2px;
+		width: 0;
+		background: var(--stream);
+		transition: width 0.4s ease;
+	}
+	.cap-grid article:hover::after {
+		width: 100%;
+	}
+	.num {
+		color: var(--stream-ink);
+		font-size: 12px;
+	}
+	.cap-grid h3 {
+		margin-top: 12px;
+	}
+	.cap-grid p {
+		color: var(--fg-2);
+		font-size: 15px;
+		margin: 0;
+	}
+
+	/* numbers */
+	.numbers {
+		margin-top: 128px !important;
+	}
+	.big {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 24px;
+		margin-bottom: 16px;
+	}
+	.big div {
+		border-left: 2px solid var(--stream);
+		padding-left: 20px;
+	}
+	.big b {
+		display: block;
+		font-size: clamp(44px, 6vw, 72px);
+		font-weight: 500;
+		letter-spacing: -0.04em;
+		line-height: 1;
+	}
+	.big small {
+		font-size: 0.4em;
+		color: var(--stream-ink);
+		margin-left: 4px;
+	}
+	.big span {
+		color: var(--fg-2);
+		font-size: 15px;
+	}
+	.numbers a {
+		color: var(--stream-ink);
+	}
+
+	/* demos */
+	.demos {
+		margin-top: 128px !important;
+	}
+	.demo-grid {
+		display: grid;
+		grid-template-columns: repeat(4, 1fr);
+		gap: 16px;
+		margin-top: 28px;
+	}
+	.demo {
+		display: block;
+		text-decoration: none;
+		border: 1px solid var(--line);
+		border-radius: 14px;
+		padding: 22px;
+		background: linear-gradient(160deg, var(--raised), var(--surface));
+		transition: transform 0.2s, border-color 0.2s;
+	}
+	.demo:hover {
+		transform: translateY(-3px);
+		border-color: color-mix(in srgb, var(--stream) 50%, transparent);
+	}
+	.tag {
+		font-size: 11px;
+		color: var(--stream-ink);
+		border: 1px solid color-mix(in srgb, var(--stream) 35%, transparent);
+		border-radius: 999px;
+		padding: 2px 8px;
+	}
+	.demo h3 {
+		margin: 16px 0 6px;
+	}
+	.demo p {
+		margin: 0;
+		color: var(--fg-2);
+		font-size: 14px;
+	}
+
+	/* use */
+	.use {
+		margin-top: 128px !important;
+	}
+	.use-grid {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 16px;
+		margin-top: 28px;
+	}
+	.use-card {
+		border: 1px solid var(--line);
+		border-radius: 14px;
+		padding: 22px;
+		background: var(--surface);
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+	}
+	.use-card p {
+		margin: 0 0 14px;
+		font-size: 14px;
+	}
+	.use-card pre {
+		margin: 0 0 16px;
+		padding: 14px;
+		background: var(--bg);
+		border: 1px solid var(--line);
+		border-radius: 10px;
+		font-size: 12px;
+		line-height: 1.6;
+		overflow-x: auto;
+		flex: 1;
+	}
+	.use-card pre code {
+		background: none;
+		padding: 0;
+		font-size: inherit;
+	}
+
+	/* open */
+	.open {
+		margin: 128px auto 96px !important;
+		text-align: center;
+	}
+	.open p {
+		color: var(--fg-2);
+		font-size: 17px;
+		margin: 0 0 24px;
+	}
+	.open .ctas {
+		justify-content: center;
+	}
+	.foot {
+		display: flex;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 8px;
+		max-width: 1160px;
+		margin: 0 auto;
+		padding: 24px;
+		border-top: 1px solid var(--line);
+	}
+	.foot a {
+		text-decoration: none;
+	}
+	.foot a:hover {
+		color: var(--fg);
+	}
+
+	@media (max-width: 900px) {
+		.split,
+		.big,
+		.use-grid {
+			grid-template-columns: 1fr;
+		}
+		.cap-grid {
+			grid-template-columns: 1fr 1fr;
+		}
+		.demo-grid {
+			grid-template-columns: 1fr 1fr;
+		}
+		.hero {
+			padding-top: 56px !important;
+		}
+	}
+	@media (max-width: 560px) {
+		.cap-grid,
+		.demo-grid {
+			grid-template-columns: 1fr;
+		}
+		.top nav {
+			gap: 14px;
+			font-size: 13px;
+		}
+		.top nav a:not(.gh):nth-child(3) {
+			display: none;
+		}
+		.rows li {
+			grid-template-columns: 44px 1fr 60px 44px;
+		}
+		main > section,
+		.top {
+			padding-left: 16px;
+			padding-right: 16px;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.flow,
+		.ticker-track,
+		.dot {
+			animation: none;
+		}
+	}
+</style>

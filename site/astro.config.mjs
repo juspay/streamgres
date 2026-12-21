@@ -7,7 +7,8 @@ const repo = 'https://github.com/juspay/streamgres';
 export default defineConfig({
 	integrations: [
 		starlight({
-			title: 'Streamgres',
+			title: 'streamgres',
+			logo: { src: './src/assets/mark.svg' },
 			description:
 				'Live queries over PostgreSQL. Subscribe to SQL and receive every change to the result, maintained incrementally.',
 			social: [{ icon: 'github', label: 'GitHub', href: repo }],
@@ -30,6 +31,10 @@ export default defineConfig({
 					label: 'Concepts',
 					items: [
 						{ label: 'How it works', slug: 'docs/concepts/how-it-works' },
+						{ label: 'Routing and shared views', slug: 'docs/concepts/routing' },
+						{ label: 'Windows', slug: 'docs/concepts/windows' },
+						{ label: 'Joins and EXISTS', slug: 'docs/concepts/joins' },
+						{ label: 'Consistency', slug: 'docs/concepts/consistency' },
 						{ label: 'Query semantics', slug: 'docs/concepts/semantics' },
 					],
 				},
