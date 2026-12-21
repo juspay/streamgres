@@ -1,0 +1,43 @@
+/* Plain, technical look: one cobalt accent on a blue-grey neutral ramp. */
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
+
+:root {
+	--sl-font: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--sl-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Dark (Starlight's default theme) */
+:root {
+	--sl-color-accent-low: #172038;
+	--sl-color-accent: #5b7fe6;
+	--sl-color-accent-high: #c9d6fb;
+	--sl-color-white: #eef0f5;
+	--sl-color-gray-1: #d5d9e2;
+	--sl-color-gray-2: #a3a9b8;
+	--sl-color-gray-3: #8a92a6;
+	--sl-color-gray-4: #4b5565;
+	--sl-color-gray-5: #2a2f3b;
+	--sl-color-gray-6: #1a1e28;
+	--sl-color-black: #0b0d14;
+}
+
+:root[data-theme='light'] {
+	--sl-color-accent-low: #e8eefc;
+	--sl-color-accent: #2f5bd3;
+	--sl-color-accent-high: #1d3d99;
+	--sl-color-white: #111827;
+	--sl-color-gray-1: #1f2735;
+	--sl-color-gray-2: #4b5565;
+	--sl-color-gray-3: #6b7487;
+	--sl-color-gray-4: #9aa2b2;
+	--sl-color-gray-5: #d5d9e2;
+	--sl-color-gray-6: #eceff4;
+	--sl-color-gray-7: #f5f7fa;
+	--sl-color-black: #ffffff;
+}
+
+/* One accent for every card icon, instead of Starlight's rotating colours. */
+.card {
+	--sl-card-border: var(--sl-color-accent);
+	--sl-card-bg: var(--sl-color-accent-low);
+}

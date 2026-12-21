@@ -1,0 +1,43 @@
+---
+import Default from '@astrojs/starlight/components/SocialIcons.astro';
+
+const links = [
+	{ label: 'Docs', href: '/docs/' },
+	{ label: 'Benchmarks', href: '/docs/project/benchmarks/' },
+	{ label: 'Status', href: '/docs/project/status/' },
+];
+const path = Astro.url.pathname;
+const current = (href: string) =>
+	href === '/docs/'
+		? path.startsWith('/docs/') && !path.startsWith('/docs/project/')
+		: path.startsWith(href);
+---
+
+<nav class="sg-nav" aria-label="Site">
+	{
+		links.map((l) => (
+			<a href={l.href} aria-current={current(l.href) ? 'page' : undefined}>
+				{l.label}
+			</a>
+		))
+	}
+</nav>
+<Default />
+
+<style>
+	.sg-nav {
+		display: flex;
+		gap: 1.25rem;
+		margin-inline-end: 0.75rem;
+	}
+	.sg-nav a {
+		color: var(--sl-color-gray-2);
+		text-decoration: none;
+		font-size: var(--sl-text-sm);
+		white-space: nowrap;
+	}
+	.sg-nav a:hover,
+	.sg-nav a[aria-current='page'] {
+		color: var(--sl-color-white);
+	}
+</style>

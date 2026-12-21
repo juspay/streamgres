@@ -1,0 +1,58 @@
+// @ts-check
+import { defineConfig } from 'astro/config';
+import starlight from '@astrojs/starlight';
+
+const repo = 'https://github.com/juspay/streamgres';
+
+export default defineConfig({
+	integrations: [
+		starlight({
+			title: 'Streamgres',
+			description:
+				'Live queries over PostgreSQL. Subscribe to SQL and receive every change to the result, maintained incrementally.',
+			social: [{ icon: 'github', label: 'GitHub', href: repo }],
+			editLink: { baseUrl: `${repo}/edit/main/site/` },
+			lastUpdated: true,
+			customCss: ['./src/styles/theme.css'],
+			components: {
+				SocialIcons: './src/components/SocialIcons.astro',
+			},
+			sidebar: [
+				{
+					label: 'Get started',
+					items: [
+						{ label: 'What is Streamgres', slug: 'docs' },
+						{ label: 'Library quickstart', slug: 'docs/start/library' },
+						{ label: 'Server quickstart', slug: 'docs/start/server' },
+					],
+				},
+				{
+					label: 'Concepts',
+					items: [
+						{ label: 'How it works', slug: 'docs/concepts/how-it-works' },
+						{ label: 'Query semantics', slug: 'docs/concepts/semantics' },
+					],
+				},
+				{
+					label: 'Integrations',
+					items: [{ label: 'Zero clients', slug: 'docs/integrations/zero' }],
+				},
+				{
+					label: 'Operate',
+					items: [
+						{ label: 'Deploy', slug: 'docs/operate/deploy' },
+						{ label: 'Observability', slug: 'docs/operate/observability' },
+					],
+				},
+				{
+					label: 'Project',
+					items: [
+						{ label: 'Status', slug: 'docs/project/status' },
+						{ label: 'Benchmarks', slug: 'docs/project/benchmarks' },
+						{ label: 'Contributing', slug: 'docs/project/contributing' },
+					],
+				},
+			],
+		}),
+	],
+});
