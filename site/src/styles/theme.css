@@ -1,39 +1,73 @@
-/* Matches the homepage: navy neutrals, one infrared accent. */
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
+/* Docs theme, matching the homepage: Geist and Geist Mono, near-black
+   neutrals, one infrared accent. */
+@import url('https://fonts.googleapis.com/css2?family=Geist:wght@300..600&family=Geist+Mono:wght@400;500&display=swap');
 
 :root {
-	--sl-font: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
-	--sl-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+	--sl-font: 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--sl-font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+	--sl-text-h1: 2.75rem;
+	--sl-text-h2: 1.75rem;
+	--sl-text-h3: 1.3rem;
+	--sl-line-height: 1.7;
 }
 
 /* Dark (Starlight's default theme) */
 :root {
-	--sl-color-accent-low: #2a1426;
+	--sl-color-accent-low: #2a1418;
 	--sl-color-accent: #ff7a59;
 	--sl-color-accent-high: #ffc2b0;
-	--sl-color-white: #eeecff;
-	--sl-color-gray-1: #d6d4ee;
-	--sl-color-gray-2: #aeadc9;
-	--sl-color-gray-3: #7a7996;
-	--sl-color-gray-4: #4a4a68;
-	--sl-color-gray-5: #232645;
-	--sl-color-gray-6: #141838;
-	--sl-color-black: #080a1c;
+	--sl-color-white: #f2f1f7;
+	--sl-color-gray-1: #d9d8e2;
+	--sl-color-gray-2: #a9a8b8;
+	--sl-color-gray-3: #76758a;
+	--sl-color-gray-4: #45445a;
+	--sl-color-gray-5: #24232f;
+	--sl-color-gray-6: #121219;
+	--sl-color-black: #07070b;
 }
 
 :root[data-theme='light'] {
 	--sl-color-accent-low: #ffe6de;
-	--sl-color-accent: #d2452a;
-	--sl-color-accent-high: #8a2a16;
-	--sl-color-white: #111827;
-	--sl-color-gray-1: #1f2735;
-	--sl-color-gray-2: #4b5565;
-	--sl-color-gray-3: #6b7487;
-	--sl-color-gray-4: #9aa2b2;
-	--sl-color-gray-5: #d5d9e2;
-	--sl-color-gray-6: #eceff4;
-	--sl-color-gray-7: #f5f7fa;
+	--sl-color-accent: #c83f22;
+	--sl-color-accent-high: #7d2412;
+	--sl-color-white: #111114;
+	--sl-color-gray-1: #22222a;
+	--sl-color-gray-2: #4a4a56;
+	--sl-color-gray-3: #6c6c79;
+	--sl-color-gray-4: #9d9daa;
+	--sl-color-gray-5: #d8d8e0;
+	--sl-color-gray-6: #ededf2;
+	--sl-color-gray-7: #f6f6f9;
 	--sl-color-black: #ffffff;
+}
+
+/* Headings: regular weight, tight, as on the homepage. */
+.sl-markdown-content :is(h1, h2, h3, h4),
+h1#_top {
+	font-weight: 500;
+	letter-spacing: -0.025em;
+}
+h1#_top {
+	font-weight: 400;
+	letter-spacing: -0.035em;
+	line-height: 1.05;
+}
+
+/* Inline code reads as a quiet chip. */
+.sl-markdown-content :not(pre) > code {
+	font-size: 0.86em;
+	padding: 0.1em 0.35em;
+	border-radius: 4px;
+	background: var(--sl-color-gray-6);
+	border: 1px solid var(--sl-color-gray-5);
+}
+
+/* Tables: hairlines, mono headers. */
+.sl-markdown-content table th {
+	font-family: var(--sl-font-mono);
+	font-weight: 500;
+	font-size: 0.78rem;
+	color: var(--sl-color-gray-3);
 }
 
 /* One accent for every card icon, instead of Starlight's rotating colours. */

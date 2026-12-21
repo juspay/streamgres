@@ -64,7 +64,7 @@ export function startField() {
 			ps.push(p);
 		}
 		ps.length = target;
-		ctx.fillStyle = '#080a1c';
+		ctx.fillStyle = '#06070d';
 		ctx.fillRect(0, 0, w, h);
 	};
 	resize();
@@ -119,7 +119,7 @@ export function startField() {
 			boost *= 0.94;
 			const mult = 1 + boost;
 			ctx.globalCompositeOperation = 'source-over';
-			ctx.fillStyle = 'rgba(8,10,28,0.16)';
+			ctx.fillStyle = 'rgba(6,7,13,0.16)';
 			ctx.fillRect(0, 0, w, h);
 			ctx.globalCompositeOperation = 'lighter';
 			ctx.lineCap = 'round';

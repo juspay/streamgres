@@ -20,7 +20,7 @@ const description =
 		<link rel="preconnect" href="https://fonts.googleapis.com" />
 		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 		<link
-			href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap"
+			href="https://fonts.googleapis.com/css2?family=Geist:wght@300..600&family=Geist+Mono:wght@400;500&display=swap"
 			rel="stylesheet"
 		/>
 	</head>
@@ -49,29 +49,60 @@ const description =
 				<a href="/docs/">Docs</a>
 				<a href="/demos/">Demos</a>
 				<a href="/docs/project/benchmarks/">Benchmarks</a>
-				<a href={repo}>GitHub</a>
+				<a href="/docs/project/status/">Status</a>
 			</nav>
+			<a class="btn small-btn" href={repo}>GitHub</a>
 		</header>
 
 		<main>
-			<!-- hero: oversized headline, offset lede -->
+			<!-- hero -->
 			<section class="row hero" id="subscribe" data-station="subscribe">
-				<p class="eyebrow mono">open source · Rust · PostgreSQL</p>
-				<h1>Every commit, streamed to exactly the queries it changes</h1>
-				<div class="hero-side">
-					<p class="lede">
-						Subscribe to SQL. Streamgres reads PostgreSQL's write-ahead log and sends each change only to the
-						subscriptions whose results it touches, in commit order, with no polling and no re-running queries.
-					</p>
-					<div class="ctas">
-						<a class="btn primary" href="/docs/start/library/">Try it in 5 minutes</a>
-						<a class="btn" href={repo}>View on GitHub</a>
-					</div>
+				<p class="eyebrow mono"><span class="pip"></span>open source · Rust · PostgreSQL</p>
+				<h1>Every commit, streamed to<br />exactly the queries it changes</h1>
+				<div class="ctas">
+					<a class="btn primary" href="/docs/start/library/">Get started</a>
+					<a class="btn" href="/docs/">Read the docs</a>
+				</div>
+
+				<div class="stairs">
+					<article class="stair s1">
+						<p><b>Live queries.</b> Subscribe to SQL and get the rows, then only what changes.</p>
+						<a class="more" href="/docs/">Learn more <span>→</span></a>
+						<div class="mini"><canvas data-preview="live"></canvas></div>
+					</article>
+					<article class="stair s2">
+						<p><b>Routed, not re-run.</b> A write is looked up once and reaches only matching queries.</p>
+						<a class="more" href="/docs/concepts/routing/">Learn more <span>→</span></a>
+						<div class="mini"><canvas data-preview="route"></canvas></div>
+					</article>
+					<article class="stair s3">
+						<p><b>Windows.</b> <code>ORDER BY … LIMIT</code> refills from a buffer, not the database.</p>
+						<a class="more" href="/docs/concepts/windows/">Learn more <span>→</span></a>
+						<div class="mini"><canvas data-preview="win"></canvas></div>
+					</article>
+					<article class="stair s4">
+						<p><b>Joins.</b> Related rows stay live across tables, at any depth.</p>
+						<a class="more" href="/docs/concepts/joins/">Learn more <span>→</span></a>
+						<div class="mini"><canvas data-preview="join"></canvas></div>
+					</article>
+					<article class="stair s5">
+						<p><b>One position.</b> Every update follows the WAL, in commit order.</p>
+						<a class="more" href="/docs/concepts/consistency/">Learn more <span>→</span></a>
+						<div class="mini"><canvas data-preview="lsn"></canvas></div>
+					</article>
 				</div>
 			</section>
 
-			<!-- router: full-bleed band -->
-			<section class="band router-band" id="route" data-station="route" aria-label="Commits routed to matching subscriptions">
+			<!-- 01 router -->
+			<section class="row sec-row" data-station="route" id="route">
+				<header class="sec-head">
+					<span class="ghost mono" aria-hidden="true">01</span>
+					<div>
+						<p class="statement">Commit a write and follow it. <span>It leaves the WAL, enters the engine, and reaches only the subscriptions it changes.</span></p>
+					</div>
+				</header>
+			</section>
+			<section class="band router-band" aria-label="Commits routed to matching subscriptions">
 				<div class="band-inner">
 					<div class="router-head">
 						<div class="controls">
@@ -111,38 +142,34 @@ const description =
 							<g id="packets"></g>
 						</svg>
 					</div>
-					<p class="mono small muted note">
-						Runs in your browser with the engine's rule: a write reaches a subscription only when a row enters,
-						leaves or changes inside its result
-					</p>
 				</div>
 			</section>
 
-			<!-- scale: text left, field bleeds off the right edge -->
+			<!-- 02 sphere -->
 			<section class="row split right-bleed scale" id="scale" data-station="scale">
 				<div class="split-text">
-					<p class="kicker mono">01 · routing</p>
-					<h2>A write costs the same at 10 or 10,000 subscribers</h2>
+					<span class="ghost mono small-ghost" aria-hidden="true">02</span>
+					<h2 class="bar mono"><span>A WRITE COSTS THE SAME</span><span>AT ANY SCALE</span></h2>
+					<p class="sub mono">EACH DOT IS A LIVE SUBSCRIPTION.</p>
 					<p>
-						Each dot is a live subscription. Drag the slider and watch a write light up only the few whose
-						results it changes. Streamgres finds them with one index lookup per column, not by checking every
-						query.
+						Drag the slider up to 10,000 subscriptions and watch each write light only the few whose results it
+						changes. Streamgres finds them with one index lookup per column, not by checking every query.
 					</p>
 					<label class="slider">
 						<span class="mono small muted">subscriptions</span>
-						<input type="range" id="scale-n" min="1" max="4" step="0.01" value="3.5" />
-						<b class="mono" id="scale-n-out">3,162</b>
+						<input type="range" id="scale-n" min="1" max="4" step="0.01" value="3.7" />
+						<b class="mono" id="scale-n-out">5,012</b>
 					</label>
 					<dl class="stat-list">
 						<div><dt>reached by the last write</dt><dd class="mono" id="sc-hit">0</dd></div>
 						<div><dt>lookups by Streamgres</dt><dd class="mono hot" id="sc-look">4</dd></div>
-						<div><dt>checks to re-run every query</dt><dd class="mono" id="sc-naive">3,162</dd></div>
+						<div><dt>checks to re-run every query</dt><dd class="mono" id="sc-naive">5,012</dd></div>
 					</dl>
 				</div>
-				<div class="bleed-panel scale-canvas"><canvas id="scale-canvas" aria-label="Grid of subscriptions, lighting up as writes reach them"></canvas></div>
+				<div class="sphere-wrap"><canvas id="scale-canvas" aria-label="A sphere of subscriptions, lighting up as writes reach them"></canvas></div>
 			</section>
 
-			<!-- window: panel bleeds off the left edge, text right -->
+			<!-- 03 window -->
 			<section class="row split left-bleed window" id="window" data-station="window">
 				<div class="bleed-panel query-card">
 					<div class="qc-head mono">
@@ -153,54 +180,58 @@ const description =
 					<div class="qc-log mono" id="win-log"></div>
 				</div>
 				<div class="split-text">
-					<p class="kicker mono">02 · windows</p>
-					<h2>Break the window, watch it refill</h2>
+					<span class="ghost mono small-ghost" aria-hidden="true">03</span>
+					<h2 class="bar mono"><span>BREAK THE WINDOW</span><span>WATCH IT REFILL</span></h2>
+					<p class="sub mono">CLICK A TICKET TO CLOSE IT.</p>
 					<p>
-						This query keeps the five newest open tickets. Click one to close it. The next ticket moves up from
-						the buffer Streamgres keeps, with no database read. Only when the buffer runs dry does it go back
-						to PostgreSQL.
+						The query keeps the five newest open tickets. Close one and the next moves up from the buffer
+						Streamgres keeps, with no database read. Only when the buffer runs dry does it go back to
+						PostgreSQL.
 					</p>
 					<dl class="stat-list">
 						<div><dt>database reads</dt><dd class="mono hot" id="win-reads">1</dd></div>
 						<div><dt>rows served from the buffer</dt><dd class="mono" id="win-buffered">0</dd></div>
 					</dl>
-					<a class="link" href="/docs/concepts/windows/">How windows work</a>
+					<a class="more" href="/docs/concepts/windows/">How windows work <span>→</span></a>
 				</div>
 			</section>
 
-			<!-- engine: editorial index -->
+			<!-- 04 engine -->
 			<section class="row index" id="engine" data-station="engine">
-				<p class="kicker mono">03 · the engine</p>
+				<header class="sec-head">
+					<span class="ghost mono" aria-hidden="true">04</span>
+					<p class="statement">What the engine does. <span>Four properties that hold for every subscription, at any scale.</span></p>
+				</header>
 				<ol class="spec">
 					<li>
-						<span class="n mono">shared views</span>
+						<span class="n mono">SHARED VIEWS</span>
 						<h3>Identical queries share one view</h3>
 						<p>One copy of each row, however many subscribers. A new subscriber is served from memory, without a database read.</p>
 					</li>
 					<li>
-						<span class="n mono">joins</span>
+						<span class="n mono">JOINS</span>
 						<h3>Joins stay live across tables</h3>
 						<p><code>LEFT</code>, <code>RIGHT</code> and <code>INNER</code> at any depth, <code>EXISTS</code> anywhere in a filter, and the top n children per parent.</p>
 					</li>
 					<li>
-						<span class="n mono">consistency</span>
+						<span class="n mono">CONSISTENCY</span>
 						<h3>One position in the log</h3>
 						<p>Initial reads are never ahead of the engine's WAL position, so a row never goes backwards.</p>
 					</li>
 					<li>
-						<span class="n mono">postgres</span>
+						<span class="n mono">POSTGRES</span>
 						<h3>Your database, unchanged</h3>
 						<p>Follows a primary, a logical replica or a physical standby. New tables and columns are picked up while it runs.</p>
 					</li>
 				</ol>
 			</section>
 
-			<!-- numbers: full-bleed band -->
+			<!-- 05 numbers -->
 			<section class="band numbers" id="measure" data-station="measure">
 				<div class="big">
-					<div><b class="mono">0.9<small>µs</small></b><span>to route a write at 100 subscriptions</span></div>
-					<div><b class="mono">3.7<small>µs</small></b><span>at 10,000 subscriptions</span></div>
-					<div><b class="mono">34<small>ms</small></b><span>p99 commit to client, 200 clients on one channel</span></div>
+					<div class="stat-box"><p class="box-bar mono">routing a write</p><b>0.9<small>µs</small></b><span>at 100 subscriptions</span></div>
+					<div class="stat-box"><p class="box-bar mono">routing a write</p><b>3.7<small>µs</small></b><span>at 10,000 subscriptions</span></div>
+					<div class="stat-box"><p class="box-bar mono">commit to client</p><b>34<small>ms</small></b><span>p99, 200 clients on one channel</span></div>
 				</div>
 				<p class="mono small muted band-note">
 					Single runs on one Apple M4 Max, from the harness in the repository. An open benchmark across sync
@@ -208,67 +239,46 @@ const description =
 				</p>
 			</section>
 
-			<!-- demos: rail that runs off the right edge -->
+			<!-- 06 demos -->
 			<section class="row demos" id="demos" data-station="demos">
-				<div class="demos-head">
+				<header class="sec-head">
+					<span class="ghost mono" aria-hidden="true">06</span>
 					<div>
-						<p class="kicker mono">04 · seen live</p>
-						<h2>Multiplayer apps where every screen is a live query</h2>
+						<h2 class="bar mono"><span>SEEN LIVE</span><span>AT THE BOOTH</span></h2>
+						<p class="sub mono">MULTIPLAYER APPS WHERE EVERY<br />SCREEN IS A LIVE QUERY.</p>
 					</div>
-					<a class="link" href="/demos/">All demos</a>
-				</div>
-				<div class="rail" id="rail">
-					<a href="/demos/#tickstorm" class="demo w-xl">
-						<canvas data-preview="book"></canvas>
-						<div class="demo-meta">
-							<span class="mono small muted">10,000 alerts over real order books</span>
-							<h3>Tickstorm</h3>
-							<p>Live order books from Binance, Coinbase and Kraken. Each change wakes only the alerts it lands in.</p>
-						</div>
-					</a>
-					<a href="/demos/#wildfire-run" class="demo w-m tall">
-						<canvas data-preview="fire"></canvas>
-						<div class="demo-meta">
-							<span class="mono small muted">every pixel a row</span>
-							<h3>Wildfire Run</h3>
-							<p>A phone-controlled arena where fire spreads one ring at a time.</p>
-						</div>
-					</a>
-					<a href="/demos/#deep-dig" class="demo w-l">
-						<canvas data-preview="dig"></canvas>
-						<div class="demo-meta">
-							<span class="mono small muted">tap to every screen</span>
-							<h3>Deep Dig</h3>
-							<p>One mountain, everyone mining it at once.</p>
-						</div>
-					</a>
-					<a href="/demos/#streamgres-canvas" class="demo w-s">
-						<canvas data-preview="paint"></canvas>
-						<div class="demo-meta">
-							<span class="mono small muted">a million pixels</span>
-							<h3>Canvas</h3>
-							<p>A picture painted live by bots and visitors.</p>
-						</div>
-					</a>
-					<span class="rail-end" aria-hidden="true"></span>
+				</header>
+				<div class="cascade">
+					<a class="win w1" href="/demos/#streamgres-canvas"><div class="win-bar mono">canvas.demo<span>⊠</span></div><canvas data-preview="paint"></canvas></a>
+					<a class="win w2" href="/demos/#deep-dig"><div class="win-bar mono">deep-dig.demo<span>⊠</span></div><canvas data-preview="dig"></canvas></a>
+					<a class="win w3" href="/demos/#wildfire-run"><div class="win-bar mono">wildfire-run.demo<span>⊠</span></div><canvas data-preview="fire"></canvas></a>
+					<a class="win w4" href="/demos/#tickstorm"><div class="win-bar mono">tickstorm.demo<span>⊠</span></div><canvas data-preview="book"></canvas></a>
+					<figure class="quote">
+						<blockquote>The market wrote 48,210 rows while you watched. Your alert woke 3 times.</blockquote>
+						<figcaption class="mono small muted">Tickstorm's screen · 10,000 alerts over live order books from Binance, Coinbase and Kraken</figcaption>
+						<a class="more" href="/demos/">All demos <span>→</span></a>
+					</figure>
 				</div>
 			</section>
 
-			<!-- use: switcher -->
+			<!-- 07 use -->
 			<section class="row use" id="use" data-station="use">
-				<p class="kicker mono">05 · use it your way</p>
+				<header class="sec-head">
+					<span class="ghost mono" aria-hidden="true">07</span>
+					<p class="statement">Use it your way. <span>Embed the engine, run the server, or connect the clients you have.</span></p>
+				</header>
 				<div class="switcher">
 					<div class="choices" role="tablist" aria-label="Ways to use Streamgres">
 						<button role="tab" class="choice" aria-selected="true" data-pane="rust">
-							<span class="mono small muted">library</span>
+							<span class="mono small muted">LIBRARY</span>
 							<span class="choice-t">Embed it in Rust</span>
 						</button>
 						<button role="tab" class="choice" aria-selected="false" data-pane="server">
-							<span class="mono small muted">server</span>
+							<span class="mono small muted">SERVER</span>
 							<span class="choice-t">Run the server</span>
 						</button>
 						<button role="tab" class="choice" aria-selected="false" data-pane="zero">
-							<span class="mono small muted">clients</span>
+							<span class="mono small muted">CLIENTS</span>
 							<span class="choice-t">Connect Zero clients</span>
 						</button>
 					</div>
@@ -284,7 +294,7 @@ storage.apply(&amp;write);
 <span class="kw">for</span> delta <span class="kw">in</span> ivm.incremental_update(&amp;write) {'{'}
     <span class="c">// Delete(#1): ticket 1 left the result</span>
 {'}'}</code></pre>
-							<a class="link" href="/docs/start/library/">Library quickstart</a>
+							<a class="more pane-link" href="/docs/start/library/">Library quickstart <span>→</span></a>
 						</div>
 						<div class="pane" data-pane="server" role="tabpanel" hidden>
 							<div class="pane-bar mono small muted">terminal</div>
@@ -295,17 +305,17 @@ docker run --env-file .env -p 4848:4848 streamgres
 
 <span class="c"># ready when this returns 200</span>
 curl http://localhost:4848/health</code></pre>
-							<a class="link" href="/docs/start/server/">Server quickstart</a>
+							<a class="more pane-link" href="/docs/start/server/">Server quickstart <span>→</span></a>
 						</div>
 						<div class="pane" data-pane="zero" role="tabpanel" hidden>
 							<div class="pane-bar mono small muted">app.ts</div>
 							<pre class="mono"><code><span class="kw">import</span> {'{'} Zero {'}'} <span class="kw">from</span> <span class="str">'@rocicorp/zero'</span>;
 
 <span class="kw">const</span> zero = <span class="kw">new</span> Zero({'{'}
-  server: <span class="str">'http://localhost:4848/sync'</span>,
+  server: <span class="str">'http://localhost:4848/zero'</span>,
   <span class="c">// the rest of your options are unchanged</span>
 {'}'});</code></pre>
-							<a class="link" href="/docs/integrations/zero/">Zero clients</a>
+							<a class="more pane-link" href="/docs/integrations/zero/">Zero clients <span>→</span></a>
 						</div>
 					</div>
 				</div>
@@ -313,7 +323,7 @@ curl http://localhost:4848/health</code></pre>
 
 			<!-- close -->
 			<section class="row open" id="open" data-station="open">
-				<h2 class="statement">Built in the open</h2>
+				<h2 class="closing">Built in the open</h2>
 				<div class="open-side">
 					<p>Apache-2.0. The roadmap, the design discussions and every change happen on GitHub.</p>
 					<div class="ctas">
