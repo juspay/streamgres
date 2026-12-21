@@ -1,0 +1,23 @@
+---
+import { Image } from 'astro:assets';
+import type { CollectionEntry } from 'astro:content';
+
+// What a demo looks like on a card, a homepage tile or its own page:
+// its screenshot, else a drawn preview, else a placeholder with its initial.
+interface Props {
+	demo: CollectionEntry<'demos'>['data'];
+	eager?: boolean;
+}
+
+const { demo, eager = false } = Astro.props;
+---
+
+{
+	demo.image ? (
+		<Image class="thumb" src={demo.image} alt="" widths={[480, 800, 1200]} sizes="(max-width: 860px) 100vw, 50vw" loading={eager ? 'eager' : 'lazy'} />
+	) : demo.preview ? (
+		<canvas class="thumb" data-preview={demo.preview} aria-hidden="true" />
+	) : (
+		<span class="thumb thumb-empty" aria-hidden="true">{demo.name.charAt(0)}</span>
+	)
+}

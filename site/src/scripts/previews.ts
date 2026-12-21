@@ -1,7 +1,6 @@
-// Live mini previews for the demo rail, drawn in code: an order book that
-// ticks, an arena where fire spreads ring by ring, a mountain being dug, and
-// a picture filling in pixel by pixel. Each runs at a low frame rate and
-// only while it is on screen.
+// Live mini previews drawn in code: an order book that ticks and a mountain
+// being dug, plus the small diagrams on the homepage. Each runs at a low frame
+// rate and only while it is on screen.
 
 type Draw = (ctx: CanvasRenderingContext2D, w: number, h: number, t: number) => void;
 
@@ -65,65 +64,6 @@ function book(): Draw {
 	};
 }
 
-function fire(): Draw {
-	const cols = 32;
-	let rows = 48;
-	let grid: number[] = [];
-	const players = Array.from({ length: 6 }, () => ({ x: Math.random() * cols, y: Math.random() * 48 }));
-	const ignite = () => {
-		const x = Math.floor(Math.random() * cols);
-		const y = Math.floor(Math.random() * rows);
-		grid[y * cols + x] = 1;
-	};
-	return (ctx, w, h, t) => {
-		const cell = w / cols;
-		const r = Math.floor(h / cell);
-		if (r !== rows || grid.length === 0) {
-			rows = r;
-			grid = new Array(cols * rows).fill(0);
-		}
-		if (t % 18 === 0) ignite();
-		const next = grid.slice();
-		for (let y = 0; y < rows; y++) {
-			for (let x = 0; x < cols; x++) {
-				const v = grid[y * cols + x];
-				if (v > 0.6) {
-					for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-						const nx = x + dx;
-						const ny = y + dy;
-						if (nx >= 0 && ny >= 0 && nx < cols && ny < rows && grid[ny * cols + nx] === 0 && Math.random() < 0.12) {
-							next[ny * cols + nx] = 1;
-						}
-					}
-				}
-				if (v > 0) next[y * cols + x] = Math.max(-1, v - 0.03);
-				if (v < 0) next[y * cols + x] = Math.min(0, v + 0.01);
-			}
-		}
-		grid = next;
-		ctx.fillStyle = BG;
-		ctx.fillRect(0, 0, w, h);
-		for (let y = 0; y < rows; y++) {
-			for (let x = 0; x < cols; x++) {
-				const v = grid[y * cols + x];
-				if (v > 0) {
-					const heat = Math.max(0, Math.min(1, v));
-					ctx.fillStyle = `rgba(255,${Math.round(118 + 105 * (1 - heat))},${Math.round(58 + 18 * (1 - heat))},${0.28 + heat * 0.72})`;
-				}
-				else if (v < 0) ctx.fillStyle = `rgba(230,238,255,${0.03 - v * 0.05})`;
-				else ctx.fillStyle = DIM;
-				ctx.fillRect(x * cell + 1, y * cell + 1, cell - 2, cell - 2);
-			}
-		}
-		for (const p of players) {
-			p.x = Math.max(0, Math.min(cols - 2, p.x + (Math.random() - 0.5) * 0.9));
-			p.y = Math.max(0, Math.min(rows - 2, p.y + (Math.random() - 0.5) * 0.9));
-			ctx.fillStyle = '#eeecff';
-			ctx.fillRect(Math.round(p.x) * cell, Math.round(p.y) * cell, cell * 2 - 1, cell * 2 - 1);
-		}
-	};
-}
-
 function dig(): Draw {
 	const cols = 48;
 	let rows = 0;
@@ -166,53 +106,6 @@ function dig(): Draw {
 		}
 		ctx.fillStyle = '#eeecff';
 		for (const m of miners) ctx.fillRect(m.x * cell, m.y * cell, cell, cell);
-	};
-}
-
-function paint(): Draw {
-	const n = 40;
-	let filled: (string | null)[] = new Array(n * n).fill(null);
-	let order: number[] = [];
-	const shuffle = () => {
-		order = Array.from({ length: n * n }, (_, i) => i).sort(() => Math.random() - 0.5);
-		filled = new Array(n * n).fill(null);
-	};
-	shuffle();
-	const target = (i: number) => {
-		const x = i % n;
-		const y = Math.floor(i / n);
-		const dx = x - n / 2;
-		const dy = y - n / 2;
-		const d = Math.hypot(dx, dy) / (n / 2);
-		const wave = Math.abs(Math.sin((y / n) * Math.PI * 3 + x / 8)) < 0.18;
-		if (d < 0.32) return HOT(x / n, 1);
-		if (wave) return HOT(1 - y / n, 0.8);
-		return `rgba(230,238,255,${0.05 + (1 - d) * 0.08})`;
-	};
-	let k = 0;
-	let hold = 0;
-	return (ctx, w, h) => {
-		if (k >= order.length) {
-			hold += 1;
-			if (hold > 40) {
-				hold = 0;
-				k = 0;
-				shuffle();
-			}
-		} else {
-			for (let j = 0; j < 28 && k < order.length; j++, k++) filled[order[k]] = target(order[k]);
-		}
-		ctx.fillStyle = BG;
-		ctx.fillRect(0, 0, w, h);
-		const cell = Math.min(w, h) / n;
-		const ox = (w - cell * n) / 2;
-		const oy = (h - cell * n) / 2;
-		for (let i = 0; i < n * n; i++) {
-			const c = filled[i];
-			if (!c) continue;
-			ctx.fillStyle = c;
-			ctx.fillRect(ox + (i % n) * cell + 0.5, oy + Math.floor(i / n) * cell + 0.5, cell - 1, cell - 1);
-		}
 	};
 }
 
@@ -449,7 +342,7 @@ function lsn(): Draw {
 	};
 }
 
-const MAKERS: Record<string, () => Draw> = { book, fire, dig, paint, live, route, win, join, lsn };
+const MAKERS: Record<string, () => Draw> = { book, dig, live, route, win, join, lsn };
 
 export function startPreviews() {
 	const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -476,10 +369,11 @@ export function startPreviews() {
 		let visible = false;
 		new IntersectionObserver(([e]) => (visible = e.isIntersecting)).observe(canvas);
 		let t = 0;
-		draw(ctx, w, h, t);
+		// A canvas with no size (inside a closed dialog) is skipped until it has one.
+		if (w > 0 && h > 0) draw(ctx, w, h, t);
 		if (reduced) return;
 		setInterval(() => {
-			if (!visible || document.hidden) return;
+			if (!visible || document.hidden || w <= 0 || h <= 0) return;
 			t += 1;
 			draw(ctx, w, h, t);
 		}, 80);

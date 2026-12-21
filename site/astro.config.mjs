@@ -63,6 +63,7 @@ export default defineConfig({
 						{ label: 'Status', slug: 'docs/project/status' },
 						{ label: 'Benchmarks', slug: 'docs/project/benchmarks' },
 						{ label: 'Contributing', slug: 'docs/project/contributing' },
+						{ label: 'Add a demo', slug: 'docs/project/add-a-demo' },
 					],
 				},
 			],

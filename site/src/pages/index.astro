@@ -1,10 +1,38 @@
 ---
+import { execSync } from 'node:child_process';
+import { getCollection } from 'astro:content';
+import DemoThumb from '../components/DemoThumb.astro';
 import '../styles/home.css';
 
 const repo = 'https://github.com/juspay/streamgres';
+
+// The latest commits on main, read from git when the site builds.
+type Commit = { sha: string; subject: string; pr?: string; date: string };
+const commits: Commit[] = (() => {
+	for (const ref of ['origin/main', 'main']) {
+		try {
+			return execSync(`git log ${ref} -1 --format=%h%x09%s%x09%cs`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+				.trim()
+				.split('\n')
+				.filter(Boolean)
+				.map((line) => {
+					const [sha, raw, date] = line.split('\t');
+					const pr = raw.match(/\(#(\d+)\)\s*$/)?.[1];
+					return { sha, subject: raw.replace(/\s*\(#\d+\)\s*$/, ''), pr, date };
+				});
+		} catch {
+			continue;
+		}
+	}
+	return [];
+})();
 const title = 'Streamgres: live queries over PostgreSQL';
 const description =
 	'Subscribe to SQL. Streamgres reads the write-ahead log and sends every commit only to the queries it touches, incrementally and in commit order.';
+const featured = (await getCollection('demos'))
+	.filter((d) => d.data.featured)
+	.sort((a, b) => b.data.added.getTime() - a.data.added.getTime())
+	.slice(0, 2);
 ---
 
 <!doctype html>
@@ -209,25 +237,26 @@ const description =
 					<div class="showcase-head-in">
 						<div>
 							<p class="eyebrow mono"><span class="pip"></span>04 · BUILT WITH STREAMGRES</p>
-							<h2 class="route-title">Built with Streamgres.<br /><span>Every screen a live query.</span></h2>
+							<h2 class="route-title">Built with Streamgres.<br /><span>Yours could be next.</span></h2>
 						</div>
 						<a class="more" href="/demos/">All demos <span>→</span></a>
 					</div>
 				</header>
 				<div class="mosaic-wrap">
 					<div class="mosaic">
-						<a class="tile t-big" href="/demos/#tickstorm"><canvas data-preview="book"></canvas><span class="tile-tag mono">streamgres team</span><span class="tile-meta"><b>Tickstorm</b><span>10,000 alerts over live order books</span></span></a>
-						<a class="tile t-big" href="/demos/#deep-dig"><canvas data-preview="dig"></canvas><span class="tile-tag mono">streamgres team</span><span class="tile-meta"><b>Deep Dig</b><span>One mountain, mined at once</span></span></a>
-						<a class="tile t-yours t-tall" href="https://github.com/juspay/streamgres/discussions/new?category=show-and-tell"><span class="yours-plus" aria-hidden="true">+</span><span class="tile-meta"><b>Your project here</b><span>Share it in Show and tell</span></span></a>
-						<a class="tile t-yours t-tall" href="https://github.com/juspay/streamgres/discussions/new?category=show-and-tell"><span class="yours-plus" aria-hidden="true">+</span><span class="tile-meta"><b>Your project here</b><span>A video and a demo link</span></span></a>
+						{featured.map((d) => (
+							<a class="tile t-big" href={`/demos/${d.id}/`}><DemoThumb demo={d.data} /><span class="tile-tag mono">{d.data.by.toLowerCase()}</span><span class="tile-meta"><b>{d.data.name}</b><span>{d.data.pitch}</span></span></a>
+						))}
+						<a class="tile t-yours t-tall" href="/docs/project/add-a-demo/"><span class="yours-plus" aria-hidden="true">+</span><span class="tile-meta"><b>Your project here</b><span>One pull request adds it</span></span></a>
+						<a class="tile t-yours t-tall" href="/docs/project/add-a-demo/"><span class="yours-plus" aria-hidden="true">+</span><span class="tile-meta"><b>Your project here</b><span>A Markdown file and a screenshot</span></span></a>
 					</div>
 					<aside class="select-note" id="select-note" aria-labelledby="select-note-title">
 						<button type="button" class="select-close" id="select-close" aria-label="Close">×</button>
 						<h3 class="mono" id="select-note-title">How are projects selected?</h3>
-						<p class="mono">We feature projects shared in <a href="https://github.com/juspay/streamgres/discussions">GitHub Discussions</a> under Show and tell.</p>
-						<p class="mono">To help us find yours, share a short video and a demo link.</p>
+						<p class="mono">Every demo on the <a href="/demos/">demos page</a> is one Markdown file, added by pull request.</p>
+						<p class="mono">Featured ones show here. <a href="/docs/project/add-a-demo/">How to add yours</a>.</p>
 					</aside>
-					<a class="submit-pill mono" href="https://github.com/juspay/streamgres/discussions/new?category=show-and-tell">submit project</a>
+					<a class="submit-pill mono" href="/docs/project/add-a-demo/">add your demo</a>
 				</div>
 			</section>
 
@@ -294,19 +323,18 @@ curl http://localhost:4848/health</code></pre>
 
 			<!-- close -->
 			<section class="row open" id="open">
-				<div class="open-inner">
-					<div class="open-lead">
-						<p class="eyebrow mono"><span class="pip"></span>OPEN SOURCE · APACHE-2.0</p>
-						<h2 class="closing">Built in the open</h2>
+				<div class="open-clean">
+					<h2 class="closing">Built in the open</h2>
+					<p class="open-deck">Apache-2.0. Every change lands as a pull request, reviewed in public.</p>
+					<div class="ctas">
+						<a class="btn primary" href="/docs/start/library/">Get started</a>
+						<a class="btn" href={repo}>View on GitHub</a>
 					</div>
-					<div class="open-side">
-						<p>Start with the published Rust crate, or explore the server source and follow the project’s roadmap.</p>
-						<div class="ctas">
-							<a class="btn primary" href="/docs/start/library/">Start with Rust</a>
-							<a class="btn" href={repo}>View server source</a>
-						</div>
-						<p class="open-note mono small muted"><span class="pip"></span>SERVER · MAIN BRANCH · LIBRARY · STREAMLIB BRANCH · CRATES.IO v0.1.2</p>
-					</div>
+					{commits[0] && (
+						<a class="latest mono" href={`${repo}/commits/main`}>
+							<i class="pip"></i>latest on main · <span>{commits[0].sha}</span> {commits[0].subject}
+						</a>
+					)}
 				</div>
 			</section>
 		</main>
@@ -392,6 +420,20 @@ curl http://localhost:4848/health</code></pre>
 			document.querySelector('#select-close')?.addEventListener('click', () => {
 				document.querySelector<HTMLElement>('#select-note')!.hidden = true;
 			});
+
+			document.querySelectorAll<HTMLButtonElement>('[data-copy-text]').forEach((button) =>
+				button.addEventListener('click', async (event) => {
+					event.preventDefault();
+					event.stopPropagation();
+					try {
+						await navigator.clipboard.writeText(button.dataset.copyText ?? '');
+						button.textContent = 'Copied';
+					} catch {
+						button.textContent = 'Select to copy';
+					}
+					setTimeout(() => (button.textContent = 'Copy'), 1600);
+				}),
+			);
 
 			document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((button) =>
 				button.addEventListener('click', async () => {

@@ -1,0 +1,78 @@
+---
+import { getCollection, render, type CollectionEntry } from 'astro:content';
+import SiteLayout from '../../layouts/SiteLayout.astro';
+import DemoThumb from '../../components/DemoThumb.astro';
+
+export async function getStaticPaths() {
+	const demos = (await getCollection('demos')).sort(
+		(a, b) => Number(b.data.featured) - Number(a.data.featured) || b.data.added.getTime() - a.data.added.getTime(),
+	);
+	return demos.map((demo, i) => ({ params: { id: demo.id }, props: { demo, next: demos[(i + 1) % demos.length] } }));
+}
+
+interface Props {
+	demo: CollectionEntry<'demos'>;
+	next: CollectionEntry<'demos'>;
+}
+
+const { demo, next } = Astro.props;
+const d = demo.data;
+const { Content } = await render(demo);
+const links = [
+	d.live && { label: 'Open the demo', href: d.live, primary: true },
+	d.repo && { label: 'Source', href: d.repo },
+	d.video && { label: 'Watch', href: d.video },
+].filter(Boolean) as { label: string; href: string; primary?: boolean }[];
+---
+
+<SiteLayout title={`${d.name} · Streamgres demos`} description={d.pitch} current="demos">
+	<nav class="row crumbs mono" aria-label="Breadcrumb"><a href="/demos/">← all demos</a></nav>
+
+	<article class="proof">
+		<div class="proof-preview">
+			<DemoThumb demo={d} eager />
+			<span class="tile-tag mono">{d.tags.join(' · ')}</span>
+			{d.screen && <p class="proof-screen mono"><span>on screen</span>{d.screen}</p>}
+		</div>
+		<div class="proof-body">
+			<p class="proof-by mono">
+				by {d.byUrl ? <a href={d.byUrl}>{d.by}</a> : d.by}
+			</p>
+			<h1>{d.name}</h1>
+			<p class="proof-pitch">{d.pitch}</p>
+			<div class="proof-about"><Content /></div>
+			{links.length > 0 && (
+				<div class="proof-links">
+					{links.map((l) => <a class={`btn${l.primary ? ' primary' : ''}`} href={l.href}>{l.label}</a>)}
+				</div>
+			)}
+			{d.stats && (
+				<dl class="proof-stats">
+					{d.stats.map((st) => (
+						<div><dt>{st.value}</dt><dd>{st.label}</dd></div>
+					))}
+				</dl>
+			)}
+			{d.proves && (
+				<ul class="proof-list">
+					{d.proves.map((p) => (
+						<li><b>{p.title}</b><span>{p.body}</span></li>
+					))}
+				</ul>
+			)}
+			{d.sql && (
+				<div class="proof-sql">
+					<p class="mono small muted">The live query, as SQL</p>
+					<pre class="mono"><code>{d.sql.trimEnd()}</code></pre>
+				</div>
+			)}
+		</div>
+	</article>
+
+	{next.id !== demo.id && (
+		<a class="row next-demo" href={`/demos/${next.id}/`}>
+			<span class="mono small muted">next demo</span>
+			<b>{next.data.name} <span>→</span></b>
+		</a>
+	)}
+</SiteLayout>

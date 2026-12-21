@@ -1,0 +1,80 @@
+---
+import '../styles/home.css';
+
+interface Props {
+	title: string;
+	description: string;
+	current?: 'demos';
+}
+
+const { title, description, current } = Astro.props;
+const repo = 'https://github.com/juspay/streamgres';
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>{title}</title>
+		<meta name="description" content={description} />
+		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+		<link rel="preconnect" href="https://fonts.googleapis.com" />
+		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+		<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300..600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
+	</head>
+	<body>
+		<div id="cursor-grid" aria-hidden="true"></div>
+		<header class="top">
+			<a class="brand" href="/" aria-label="Streamgres home">
+				<svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
+					<path d="M13 6h23l8 10h10l-9 38H22l-8-10H4L13 6Zm8 10-4 18h9L16 44h22l4-18h-9l12-10H21Z" fill-rule="evenodd" />
+				</svg>
+				<span>streamgres</span>
+			</a>
+			<nav id="site-nav" aria-label="Site">
+				<a href="/docs/">Docs</a>
+				<a href="/demos/" aria-current={current === 'demos' ? 'page' : undefined}>Demos</a>
+				<a href="/docs/project/benchmarks/">Benchmarks</a>
+				<a href="/docs/project/status/">Status</a>
+			</nav>
+			<button class="nav-toggle mono" type="button" aria-controls="site-nav" aria-expanded="false" aria-label="Open site navigation">Menu <span aria-hidden="true">+</span></button>
+			<a class="btn small-btn" href={repo}>GitHub</a>
+		</header>
+
+		<main class="demos-page">
+			<slot />
+		</main>
+
+		<footer class="foot mono small muted">
+			<span>streamgres · Apache-2.0</span>
+			<span><a href="/docs/">docs</a> · <a href="/demos/">demos</a> · <a href={repo}>github</a></span>
+		</footer>
+
+		<script>
+			import { startPreviews } from '../scripts/previews';
+			startPreviews();
+
+			const top = document.querySelector<HTMLElement>('.top');
+			const navToggle = document.querySelector<HTMLButtonElement>('.nav-toggle');
+			navToggle?.addEventListener('click', () => {
+				const opened = navToggle.getAttribute('aria-expanded') !== 'true';
+				navToggle.setAttribute('aria-expanded', String(opened));
+				top?.toggleAttribute('data-menu-open', opened);
+			});
+
+			if (matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches) {
+				const grid = document.querySelector<HTMLElement>('#cursor-grid');
+				window.addEventListener(
+					'pointermove',
+					(event) => {
+						grid?.style.setProperty('--mx', `${event.clientX}px`);
+						grid?.style.setProperty('--my', `${event.clientY}px`);
+						grid?.classList.add('on');
+					},
+					{ passive: true },
+				);
+			}
+		</script>
+	</body>
+</html>
