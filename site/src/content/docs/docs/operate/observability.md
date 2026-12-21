@@ -2,7 +2,9 @@
 title: Observability
 description: "Metrics, logs and alerts for the Streamgres server."
 ---
-
+:::note
+`/stats` and `/metrics` are served only when `STREAMGRES_ENABLE_ADMIN_ENDPOINTS=true`. They carry no authentication, so enable them only on a trusted network. Without them, push metrics over OTLP (section 5) and read the logs on stderr.
+:::
 
 The server serves three kinds of work, and the question for each is the
 same: how much of its time is ours (compute), how much is someone else's

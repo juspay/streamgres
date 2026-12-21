@@ -12,8 +12,8 @@ Today the server speaks the [Zero](/docs/integrations/zero/) client protocol, so
 ## Requirements
 
 - Rust **1.88+** (edition 2024), or Docker
-- PostgreSQL with `wal_level = logical` and spare `max_replication_slots` / `max_wal_senders`: one slot for the change feed, plus up to three short-lived slots for read snapshots
-- An application server exposing the query and mutate endpoints a Zero client uses
+- PostgreSQL with `wal_level = logical`, and about eight free `max_replication_slots` and `max_wal_senders`: one slot for the change feed, plus short-lived slots behind read snapshots. See [PostgreSQL setup](/docs/server/postgres/)
+- An application server exposing the query and mutate endpoints a Zero client uses. See [The application server](/docs/server/app-server/)
 
 ## 1. Prepare PostgreSQL
 
@@ -23,10 +23,19 @@ Set `STREAMGRES_MASTER_PG_DSN` to a writable PostgreSQL superuser connection. At
 
 ```bash
 git clone https://github.com/juspay/streamgres && cd streamgres
-cp .env.example .env     # set STREAMGRES_PG_DSN, STREAMGRES_QUERY_URL, STREAMGRES_MUTATE_URL
+cp .env.example .env
 ```
 
-Every `STREAMGRES_*` setting is documented in [`.env.example`](https://github.com/juspay/streamgres/blob/main/.env.example) and in [Deploy](/docs/operate/deploy/).
+In `.env`, set the four required settings:
+
+| Setting | Value |
+| --- | --- |
+| `STREAMGRES_PG_DSN` | A direct connection with `REPLICATION` and `SELECT` on the served schemas |
+| `STREAMGRES_MASTER_PG_DSN` | The writable primary, as a superuser |
+| `STREAMGRES_QUERY_URL` | Your application server's query endpoint |
+| `STREAMGRES_MUTATE_URL` | Your application server's mutate endpoint |
+
+Every other setting is in the [configuration reference](/docs/server/configuration/).
 
 ## 3. Run
 
@@ -43,9 +52,12 @@ docker build -f docker/server/Dockerfile -t streamgres .
 docker run --env-file .env -p 4848:4848 streamgres
 ```
 
-The server listens on `0.0.0.0:4848`. `GET /health` returns `200` once it is ready to serve queries. Point the client's `server` option at `http://<host>:4848/sync`.
+The server listens on `0.0.0.0:4848`. `GET /health` returns `503` while it starts and `200` once it is ready to serve queries.
+
+Point the client's `server` option at the server and its base path: `http://<host>:4848/sync` with the `.env.example` settings. Without `STREAMGRES_BASE_PATH` set, the base path is `/zero`.
 
 ## Next
 
-- [Deploy](/docs/operate/deploy/): sizing, PostgreSQL roles and replicas, probes and routing
+- [Zero clients](/docs/integrations/zero/): connecting a client
+- [Deploy](/docs/operate/deploy/): sizing, probes, shutdown and routing
 - [Observability](/docs/operate/observability/): metrics, logs and alerts

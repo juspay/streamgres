@@ -35,7 +35,21 @@ export default defineConfig({
 						{ label: 'Windows', slug: 'docs/concepts/windows' },
 						{ label: 'Joins and EXISTS', slug: 'docs/concepts/joins' },
 						{ label: 'Consistency', slug: 'docs/concepts/consistency' },
+						{ label: 'Query planning and limits', slug: 'docs/concepts/planning' },
 						{ label: 'Query semantics', slug: 'docs/concepts/semantics' },
+					],
+				},
+				{
+					label: 'Library',
+					items: [{ label: 'Using the library', slug: 'docs/library/guide' }],
+				},
+				{
+					label: 'Server',
+					items: [
+						{ label: 'PostgreSQL setup', slug: 'docs/server/postgres' },
+						{ label: 'The application server', slug: 'docs/server/app-server' },
+						{ label: 'Schema changes', slug: 'docs/server/schema-changes' },
+						{ label: 'Configuration reference', slug: 'docs/server/configuration' },
 					],
 				},
 				{
