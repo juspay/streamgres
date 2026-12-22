@@ -93,7 +93,7 @@
 //! At every connect the results still waiting are read with the ids and
 //! sent with them.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1078,7 +1078,8 @@ impl Groups {
             log_warn!("desired queries for an unknown client group {group_id}");
             return;
         }
-        let mut errors = Vec::new();
+        // The last change to a hash decides whether an error is owed for it.
+        let mut errors: BTreeMap<String, Json> = BTreeMap::new();
         for op in ops {
             match op {
                 DesiredOp::Put {
@@ -1086,14 +1087,27 @@ impl Groups {
                     name,
                     ttl,
                     planned,
-                } => errors.extend(self.put(group_id, client, hash, &name, ttl, planned)),
-                DesiredOp::Del { hash } => self.del(group_id, client, &hash),
-                DesiredOp::Clear => self.clear_client(group_id, client),
+                } => match self.put(group_id, client, hash.clone(), &name, ttl, planned) {
+                    Some(error) => {
+                        errors.insert(hash, error);
+                    }
+                    None => {
+                        errors.remove(&hash);
+                    }
+                },
+                DesiredOp::Del { hash } => {
+                    errors.remove(&hash);
+                    self.del(group_id, client, &hash);
+                }
+                DesiredOp::Clear => {
+                    errors.clear();
+                    self.clear_client(group_id, client);
+                }
             }
         }
         let socket = self.groups[group_id].sockets.get(wsid);
         if let (Some(socket), false) = (socket, errors.is_empty()) {
-            let text = protocol::transform_error(errors).into();
+            let text = protocol::transform_error(errors.into_values().collect()).into();
             let _ = socket.sink.send(Outbound::Text(text));
         }
     }
@@ -2164,6 +2178,17 @@ mod tests {
 
         /// The tab desires `hash`, planned or failed at its connection.
         fn ask(&mut self, tab: &Tab, hash: &str, planned: bool) {
+            self.patch(tab, vec![Self::asked(hash, planned)]);
+        }
+
+        /// The tab sends `ops` as one patch.
+        fn patch(&mut self, tab: &Tab, ops: Vec<DesiredOp>) {
+            self.core
+                .desired("g", &format!("client-{}", tab.wsid), &tab.wsid, ops);
+        }
+
+        /// A put of `hash`, planned or failed at its connection.
+        fn asked(hash: &str, planned: bool) -> DesiredOp {
             let query = MultiTableReadQuery::single(crate::model::SingleTableReadQuery::new(
                 "notes",
                 crate::model::Where::AND(Vec::new()),
@@ -2178,14 +2203,12 @@ mod tests {
                 })),
                 false => Err(protocol::errored_query(hash, hash, "counting failed")),
             };
-            let op = DesiredOp::Put {
+            DesiredOp::Put {
                 hash: hash.to_owned(),
                 name: hash.to_owned(),
                 ttl: None,
                 planned,
-            };
-            self.core
-                .desired("g", &format!("client-{}", tab.wsid), &tab.wsid, vec![op]);
+            }
         }
 
         /// The tokens of every registration sent since the last look.
@@ -2484,6 +2507,28 @@ mod tests {
             assert!(second.errors().is_empty() && bench.registrations().is_empty());
             bench.core.flush();
             assert_eq!(second.pokes().last().expect("a poke").got, vec!["h1"]);
+        });
+    }
+
+    /// A patch that repeats a hash is sent an error only when its last change to that hash is owed one.
+    #[test]
+    fn the_last_change_to_a_hash_decides_its_error() {
+        on_local(|| {
+            let mut bench = Bench::new("262144");
+            let mut tab = bench.connect("a", None).expect("accepted");
+            let del = |hash: &str| DesiredOp::Del {
+                hash: hash.to_owned(),
+            };
+            bench.patch(&tab, vec![Bench::asked("h1", false), Bench::asked("h1", true)]);
+            assert!(tab.errors().is_empty());
+            assert_eq!(bench.registrations().len(), 1);
+            bench.patch(&tab, vec![Bench::asked("h2", false), del("h2")]);
+            bench.patch(&tab, vec![Bench::asked("h3", false), DesiredOp::Clear]);
+            assert!(tab.errors().is_empty());
+            bench.patch(&tab, vec![Bench::asked("h4", false), Bench::asked("h4", false)]);
+            assert_eq!(tab.errors(), vec!["h4"]);
+            bench.patch(&tab, vec![Bench::asked("h5", false), Bench::asked("h6", true)]);
+            assert_eq!(tab.errors(), vec!["h5"]);
         });
     }
 
