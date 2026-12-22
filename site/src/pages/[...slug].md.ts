@@ -1,0 +1,42 @@
+import type { APIRoute, GetStaticPaths } from 'astro';
+import { getCollection, type CollectionEntry } from 'astro:content';
+
+// Every docs page as plain Markdown, at its path plus `.md`
+// (/docs/concepts/routing.md), for AI agents and tools that read text.
+export const getStaticPaths: GetStaticPaths = async () => {
+	const docs = await getCollection('docs');
+	return docs.map((entry) => ({ params: { slug: entry.id }, props: { entry } }));
+};
+
+// A <Sequence> diagram as numbered steps: "1. Client → Streamgres: label (note)".
+function sequence(block: string): string {
+	const lanes = [...(block.match(/lanes=\{\[([^\]]*)\]\}/)?.[1] ?? '').matchAll(/'([^']*)'/g)].map((m) => m[1]);
+	const steps = [...block.matchAll(/from:\s*(\d+),\s*to:\s*(\d+),\s*label:\s*'([^']*)'(?:,\s*note:\s*'([^']*)')?/g)].map(
+		(m, i) => `${i + 1}. ${lanes[Number(m[1])]} → ${lanes[Number(m[2])]}: ${m[3]}${m[4] ? ` (${m[4]})` : ''}`,
+	);
+	const caption = block.match(/caption="([^"]*)"/)?.[1];
+	return [...steps, ...(caption ? ['', caption] : [])].join('\n');
+}
+
+// MDX imports and component tags mean nothing as text: drop the imports and
+// replace each component with plain Markdown.
+function plain(body: string): string {
+	return body
+		.replace(/^import .*$/gm, '')
+		.replace(/<Pending what="([^"]*)"\s*\/>/g, '> Coming: $1')
+		.replace(/<LiveCounters\s*\/>/g, '')
+		.replace(/<Sequence[\s\S]*?\n\/>/g, sequence)
+		.replace(/<\/?Tabs>/g, '')
+		.replace(/<TabItem label="([^"]*)">/g, '### $1')
+		.replace(/<\/TabItem>/g, '')
+		.replace(/<\/?Steps>/g, '')
+		.replace(/\n{3,}/g, '\n\n')
+		.trim();
+}
+
+export const GET: APIRoute = ({ props }) => {
+	const { entry } = props as { entry: CollectionEntry<'docs'> };
+	const { title, description } = entry.data;
+	const text = `# ${title}\n\n> ${description ?? ''}\n\n${plain(entry.body ?? '')}\n`;
+	return new Response(text, { headers: { 'Content-Type': 'text/markdown; charset=utf-8' } });
+};

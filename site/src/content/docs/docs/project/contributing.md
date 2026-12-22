@@ -75,6 +75,47 @@ lock file with it.
 formatter's current rules. Format the code you write, but do not reformat
 unrelated files in the same pull request.
 
+## How the code fits together
+
+The engine on `main` is internal: these modules are not a supported API. The published crate has its own API on [docs.rs](https://docs.rs/streamgres/latest/streamgres/).
+
+| Module | Holds |
+| --- | --- |
+| `model` | - Values, schema, queries, rows and operations: the types everything else uses |
+| `parser` | - SQL text to queries: `parse_read`, `parse_write`, checked against a `Catalog` |
+| `ivm` | - The engines, `SingleTableIVM` and `MultiTableIVM`, and the `Delta`s they emit |
+| `sync` | - Running an engine against a source: storage, the runtime, the `Local` and `Service` drivers, PostgreSQL in `sync::pg` |
+| `client` | - The WebSocket server and the Zero protocol |
+
+**Engines never read storage.** When an engine needs rows (a new subscription, a window refill, rows a join value now reaches), it records a `Fetch` and keeps routing. A driver runs the read and lands the result at the engine's position.
+
+| Driver | Use |
+| --- | --- |
+| `Local` | - Synchronous, for storage that answers at once (`MemoryStorage`)<br />- Tests, the demo binary and the benchmarks<br />- Commit a write to storage first, then route it |
+| `Service` | - Asynchronous, for PostgreSQL; one task owns the runtime and never waits on storage<br />- Reports everything on one `Event` stream<br />- Single-threaded: run it on a `tokio::task::LocalSet`<br />- The server drives the engine only through it |
+
+| Storage | Rows come from |
+| --- | --- |
+| `MemoryStorage` | - In-process, always at the stream's position |
+| `PgStorage` (`sync::pg`) | - PostgreSQL, on snapshots exported from rotating temporary replication slots |
+| `Sources` | - Per table: `STREAMGRES_MEMORY_TABLES` mirrored in memory, the rest from PostgreSQL |
+
+A `Delta` carries a `table`, an `op` (`Add` or `Delete`; an update to a row still in a result is an `Add` that replaces it) and its `audiences`, the subscriptions it applies to.
+
+The SQL parser takes one table, and refuses rather than narrows anything else:
+
+```text
+read      := SELECT * FROM table [WHERE filter]
+             [ORDER BY column [ASC | DESC], …] [LIMIT n]
+write     := INSERT INTO table (columns) VALUES (values)
+           | UPDATE table SET column = value, … WHERE filter
+           | DELETE FROM table WHERE filter
+```
+
+Writes address one row by its whole primary key; `UPDATE` sets every non-key column. Multi-table queries are built in code as a `MultiTableReadQuery`.
+
+To see it run: `cargo run --bin streamgres` (a scripted scenario), `tests/pg_live.rs` (against PostgreSQL), `tests/service_events.rs` (the `Service` driver), `tests/multi_table_scenarios.rs` (joins).
+
 ## Where changes go
 
 | Area | Path | Notes |

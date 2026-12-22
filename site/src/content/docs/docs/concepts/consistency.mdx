@@ -1,0 +1,63 @@
+---
+title: Consistency
+description: "What Streamgres guarantees about live results, what happens when each part fails, and how it keeps initial reads and live changes in step."
+---
+
+import Pending from '../../../../components/Pending.astro';
+
+Everything Streamgres shows is tied to **one position in PostgreSQL's write-ahead log**: the commit the engine has routed most recently. Each guarantee below follows from that one rule.
+
+## Guarantees
+
+| Guarantee | Because |
+| --- | --- |
+| A result is what its query returns at the engine's position | - Every result is maintained from the same stream, at the same position<br />- The test suite checks it after every write, over runs of random writes ([how](/docs/project/status/#how-it-is-tested)) |
+| Only committed data | - The position only advances over commits; a rolled-back transaction never appears in the stream |
+| Commits apply in PostgreSQL's order | - The stream delivers them in commit order, and the engine routes them one after another |
+| No row goes back to an older value | - The position only moves forward |
+| A new subscriber's first rows agree with the stream | - Its read runs at a snapshot at or behind the position, then is caught up to it before anyone sees it |
+| Large values are complete | - A TOASTed value an update left out is filled in from the held row, or read again by key; no `REPLICA IDENTITY FULL` |
+
+## When something fails
+
+| What fails | What happens | Data in PostgreSQL |
+| --- | --- | --- |
+| A client disconnects briefly | - Back within `STREAMGRES_GROUP_TTL_MS`: caught up with what it missed<br />- Later: starts a fresh sync | - Unaffected |
+| A client falls behind on a live connection | - Sent the messages it missed, up to `STREAMGRES_GROUP_LOG_BYTES`<br />- Further behind: starts a fresh sync | - Unaffected |
+| The replication connection dies | - Noticed after 10 s of silence<br />- The slot is reopened and the feed resumes after its last confirmed position | - Unaffected |
+| The Streamgres server restarts | - In-memory state is lost<br />- Every client starts a fresh sync, dropping writes it had not sent | - Unaffected: committed writes are in PostgreSQL |
+| An unsupported schema change | - The server stops with a message naming it<br />- After a restart it serves the new schema | - Unaffected |
+| The library falls behind or is not ready | - Reads go to PostgreSQL instead of memory | - Unaffected |
+| The library: a read right after your own write | - May not include the write until the change stream applies it | - Has the write |
+
+<Pending what="What happens on a PostgreSQL restart, and on failover to a standby: tested, then added to the table above." />
+
+## How it works
+
+A live query has two sources of rows:
+
+- **Initial reads:** the rows already in the database when someone subscribes.
+- **The stream:** changes committed after that.
+
+If the two disagree, a subscriber can see a row go backwards, for example an old value arriving after a newer one. Streamgres rules that out by putting everything at **one position** in PostgreSQL's write-ahead log.
+
+### One position
+
+The engine sits at exactly one position at every moment: the log location of the last write it routed. Changes arrive from logical replication in **commit order**.
+
+### Reads are never ahead
+
+When a subscription needs rows from the database, the read runs at a PostgreSQL snapshot that is **at or behind** the engine's position, never ahead of it.
+
+Reads take time, and the stream keeps moving. So when a read returns:
+
+1. Every write delivered since the read's snapshot that touches a row of its result is applied to the result first.
+   - A deleted row, or a new version that no longer matches, is dropped.
+   - A new version that still matches replaces the old one.
+2. What remains is exactly what the engine's position implies, and the engine adopts it.
+
+Nothing waits for anything. A read behind the stream is caught up, and a read ahead of it cannot exist.
+
+### Across restarts
+
+The engine's state is in memory. After a server restart, a client that missed changes starts a fresh sync. See [Status](/docs/project/status/).

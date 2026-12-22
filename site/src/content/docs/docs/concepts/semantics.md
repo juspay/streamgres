@@ -32,7 +32,7 @@ A planner picks which side of each join drives it, from PostgreSQL's estimates, 
 - `LIKE` / `ILIKE`, `NOT EXISTS`, and JSON operators. Such a query is refused with an error naming the reason; other queries on the connection are unaffected.
 - Projections: every subscription holds full rows.
 - Aggregates (`GROUP BY`, `COUNT`).
-- The SQL parser accepts single-table queries only. Multi-table queries come from the client protocol or are built in code. See [the parser's rules](/docs/library/guide/#the-sql-parser).
+- Server SQL text is single-table. Multi-table queries come from the client protocol. The library's SQL differs; see [Limits](/docs/concepts/limits/#sql-in-the-library).
 - A join's child table needs an index on its join columns.
 
 See [Status](/docs/project/status/) for the other current limitations.

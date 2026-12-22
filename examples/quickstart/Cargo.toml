@@ -1,0 +1,12 @@
+[package]
+name = "streamgres-quickstart"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+streamgres = "0.1.2"
+tokio = { version = "1", features = ["full"] }
+
+# Its own workspace, so it builds on its own inside the repository.
+[workspace]

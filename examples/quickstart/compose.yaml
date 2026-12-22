@@ -1,0 +1,19 @@
+# PostgreSQL with logical replication on, and the quickstart's table, role
+# and publication created on first start. Data is thrown away with
+# `docker compose down -v`.
+services:
+  db:
+    image: postgres:17
+    command: ["postgres", "-c", "wal_level=logical"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: app
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "app"]
+      interval: 1s
+      retries: 30

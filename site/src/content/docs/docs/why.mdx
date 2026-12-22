@@ -1,0 +1,67 @@
+---
+title: Why Streamgres
+description: "Who Streamgres is for, the three design choices behind it, and what one write to a ticket desk costs."
+---
+
+import LiveCounters from '../../../components/LiveCounters.astro';
+
+Streamgres exists for one situation: **your data is in PostgreSQL, and screens, services or agents need its query results to stay current.** It adds live results to the database you already run, without moving your data or your writes anywhere else.
+
+## Three readers it is built for
+
+| You are… | Today you probably… | With Streamgres |
+| --- | --- | --- |
+| Building a live product on PostgreSQL | - Poll, or wire `LISTEN`/`NOTIFY` to a push service, and re-query on every event | - Subscribe to the query; receive only the rows that changed |
+| Running Zero | - Run zero-cache, with its own replica of your data | - Point the same clients at Streamgres; your app server and mutators stay ([migration](/docs/integrations/migrate-from-zero-cache/)) |
+| Writing a Rust service with hot reads | - Cache query results and guess when to expire them | - Read from memory, kept exact by the change stream ([library](/docs/start/library/)) |
+
+## One write to a ticket desk
+
+A support desk has eight live queries open on the `tickets` table, one per screen: each team's open queue, the high-priority board, the closed log, and so on. Someone closes ticket #1842, a high-priority ticket of team 3:
+
+```sql
+UPDATE tickets SET status = 'closed' WHERE id = 1842;
+```
+
+| Live query | What it receives |
+| --- | --- |
+| `status = 'open' AND team = 3` | - A delete: the ticket left the queue |
+| `status = 'open' AND priority = 'high'` | - A delete |
+| `priority = 'high' AND status = 'closed'` | - An add: the ticket joined |
+| The other five | - Nothing. The write never reaches them |
+
+Streamgres reads the commit from PostgreSQL's change stream. It finds the queries the new row matches by looking its values up in an index of query conditions, and the queries that held the old row from the row's own tags. That gives the three that changed, and only those. Nothing re-runs a query, and the row is never compared with the other five. The [homepage](/#route) runs these same eight queries; click a field of the ticket to make a write yourself.
+
+## Three design choices
+
+### Your WAL is the source
+
+Streamgres reads the logical replication stream PostgreSQL already produces. There is no second copy of your data to keep in step, and no write path to go through:
+
+- A write from `psql`, a cron job, a migration script or another service updates every result it affects.
+- Your schema, backups, extensions and tools stay as they are.
+- A primary, a logical replica or a physical standby can be the source.
+
+### Cost follows matches, not subscribers
+
+- **Routing is a lookup.** Every query's conditions are filed in per-column indexes. Routing a write took 0.9 µs at 100 subscriptions and 3.7 µs at 10,000. See [Routing](/docs/concepts/routing/).
+- **Identical queries share one result.** Two hundred people on team 3's queue cost one view and one copy of each row.
+- **The engine emits each change once,** with the list of subscriptions it concerns.
+
+### Refuse, don't degrade
+
+A query Streamgres cannot keep live and bounded is refused with its name and reason: a `LIKE`, a join with no bounded plan, a read over the row limit. Only that query fails, and the refusal shows in logs and metrics. You find it in development, not as a slow server in production. See [Limits](/docs/concepts/limits/).
+
+<LiveCounters />
+
+## Good fit, and not yet
+
+| Good fit | Not yet |
+| --- | --- |
+| - Queues, inboxes, boards and dashboards that change while people look at them<br />- Many users or agents on overlapping data<br />- Filters, `ORDER BY` / `LIMIT` pages, joins and `EXISTS` | - `GROUP BY`; the server has no aggregates yet, the library serves `COUNT(*)`<br />- Text search with `LIKE`<br />- Analytical queries over whole tables |
+
+## Next
+
+- [Library quickstart](/docs/start/library/): watch a result change in two minutes
+- [Architecture and permissions](/docs/build/architecture/): where it sits in your app
+- [Performance](/docs/project/benchmarks/): what it costs, measured

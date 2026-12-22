@@ -1,0 +1,127 @@
+---
+import Pending from './Pending.astro';
+
+// Live numbers from a running Streamgres server. Set PUBLIC_DEMO_STATS_URL at
+// build time to a URL returning JSON of this shape, polled every 2 s. Each
+// field is read from the server's own metrics (default `xyne_sync` prefix):
+//
+//   {
+//     "subscriptions": 5000,       // xyne_sync_subscriptions
+//     "writesPerSecond": 1000,     // rate(xyne_sync_feed_writes_total[1m])
+//     "serverPathP99Ms": 6.1,      // p99 of xyne_sync_end_to_end_seconds
+//     "feedLagP99Ms": 18,          // p99 of xyne_sync_feed_lag_seconds
+//     "rowsHeld": 1200000,         // sum(xyne_sync_rows_held)
+//     "engineBusyPercent": 31,     // rate(xyne_sync_engine_busy_seconds_total[1m]) × 100
+//     "workload": "Tickstorm: Binance, Coinbase and Kraken order books"
+//   }
+//
+// Without it, the panel shows its shape with dashes and a Pending note.
+const url = import.meta.env.PUBLIC_DEMO_STATS_URL as string | undefined;
+const cells = [
+	{ key: 'subscriptions', label: 'live subscriptions', format: 'int' },
+	{ key: 'writesPerSecond', label: 'row writes / s from PostgreSQL', format: 'int' },
+	{ key: 'serverPathP99Ms', label: 'ms through the server, p99', format: 'dec' },
+	{ key: 'feedLagP99Ms', label: 'ms of replication lag, p99', format: 'dec' },
+	{ key: 'rowsHeld', label: 'rows held in memory', format: 'int' },
+	{ key: 'engineBusyPercent', label: 'engine thread busy', format: 'pct' },
+];
+---
+
+<section class="live-counters" data-src={url ?? ''}>
+	<p class="lc-head"><span class="lc-dot"></span><span class="lc-workload">{url ? 'connecting…' : 'a running server'}</span></p>
+	<dl>
+		{cells.map((c) => (
+			<div>
+				<dt data-key={c.key} data-format={c.format}>—</dt>
+				<dd>{c.label}</dd>
+			</div>
+		))}
+	</dl>
+	{!url && <Pending what="These six numbers, live from a hosted demo server under load. The panel fills in once PUBLIC_DEMO_STATS_URL points at it." />}
+</section>
+
+<script>
+	const fmt: Record<string, (v: number) => string> = {
+		int: (v) => Math.round(v).toLocaleString('en-US'),
+		dec: (v) => v.toFixed(1),
+		pct: (v) => `${Math.round(v)}%`,
+	};
+	document.querySelectorAll<HTMLElement>('.live-counters[data-src]').forEach((panel) => {
+		const src = panel.dataset.src;
+		if (!src) return;
+		const tick = async () => {
+			try {
+				const data = await (await fetch(src, { cache: 'no-store' })).json();
+				panel.classList.add('is-live');
+				const workload = panel.querySelector('.lc-workload');
+				if (workload && data.workload) workload.textContent = data.workload;
+				panel.querySelectorAll<HTMLElement>('dt[data-key]').forEach((dt) => {
+					const v = data[dt.dataset.key!];
+					if (typeof v === 'number') dt.textContent = fmt[dt.dataset.format!](v);
+				});
+			} catch {
+				panel.classList.remove('is-live');
+			}
+		};
+		tick();
+		setInterval(tick, 2000);
+	});
+</script>
+
+<style>
+	.live-counters {
+		margin: 1.5rem 0;
+		padding: 1rem 1.1rem;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 0.75rem;
+	}
+	.lc-head {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		margin: 0 0 0.75rem;
+		font-family: var(--sl-font-mono, ui-monospace, monospace);
+		font-size: 0.75rem;
+		color: var(--sl-color-gray-3);
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+	}
+	.lc-dot {
+		width: 0.5rem;
+		height: 0.5rem;
+		border-radius: 50%;
+		background: var(--sl-color-gray-4);
+	}
+	.is-live .lc-dot {
+		background: #4fd69c;
+		box-shadow: 0 0 0 4px rgba(79, 214, 156, 0.18);
+	}
+	dl {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 1rem 1.25rem;
+		margin: 0;
+	}
+	.live-counters dl > div {
+		margin: 0;
+	}
+	.live-counters dl > div > dt {
+		margin: 0;
+		padding: 0;
+		font-size: 1.6rem;
+		font-weight: 500;
+		color: #ff8a4c;
+		font-variant-numeric: tabular-nums;
+	}
+	.live-counters dl > div > dd {
+		margin: 0.15rem 0 0;
+		padding: 0;
+		font-size: 0.8rem;
+		color: var(--sl-color-gray-3);
+	}
+	@media (max-width: 640px) {
+		dl {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+	}
+</style>

@@ -5,11 +5,61 @@ description: Add the published Streamgres crate to a Rust app and read live Post
 
 import { Steps } from '@astrojs/starlight/components';
 
-This quickstart uses the published `streamgres` crate from crates.io. It keeps query results current from PostgreSQL's logical change stream, so reads through `load_live` can be served from memory. Allow about ten minutes, including database setup.
+See a SQL result update live in about two minutes. You need Docker and Rust **1.88+**.
 
 :::note[Library or server]
 This page covers the published crate, `streamgres` 0.1.2, built from the [`streamlib` branch](https://github.com/juspay/streamgres/tree/streamlib). The WebSocket sync server on `main` is a separate program; see the [server quickstart](/docs/start/server/).
 :::
+
+:::tip[Using an AI agent?]
+Point it at [`/skill.md`](/skill.md), or at [`/llms.txt`](/llms.txt) for every page as Markdown.
+:::
+
+## In two minutes
+
+<Steps>
+
+1. Get the example and start PostgreSQL. The Compose file turns on logical replication and creates a `tickets` table, a role and a publication:
+
+   ```bash
+   git clone https://github.com/juspay/streamgres && cd streamgres/examples/quickstart
+   docker compose up -d --wait
+   ```
+
+2. Run the program. It reads one query every two seconds and prints where each answer came from:
+
+   ```bash
+   cargo run
+   ```
+
+   ```text
+   #1 open (served from Postgres)
+   #1 open (served from Memory)
+   ```
+
+   The first read goes to PostgreSQL while Streamgres loads the query. Every read after it comes from memory.
+
+3. In a second terminal, change the data:
+
+   ```bash
+   docker compose exec db psql -U postgres -d app \
+     -c "UPDATE tickets SET status = 'closed' WHERE id = 1" \
+     -c "INSERT INTO tickets VALUES (3, 7, 'open')"
+   ```
+
+   The first terminal shows both changes on its next read, still from memory:
+
+   ```text
+   #1 closed, #3 open (served from Memory)
+   ```
+
+4. Clean up with `docker compose down -v`.
+
+</Steps>
+
+## By hand
+
+To use your own PostgreSQL and project instead, follow these steps.
 
 <Steps>
 

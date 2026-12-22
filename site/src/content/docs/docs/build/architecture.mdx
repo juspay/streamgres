@@ -1,0 +1,94 @@
+---
+title: Architecture and permissions
+description: "Where Streamgres sits in your app, how a connection, a query and a write flow through it, and how permissions work."
+---
+
+import Sequence from '../../../../components/Sequence.astro';
+
+Streamgres sits between your clients and PostgreSQL. It never decides who a user is or what they may see: your application server does, exactly as it would for any API.
+
+## The pieces
+
+| Piece | Its job |
+| --- | --- |
+| Client | - A browser or app using `@rocicorp/zero`<br />- Holds its rows locally and applies the changes it receives |
+| Streamgres server | - Keeps every client's queries live<br />- Reads PostgreSQL's change stream and sends each client only what changed |
+| Your application server | - Says who a connection belongs to<br />- Turns named queries into queries for that user<br />- Applies writes |
+| PostgreSQL | - The source of truth: every write lands here |
+
+## How it flows
+
+<Sequence
+	lanes={['Client', 'Streamgres', 'Your app server', 'PostgreSQL']}
+	steps={[
+		{ from: 0, to: 1, label: 'Connect with a token', note: 'one WebSocket per client' },
+		{ from: 1, to: 2, label: 'Who is this?', note: 'query endpoint answers with the userID' },
+		{ from: 0, to: 1, label: 'Ask for a query by name and arguments' },
+		{ from: 1, to: 2, label: 'Turn the name into a query for this user', note: 'cached per identity' },
+		{ from: 1, to: 3, label: 'Read the first rows at a consistent snapshot' },
+		{ from: 1, to: 0, label: 'First rows, then only changes' },
+		{ from: 0, to: 1, label: 'A write (mutation)' },
+		{ from: 1, to: 2, label: 'Forwarded unchanged to the mutate endpoint' },
+		{ from: 2, to: 3, label: 'Apply it, with the client’s mutation id, in one transaction' },
+		{ from: 3, to: 1, label: 'The commit arrives on the change stream' },
+		{ from: 1, to: 0, label: 'Changed rows and the write’s confirmation, in one message' },
+	]}
+	caption="A write from anywhere, such as psql, a job or another service, joins at step 10: every subscription it affects updates."
+/>
+
+1. **Connect.** Before sending anything, Streamgres asks your query endpoint who the connection's credentials belong to. A connection whose answer does not match its `userID` is refused with `Unauthorized`.
+2. **Query.** Clients ask for queries by name. Your query endpoint turns each name and its arguments into a query, with the user's credentials in hand. Streamgres plans it, reads its first rows, and keeps it live.
+3. **Write.** Writes go to your mutate endpoint, which applies them to PostgreSQL. Streamgres does not write your data; it sees the commit on the change stream like any other.
+
+The endpoints are described in detail in [The application server](/docs/server/app-server/).
+
+## Who may see and change what
+
+Streamgres has no permission rules of its own. Every check happens on your application server, at one of three points:
+
+| Point | What your server decides | Where |
+| --- | --- | --- |
+| Connect | - Who the credentials belong to<br />- A mismatch with the client's `userID` is refused with `Unauthorized` | - Query endpoint, once per connection |
+| Read | - What a named query means for this user | - Query endpoint, per named query |
+| Write | - Whether this user may make this change | - Your mutators, on the mutate endpoint |
+
+### Scoping reads: the ticket desk
+
+The client asks for queries by name. Your query endpoint returns the query for *this* user, with the conditions that limit it. For a support desk with `tickets`, `members` and teams:
+
+| Named query | What the endpoint returns |
+| --- | --- |
+| `myTickets()` | - `tickets WHERE assignee_id = <user>` |
+| `teamQueue(team)` | - `tickets WHERE team_id = <team> AND status = 'open'`<br />- `AND EXISTS (members WHERE members.team_id = tickets.team_id AND members.user_id = <user>)` |
+| `orgBoard()` | - `tickets WHERE org_id = <user's org>` |
+| `allTickets()` | - Returned for admins only; refused for everyone else |
+
+- **Take `<user>` from the credentials,** never from the query's arguments: `teamQueue(team)` must not trust that the caller belongs to `team`, which is why the `EXISTS` is there.
+- **Rows reach the client whole.** Subscriptions hold full rows, so keep a column some users must not see, such as internal notes, in its own table and leave it out of their queries.
+
+### When access changes
+
+| Change | When it takes effect |
+| --- | --- |
+| A row in your data, such as a `members` row deleted | - On the next commit: the `EXISTS` stops holding, and that team's tickets leave the user's queue |
+| Your query endpoint's logic for a user | - Within `STREAMGRES_TRANSFORM_TTL_MS` (a minute by default): answers are cached per identity |
+| The user's credentials, such as a logout or a ban | - At the next connection: identity is checked when a connection opens, and there is no call yet to close open ones |
+
+Prefer rules that live in your tables: they are maintained like any other query, so revoking access is one write.
+
+## The library
+
+The [library](/docs/start/library/) runs inside your Rust service instead of beside it:
+
+<Sequence
+	lanes={['Your service', 'streamgres crate', 'PostgreSQL']}
+	steps={[
+		{ from: 0, to: 1, label: 'load_live(SQL)' },
+		{ from: 1, to: 2, label: 'First read, while the query loads' },
+		{ from: 2, to: 1, label: 'Every commit, on the change stream' },
+		{ from: 1, to: 0, label: 'Later reads, from memory' },
+	]}
+	caption="If memory cannot answer, because the query is still loading or the crate is behind, a read goes to PostgreSQL instead."
+/>
+
+Your service already decides who may read what, so it picks the SQL; the crate adds no permission layer.

@@ -1,0 +1,131 @@
+---
+// A sequence diagram: lanes as columns, each step an arrow from one lane to
+// another with its label. Steps are numbered in order.
+interface Step {
+	from: number;
+	to: number;
+	label: string;
+	note?: string;
+}
+interface Props {
+	lanes: string[];
+	steps: Step[];
+	caption?: string;
+}
+const { lanes, steps, caption } = Astro.props;
+const cols = lanes.length;
+---
+
+<figure class="seq" style={`--cols:${cols}`}>
+	<div class="seq-grid">
+		{lanes.map((lane, i) => <div class="seq-lane" style={`grid-column:${i + 1}`}>{lane}</div>)}
+		{steps.map((step, n) => {
+			const left = Math.min(step.from, step.to);
+			const right = Math.max(step.from, step.to);
+			const dir = step.to > step.from ? 'right' : 'left';
+			return (
+				<div class={`seq-step ${dir}`} style={`grid-column:${left + 1} / ${right + 2}; grid-row:${n + 2}; --span:${right - left + 1}`}>
+					<span class="seq-label"><b>{n + 1}</b>{step.label}</span>
+					<span class="seq-arrow" />
+					{step.note && <span class="seq-note">{step.note}</span>}
+				</div>
+			);
+		})}
+		{lanes.map((_, i) => <div class="seq-line" style={`grid-column:${i + 1}; grid-row:2 / ${steps.length + 2}`} />)}
+	</div>
+	{caption && <figcaption>{caption}</figcaption>}
+</figure>
+
+<style>
+	.seq {
+		margin: 1.5rem 0;
+		padding: 1.25rem 1rem 1rem;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 0.75rem;
+		overflow-x: auto;
+	}
+	.seq-grid {
+		position: relative;
+		display: grid;
+		grid-template-columns: repeat(var(--cols), minmax(7.5rem, 1fr));
+		row-gap: 0.4rem;
+		min-width: calc(var(--cols) * 7.5rem);
+	}
+	.seq-lane {
+		grid-row: 1;
+		justify-self: center;
+		padding: 0.35rem 0.7rem;
+		border: 1px solid var(--sl-color-gray-4);
+		border-radius: 0.5rem;
+		font-family: var(--sl-font-mono, ui-monospace, monospace);
+		font-size: 0.75rem;
+		text-align: center;
+		background: var(--sl-color-bg);
+		z-index: 1;
+	}
+	.seq-line {
+		justify-self: center;
+		width: 1px;
+		background: var(--sl-color-gray-5);
+	}
+	.seq-step {
+		position: relative;
+		z-index: 1;
+		/* From the centre of the first lane to the centre of the last. */
+		margin: 0 calc(100% / (var(--span) * 2));
+		padding: 0.2rem 0 0.35rem;
+		text-align: center;
+	}
+	.seq-label {
+		display: inline-block;
+		font-size: 0.8rem;
+		line-height: 1.35;
+		background: var(--sl-color-bg);
+		padding: 0 0.35rem;
+	}
+	.seq-label b {
+		display: inline-grid;
+		place-items: center;
+		width: 1.15rem;
+		height: 1.15rem;
+		margin-right: 0.35rem;
+		border-radius: 50%;
+		background: #ff8a4c;
+		color: #08101f;
+		font-size: 0.68rem;
+	}
+	.seq-arrow {
+		position: relative;
+		display: block;
+		height: 1px;
+		margin-top: 0.3rem;
+		background: #ff8a4c;
+	}
+	.seq-arrow::after {
+		content: '';
+		position: absolute;
+		top: -4px;
+		border: 4.5px solid transparent;
+	}
+	.right .seq-arrow::after {
+		right: -1px;
+		border-left: 7px solid #ff8a4c;
+		border-right: 0;
+	}
+	.left .seq-arrow::after {
+		left: -1px;
+		border-right: 7px solid #ff8a4c;
+		border-left: 0;
+	}
+	.seq-note {
+		display: block;
+		margin-top: 0.2rem;
+		font-size: 0.72rem;
+		color: var(--sl-color-gray-3);
+	}
+	figcaption {
+		margin-top: 0.75rem;
+		font-size: 0.8rem;
+		color: var(--sl-color-gray-3);
+	}
+</style>

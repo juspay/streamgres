@@ -1,0 +1,35 @@
+---
+// A marked slot for data we do not have yet. Everything inside it says what
+// will go here; grep for <Pending to find every open slot before a release.
+interface Props {
+	what: string;
+}
+const { what } = Astro.props;
+---
+
+<aside class="pending" data-pending>
+	<p class="pending-label">Coming</p>
+	<p class="pending-what">{what}</p>
+	<slot />
+</aside>
+
+<style>
+	.pending {
+		margin: 1.25rem 0;
+		padding: 0.9rem 1.1rem;
+		border: 1px dashed rgba(255, 138, 76, 0.55);
+		border-radius: 0.6rem;
+		background: rgba(255, 138, 76, 0.05);
+	}
+	.pending-label {
+		margin: 0;
+		color: #ff8a4c;
+		font-family: var(--sl-font-mono, ui-monospace, monospace);
+		font-size: 0.72rem;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+	}
+	.pending-what {
+		margin: 0.25rem 0 0;
+	}
+</style>

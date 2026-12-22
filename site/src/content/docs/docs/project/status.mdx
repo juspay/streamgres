@@ -1,0 +1,64 @@
+---
+title: Status
+description: What works in Streamgres today, its limitations, and what is being built next.
+---
+
+import Pending from '../../../../components/Pending.astro';
+
+Streamgres is built in the open. The repository has two related entry points:
+
+- **`main`:** the WebSocket sync server and its internal engine.
+- **`streamlib` branch:** the published Rust crate, version 0.1.2 on [crates.io](https://crates.io/crates/streamgres), with its [supported API on docs.rs](https://docs.rs/streamgres/latest/streamgres/).
+
+## Is it ready for production?
+
+<Pending what="The team's statement: which deployments run it in production today, at what scale, and what we recommend." />
+
+Before you rely on it, know these:
+
+| Risk | Effect |
+| --- | --- |
+| No history across server restarts | - Every client starts a fresh sync<br />- Writes a client had not sent are dropped |
+| One replica | - No failover for the server itself<br />- A restart pauses live updates |
+| No TLS to PostgreSQL | - Run the server on a trusted network |
+| Unsupported schema changes stop the server | - A restart is needed after them |
+
+Your data stays in PostgreSQL either way: Streamgres reads it and never stores the only copy of anything.
+
+## How it is tested
+
+The test suite runs on every pull request: `cargo test --release` against PostgreSQL 17, with Clippy at `-D warnings`. See [Contributing](/docs/project/contributing/#what-ci-checks).
+
+| What | How |
+| --- | --- |
+| Results match the reference evaluator | - Random runs of writes over joins, `EXISTS` inside `OR`, and pages<br />- After every write, each subscription is compared with evaluating its query from scratch (`tests/gated_pages.rs`, `tests/ivm_scenarios.rs`) |
+| Reads and the stream in every order | - Deterministic interleavings of reads with writes, including writes committed behind an open snapshot (`tests/sync_interleaving.rs`) |
+| Real PostgreSQL | - The runtime over a live database and its change feed (`tests/pg_live.rs`) |
+| The planner | - Its sizes against PostgreSQL's estimates on production-shaped data (`tests/plan_sizes.rs`) |
+| Schema changes | - Columns added reach every held row (`tests/schema_changes.rs`) |
+
+<Pending what="Fuzzing and long-running soak tests against PostgreSQL, with their results published." />
+
+## Works today
+
+- Live queries with filters, `ORDER BY` / `LIMIT` windows, joins and `EXISTS`
+- Shared views for identical queries
+- Consistent initial reads at the engine's write-ahead log position
+- A primary, logical replica or physical standby as the source
+- Live schema changes: new tables, and new columns with a constant default
+- The server: Zero protocol v51, Prometheus metrics, OTLP push, structured logs, health and readiness endpoints, graceful shutdown
+- Clients that reconnect within `STREAMGRES_GROUP_TTL_MS` are caught up instead of starting over
+- Connections admitted only as the user the application server vouches for
+
+
+## Limits
+
+Everything Streamgres does not do yet, with each limit's default and error, is on one page: [Limits](/docs/concepts/limits/).
+
+## Being built on `main`
+
+- **Benchmark:** an open, reproducible benchmark across sync engines; see [Benchmarks](/docs/project/benchmarks/)
+- **Engine:** aggregates (`GROUP BY`, `COUNT`), change notifications with previous values
+- **Client:** Streamgres's own protocol and client, in design
+
+Progress and design discussions are on [GitHub](https://github.com/juspay/streamgres).

@@ -1,11 +1,11 @@
 ---
 title: What is Streamgres
-description: A subscription-native sync engine for PostgreSQL, written in Rust.
+description: Live SQL query results on the PostgreSQL you already run, written in Rust.
 ---
 
-Streamgres keeps SQL query results live as PostgreSQL data changes. A client subscribes to a query and receives only the rows that enter, leave or change in the result after a commit. It does not poll or rerun the full query for each write.
+Streamgres keeps SQL query results live on the PostgreSQL you already run. Subscribe to a `SELECT`, and you get its rows once, then only the rows that enter, leave or change, at the commit they changed. Nothing polls, and nothing re-runs the query.
 
-Each subscription is an **incrementally maintained view**. Streamgres reads PostgreSQL's logical replication stream and uses indexes over query conditions to find affected views. Identical queries can share a view and its rows.
+It reads PostgreSQL's logical replication stream and finds the results each commit affects through indexes of query conditions. Identical queries share one result. [Why Streamgres](/docs/why/) explains the problem it solves.
 
 ## Two ways to use it
 

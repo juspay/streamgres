@@ -23,8 +23,10 @@ export default defineConfig({
 					label: 'Start here',
 					items: [
 						{ label: 'Overview', slug: 'docs' },
+						{ label: 'Why Streamgres', slug: 'docs/why' },
 						{ label: 'Library quickstart', slug: 'docs/start/library' },
 						{ label: 'Server quickstart', slug: 'docs/start/server' },
+						{ label: 'Performance', slug: 'docs/project/benchmarks' },
 					],
 				},
 				{
@@ -37,12 +39,14 @@ export default defineConfig({
 						{ label: 'Consistency', slug: 'docs/concepts/consistency' },
 						{ label: 'Query planning and limits', slug: 'docs/concepts/planning' },
 						{ label: 'Query semantics', slug: 'docs/concepts/semantics' },
+						{ label: 'Limits', slug: 'docs/concepts/limits' },
+						{ label: 'Glossary', slug: 'docs/concepts/glossary' },
 					],
 				},
 				{
 					label: 'Build and connect',
 					items: [
-						{ label: 'Engine internals (main)', slug: 'docs/library/guide' },
+												{ label: 'Architecture and permissions', slug: 'docs/build/architecture' },
 						{ label: 'The application server', slug: 'docs/server/app-server' },
 						{ label: 'Zero clients', slug: 'docs/integrations/zero' },
 						{ label: 'Migrate from zero-cache', slug: 'docs/integrations/migrate-from-zero-cache' },
@@ -63,8 +67,7 @@ export default defineConfig({
 					label: 'Project',
 					items: [
 						{ label: 'Status', slug: 'docs/project/status' },
-						{ label: 'Benchmarks', slug: 'docs/project/benchmarks' },
-						{ label: 'Contributing', slug: 'docs/project/contributing' },
+												{ label: 'Contributing', slug: 'docs/project/contributing' },
 						{ label: 'Add a demo', slug: 'docs/project/add-a-demo' },
 					],
 				},
