@@ -16,7 +16,7 @@ const { lanes, steps, caption } = Astro.props;
 const cols = lanes.length;
 ---
 
-<figure class="seq" style={`--cols:${cols}`}>
+<figure class="seq not-content" style={`--cols:${cols}`}>
 	<div class="seq-grid">
 		{lanes.map((lane, i) => <div class="seq-lane" style={`grid-column:${i + 1}`}>{lane}</div>)}
 		{steps.map((step, n) => {
@@ -48,7 +48,7 @@ const cols = lanes.length;
 		position: relative;
 		display: grid;
 		grid-template-columns: repeat(var(--cols), minmax(7.5rem, 1fr));
-		row-gap: 0.4rem;
+		row-gap: 0.9rem;
 		min-width: calc(var(--cols) * 7.5rem);
 	}
 	.seq-lane {

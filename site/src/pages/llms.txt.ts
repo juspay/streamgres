@@ -15,7 +15,7 @@ export const GET: APIRoute = async () => {
 	const top = docs.filter((d) => d.id === 'docs' || d.id === 'docs/why');
 	const text = `# Streamgres
 
-> Live SQL query results on the PostgreSQL you already run. Streamgres reads PostgreSQL's logical replication stream and sends each subscriber only the rows that enter, leave or change in its result. It is a Rust library and a WebSocket server that Zero clients connect to.
+> An open-source live query and sync engine for PostgreSQL, written in Rust. Streamgres reads PostgreSQL's logical replication stream and sends each subscriber only the rows that enter, leave or change in its result. It is a Rust library and a WebSocket server that Zero clients connect to.
 
 Instructions for building with Streamgres: [/skill.md](/skill.md)
 
@@ -25,11 +25,9 @@ ${top.map((d) => `- [${d.data.title}](/${d.id}.md): ${d.data.description ?? ''}`
 
 ${section('docs/start/', 'Quickstarts')}
 ${section('docs/concepts/', 'Concepts')}
-${section('docs/build/', 'Build')}
-${section('docs/server/', 'Server')}
-${section('docs/integrations/', 'Integrations')}
-${section('docs/library/', 'Library')}
-${section('docs/operate/', 'Operate')}
+${section('docs/build/', 'Build an app')}
+${section('docs/operate/', 'Run in production')}
+${section('docs/reference/', 'Reference')}
 ${section('docs/project/', 'Project')}`;
 	return new Response(text.replace(/\n{3,}/g, '\n\n'), {
 		headers: { 'Content-Type': 'text/plain; charset=utf-8' },

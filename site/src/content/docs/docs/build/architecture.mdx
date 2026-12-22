@@ -5,14 +5,14 @@ description: "Where Streamgres sits in your app, how a connection, a query and a
 
 import Sequence from '../../../../components/Sequence.astro';
 
-Streamgres sits between your clients and PostgreSQL. It never decides who a user is or what they may see: your application server does, exactly as it would for any API.
+The Streamgres sync server sits between your clients and PostgreSQL. It never decides who a user is or what they may see: your application server does, exactly as it would for any API.
 
 ## The pieces
 
 | Piece | Its job |
 | --- | --- |
-| Client | - A browser or app using `@rocicorp/zero`<br />- Holds its rows locally and applies the changes it receives |
-| Streamgres server | - Keeps every client's queries live<br />- Reads PostgreSQL's change stream and sends each client only what changed |
+| Client | - A browser or app using `@rocicorp/zero`<br />- Keeps its rows on the device and applies the changes it receives |
+| Streamgres server | - Keeps every client's live queries up to date<br />- Reads PostgreSQL's change stream and sends each client only what changed |
 | Your application server | - Says who a connection belongs to<br />- Turns named queries into queries for that user<br />- Applies writes |
 | PostgreSQL | - The source of truth: every write lands here |
 
@@ -37,10 +37,10 @@ Streamgres sits between your clients and PostgreSQL. It never decides who a user
 />
 
 1. **Connect.** Before sending anything, Streamgres asks your query endpoint who the connection's credentials belong to. A connection whose answer does not match its `userID` is refused with `Unauthorized`.
-2. **Query.** Clients ask for queries by name. Your query endpoint turns each name and its arguments into a query, with the user's credentials in hand. Streamgres plans it, reads its first rows, and keeps it live.
+2. **Query.** Clients ask for queries by name. Your query endpoint turns each name and its arguments into a query, with the user's credentials in hand. Streamgres reads its first rows, and keeps it live.
 3. **Write.** Writes go to your mutate endpoint, which applies them to PostgreSQL. Streamgres does not write your data; it sees the commit on the change stream like any other.
 
-The endpoints are described in detail in [The application server](/docs/server/app-server/).
+The endpoints are described in detail in [Your application server](/docs/build/app-server/).
 
 ## Who may see and change what
 

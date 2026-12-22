@@ -17,7 +17,7 @@ The Streamgres server speaks the Zero sync protocol, so a Zero app switches by p
 
 ## 1. Check your queries
 
-Streamgres refuses queries it cannot keep live, instead of running them another way. Before switching, check your app's queries against [Query semantics](/docs/concepts/semantics/). Not supported yet:
+Streamgres refuses queries it cannot keep live, instead of running them another way. Before switching, check your app's queries against [Supported SQL](/docs/reference/queries/). Not supported yet:
 
 - `LIKE` / `ILIKE`
 - `NOT EXISTS`
@@ -47,7 +47,7 @@ Add what zero-cache does not have:
 | `STREAMGRES_BASE_PATH` | - The path clients connect under: `/zero` by default |
 | `STREAMGRES_GROUP_TTL_MS=3600000` | - Clients back within an hour resume instead of re-downloading |
 
-Every setting is in the [configuration reference](/docs/server/configuration/).
+Every setting is in the [configuration reference](/docs/reference/configuration/).
 
 ## 3. Check the application server
 
@@ -61,14 +61,14 @@ handleQueryRequest({ handler, schema, request, userID });
 handleQueryRequest(handler, schema, request);
 ```
 
-See [The application server](/docs/server/app-server/) for what each endpoint must do.
+See [Your application server](/docs/build/app-server/) for what each endpoint must do.
 
 ## 4. Prepare PostgreSQL
 
 - `wal_level = logical`, with spare replication slots and WAL senders.
 - The publication must include the mutation tables, `<app>_<shard>.clients` and `.mutations`.
 
-At startup Streamgres creates what is missing, and stops with a message if something existing does not match. See [PostgreSQL setup](/docs/server/postgres/).
+At startup Streamgres creates what is missing, and stops with a message if something existing does not match. See [Prepare PostgreSQL](/docs/operate/postgres/).
 
 ## 5. Switch with a fallback
 
@@ -90,4 +90,4 @@ Clients that move between the two servers start a fresh sync.
 | Unsupported queries | - Run | - Refused by name |
 | Inspector | - Supported | - Messages ignored |
 
-The [Zero clients](/docs/integrations/zero/) page covers connections, reconnects and catch-up in detail.
+The [Connect Zero clients](/docs/build/zero-clients/) page covers connections, reconnects and catch-up in detail.

@@ -1,6 +1,6 @@
 ---
-title: The application server
-description: What the Streamgres server asks of your application server, for identity, queries and writes.
+title: Your application server
+description: "The two endpoints Streamgres calls on your application server, for identity, queries and writes."
 ---
 
 The Streamgres server does not decide who a user is, what a named query means, or how a write is applied. It asks your application server, over two HTTP endpoints:
@@ -10,7 +10,7 @@ The Streamgres server does not decide who a user is, what a named query means, o
 | Query | `STREAMGRES_QUERY_URL` | Says who a connection belongs to, and turns query names and arguments into query ASTs |
 | Mutate | `STREAMGRES_MUTATE_URL` | Applies a client's writes |
 
-Both are the endpoints a [Zero](/docs/integrations/zero/) application server already has. Every call carries the connection's auth token and, unless `STREAMGRES_FORWARD_COOKIES=false`, its cookies. A call may take up to `STREAMGRES_BACKEND_TIMEOUT_MS` (30 seconds by default); one that times out is reported as failed and not made again.
+Both are the endpoints a [Zero](/docs/build/zero-clients/) application server already has. Every call carries the connection's auth token and, unless `STREAMGRES_FORWARD_COOKIES=false`, its cookies. A call may take up to `STREAMGRES_BACKEND_TIMEOUT_MS` (30 seconds by default); one that times out is reported as failed and not made again.
 
 ## Who a connection is
 

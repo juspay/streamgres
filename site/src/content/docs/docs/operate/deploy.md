@@ -5,8 +5,8 @@ description: "Run the Streamgres server in production: the image, sizing, probes
 
 ## What you need
 
-- **PostgreSQL** with `wal_level = logical`: a primary, a logical replica, or a physical standby on PostgreSQL 16+. See [PostgreSQL setup](/docs/server/postgres/).
-- **An application server** with a query endpoint and a mutate endpoint. See [The application server](/docs/server/app-server/).
+- **PostgreSQL** with `wal_level = logical`: a primary, a logical replica, or a physical standby on PostgreSQL 16+. See [Prepare PostgreSQL](/docs/operate/postgres/).
+- **An application server** with a query endpoint and a mutate endpoint. See [Your application server](/docs/build/app-server/).
 - **A host or container** with about 2 cores and 4 GiB of memory to start.
 
 ## The image
@@ -75,9 +75,6 @@ Metric names carry the `STREAMGRES_METRICS_PREFIX` prefix, `xyne_sync` by defaul
 
 **Dead connections.** The server recovers a dead feed connection by itself: after 10 seconds of silence it asks PostgreSQL whether its slot is still held, and reopens it if not. PostgreSQL notices a dead peer after `wal_sender_timeout` (60 seconds by default; keep it set). On a standby whose primary writes nothing at all, the heartbeat age grows even though nothing is wrong.
 
-## Known limits
+## Before you go live
 
-- **Unsupported queries are refused, not run:** `LIKE` / `ILIKE`, `NOT EXISTS`, and any read over `STREAMGRES_ROW_LIMIT`. Each is refused by name in the `query refused` log event. The client sees that one query fail; the rest of the app is unaffected.
-- **No history across restarts.** A client that reconnects after a restart starts a fresh sync, which drops its unsent writes.
-- **One replica**, with state in memory.
-- **No TLS to PostgreSQL.**
+Read [Limits](/docs/reference/limits/#before-you-rely-on-it): one server without failover, no history across restarts, and no TLS to PostgreSQL yet.

@@ -1,0 +1,48 @@
+---
+title: Sync and consistency
+description: "What eventual consistency means in Streamgres, what clients can rely on, and what happens when something fails."
+---
+
+import Pending from '../../../../components/Pending.astro';
+
+Streamgres is **eventually consistent**: a write reaches PostgreSQL first and live queries a moment later. In the benchmark that moment is about a millisecond, on one laptop ([Performance](/docs/project/benchmarks/)).
+
+Until then a client is slightly behind, but not wrong: its result is one PostgreSQL would have returned a moment earlier.
+
+## What you can rely on
+
+| Guarantee | What it means |
+| --- | --- |
+| Results are exact | - A live query shows what the same query would return in PostgreSQL at that moment in the stream |
+| Only committed data | - A transaction that rolls back is never seen |
+| Commits arrive in order | - Changes apply in the order PostgreSQL committed them |
+| Rows never go backwards | - An older value never replaces a newer one, even when the first read and a write happen at the same time |
+| A write and its confirmation arrive together | - A client never sees its write confirmed without its effects |
+
+## What you can't
+
+- **Reading your own write at once, in the library.** A read right after your service's write may not include it yet. When a request must see it, read PostgreSQL directly.
+- **History.** Streamgres keeps the current result, not past versions of it.
+
+## When something fails
+
+A **fresh sync** means a client discards its rows and downloads them again.
+
+| What fails | What happens | Data in PostgreSQL |
+| --- | --- | --- |
+| A client disconnects briefly | - Back within a minute: receives what it missed<br />- Later: starts a fresh sync<br />- `STREAMGRES_GROUP_TTL_MS` sets the time; use an hour in production | - Unaffected |
+| A client falls behind on a live connection | - Receives what it missed<br />- Too far behind (`STREAMGRES_GROUP_LOG_BYTES`): starts a fresh sync | - Unaffected |
+| The connection to PostgreSQL's change stream dies | - Noticed after 10 s of silence<br />- Reopened, and continues where it stopped | - Unaffected |
+| The Streamgres server restarts | - Every client starts a fresh sync<br />- Writes a client had not sent yet are lost | - Unaffected: committed writes are in PostgreSQL |
+| An unsupported schema change | - The server stops with a message naming it<br />- After a restart it serves the new schema | - Unaffected |
+| The library falls behind or is not ready | - Reads go to PostgreSQL instead of memory | - Unaffected |
+
+<Pending what="What happens on a PostgreSQL restart, and on failover to a standby: tested, then added to the table above." />
+
+## How this is tested
+
+- **Against a second implementation:** random writes run over joins, `EXISTS` and limited lists. After each write, every result is compared with evaluating its query from scratch.
+- **In every order:** tests replay reads and writes in many interleavings, including writes that commit during a first read.
+- **On real PostgreSQL:** every pull request runs the suite against PostgreSQL 17.
+
+[Contributing](/docs/project/contributing/#tests) names the test files.

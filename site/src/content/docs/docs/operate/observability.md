@@ -69,7 +69,7 @@ These answer "is it healthy?" at a glance:
 | `xyne_sync_queries_refused_total{reason}` | - `unsupported`: e.g. `LIKE`, `NOT EXISTS`<br />- `plan_limit`: no bounded plan<br />- `read_limit`: read over the row limit<br />- `read_timeout`, `other` |
 | `xyne_sync_read_rows_max`, `xyne_sync_read_row_limit` | - Largest read in the last minute or two<br />- The configured `STREAMGRES_ROW_LIMIT` |
 | `xyne_sync_query_read_rows_max{name,table}` | - Largest read per query name, for reads over half the limit |
-| `xyne_sync_window_refills_total` | - Refill reads by drained [windows](/docs/concepts/windows/) |
+| `xyne_sync_window_refills_total` | - Refill reads by drained [windows](/docs/reference/queries/#limited-lists) |
 | `xyne_sync_subscriptions`, `xyne_sync_trees` | - What the engine holds |
 
 ### Changes (update)
@@ -144,7 +144,7 @@ xyne_sync_read_rows_max / xyne_sync_read_row_limit >= 0.8
 # A query was refused.
 increase(xyne_sync_queries_refused_total[5m]) > 0
 
-# The engine thread is nearly saturated. It is the per-process throughput limit.
+# The engine thread is nearly saturated. It caps the write rate of one process.
 rate(xyne_sync_engine_busy_seconds_total[5m]) > 0.7
 
 # Changes reach clients late.
@@ -171,7 +171,7 @@ A refused query is one the application should not ask as written, such as a whol
 - **In logs:** each `query refused` and `heavy read` event names the query.
 - **In `/stats`:** `refused_queries` lists every refused query name since startup, most refused first, with how often, when last, and the last reason in full.
 
-See [Query planning and limits](/docs/concepts/planning/) for why queries are refused and how to bound them.
+[When a query is refused](/docs/reference/queries/#when-a-query-is-refused) lists each reason and its fix.
 
 ## Exporter settings
 
@@ -191,4 +191,4 @@ See [Query planning and limits](/docs/concepts/planning/) for why queries are re
 
 A slow or missing collector costs a dropped batch and one warning a minute, never a wait. The exporter reports on itself with `xyne_sync_otel_metric_exports_total`, `xyne_sync_otel_export_failures_total` and `xyne_sync_otel_logs_dropped_total`.
 
-Server-side log and sampling settings (`STREAMGRES_LOG`, `STREAMGRES_LOG_FORMAT`, `STREAMGRES_SLOW_QUERY_MS`, `STREAMGRES_METRICS_INTERVAL_MS`) are in the [configuration reference](/docs/server/configuration/#logs-metrics-and-profiling).
+Server-side log and sampling settings (`STREAMGRES_LOG`, `STREAMGRES_LOG_FORMAT`, `STREAMGRES_SLOW_QUERY_MS`, `STREAMGRES_METRICS_INTERVAL_MS`) are in the [configuration reference](/docs/reference/configuration/#logs-metrics-and-profiling).

@@ -1,0 +1,61 @@
+---
+title: How it works
+description: "How Streamgres turns a SQL query into a live query: one read, then only the changes that matter to it."
+---
+
+import Sequence from '../../../../components/Sequence.astro';
+
+An ordinary query answers once. A **live query** keeps answering: when the data changes, so does the result you already have. Streamgres does this without asking PostgreSQL the same question again.
+
+<Sequence
+	lanes={['Client', 'Streamgres', 'PostgreSQL']}
+	steps={[
+		{ from: 0, to: 1, label: 'Subscribe to a query' },
+		{ from: 1, to: 2, label: 'Read the rows once' },
+		{ from: 1, to: 0, label: 'The rows' },
+		{ from: 2, to: 1, label: 'Every commit, as it happens' },
+		{ from: 1, to: 0, label: 'Only the rows that changed' },
+	]}
+	caption="The last two steps repeat for as long as the client is subscribed."
+/>
+
+## 1. Read once
+
+When someone subscribes, Streamgres reads the matching rows from PostgreSQL and sends them. If another client already has the same query open, it uses the rows in memory and skips the read.
+
+## 2. Follow every commit
+
+PostgreSQL already publishes its committed changes for replicas, through logical replication. Streamgres reads the same stream. That is why it sees every write, wherever it came from, and why your app doesn't have to announce its changes.
+
+## 3. Find who cares
+
+Streamgres does not try each write against every live query. It keeps an index of what the queries are looking for, and looks the changed row up in it, much as PostgreSQL uses an index to find rows.
+
+Say someone closes a ticket that belongs to team 3:
+
+| Live query | What it receives |
+| --- | --- |
+| Open tickets of team 3 | The ticket is removed |
+| Closed tickets | The ticket is added |
+| All tickets of team 3 | The ticket is updated |
+| Open tickets of team 5 | Nothing |
+
+A write costs what it affects, not how many queries are open. In the benchmark, 100 times more live queries made this lookup about 4 times slower: 3.7 µs instead of 0.9 µs. See [Performance](/docs/project/benchmarks/).
+
+## 4. Send only the difference
+
+Each client receives the rows that were added, changed or removed, never the whole result again. A list with a limit, such as the newest 20 tickets, stays full: when one leaves, the next one takes its place.
+
+Clients with the same query share one result, and a row that many queries need is kept in memory once.
+
+## What it doesn't do
+
+- **It doesn't write your data.** Writes go to PostgreSQL through your own application server.
+- **It doesn't decide who sees what.** Your application server does; see [Architecture and permissions](/docs/build/architecture/).
+- **It doesn't slow down quietly.** A query it can't keep live is refused, with the reason. See [Supported SQL](/docs/reference/queries/#when-a-query-is-refused).
+
+## Next
+
+- [Sync and consistency](/docs/concepts/sync/): what clients can rely on, and what happens when something fails
+- [Local-first apps](/docs/concepts/local-first/): what you get today
+- Curious about the engine itself? [Contributing](/docs/project/contributing/#how-the-code-fits-together) shows where each part lives

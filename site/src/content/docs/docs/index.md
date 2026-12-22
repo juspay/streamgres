@@ -1,35 +1,30 @@
 ---
 title: What is Streamgres
-description: Live SQL query results on the PostgreSQL you already run, written in Rust.
+description: An open-source live query and sync engine for PostgreSQL, written in Rust.
 ---
 
-Streamgres keeps SQL query results live on the PostgreSQL you already run. Subscribe to a `SELECT`, and you get its rows once, then only the rows that enter, leave or change, at the commit they changed. Nothing polls, and nothing re-runs the query.
+Streamgres is an open-source **live query and sync engine for PostgreSQL**, written in Rust. Subscribe to a SQL query: you get its rows once, then only the rows that change, moments after each commit.
 
-It reads PostgreSQL's logical replication stream and finds the results each commit affects through indexes of query conditions. Identical queries share one result. [Why Streamgres](/docs/why/) explains the problem it solves.
+- **Your PostgreSQL stays the source of truth.** Write to it as you do today, from your app, a job or `psql`. Every live query that the write affects updates.
+- **No polling, and no cache to expire.** Streamgres follows PostgreSQL's logical replication stream instead of re-running queries.
+- **Many people, one query.** Clients watching the same thing share one result.
+
+It runs in production in [Xyne Spaces](https://xyne.ai). It is young, so read its [limits](/docs/reference/limits/) before you rely on it.
 
 ## Two ways to use it
 
-| | Library | Server |
+| | Sync server | Rust library |
 | --- | --- | --- |
-| What it is | A published Rust crate that keeps query results current inside your app | A WebSocket sync server for remote clients |
-| Use it when | Your Rust service should read through a live query cache | Clients should subscribe over the network |
-| Start here | [Library quickstart](/docs/start/library/) | [Server quickstart](/docs/start/server/) |
-
-## What it supports
-
-- Filters with `AND`, `OR`, comparisons, `IN`, `IS NULL`
-- `ORDER BY` / `LIMIT` windows, refilled from a buffer as rows leave
-- `LEFT`, `RIGHT` and `INNER` joins at any depth, and `EXISTS` anywhere in a filter
-- Shared views: identical queries share one view and one copy of each row
-- A primary, logical replica, or physical standby (PostgreSQL 16+) as the source
-- New tables and columns picked up while running; new columns with constant defaults are supported
-
-The full list, with what is not supported yet, is in [Query semantics](/docs/concepts/semantics/) and [Status](/docs/project/status/).
+| What it does | - Syncs query results to browsers and apps over a WebSocket | - Keeps query results current in your service's memory |
+| Use it for | - Live, local-first style apps with [Zero clients](/docs/build/zero-clients/) | - Rust services that read the same data often |
+| Start here | [Sync server quickstart](/docs/start/server/) | [Rust library quickstart](/docs/start/library/) |
 
 ## Where to go next
 
-- **Try it in five minutes:** [Library quickstart](/docs/start/library/), no database needed
-- **Understand it:** [How it works](/docs/concepts/how-it-works/)
-- **Coming from zero-cache:** [Migrate from zero-cache](/docs/integrations/migrate-from-zero-cache/)
-- **Run it in production:** [Deploy](/docs/operate/deploy/)
-- **Something wrong:** [Troubleshooting](/docs/operate/troubleshooting/)
+| You want to… | Read |
+| --- | --- |
+| Decide if it fits | [Why Streamgres](/docs/why/) |
+| Understand it in five minutes | [How it works](/docs/concepts/how-it-works/) |
+| Check that your queries work | [Supported SQL](/docs/reference/queries/) |
+| Replace zero-cache | [Migrate from zero-cache](/docs/build/migrate-from-zero-cache/) |
+| Run it for real | [Deploy](/docs/operate/deploy/) |

@@ -1,11 +1,11 @@
 ---
-title: Library quickstart
-description: Add the published Streamgres crate to a Rust app and read live PostgreSQL query results.
+title: Rust library quickstart
+description: "Add Streamgres to a Rust service and read live PostgreSQL query results from memory."
 ---
 
 import { Steps } from '@astrojs/starlight/components';
 
-See a SQL result update live in about two minutes. You need Docker and Rust **1.88+**.
+The library keeps query results in your Rust service's memory and updates them as PostgreSQL changes, so there is no cache to expire. See it work in about two minutes. You need Docker and Rust **1.88+**.
 
 :::note[Library or server]
 This page covers the published crate, `streamgres` 0.1.2, built from the [`streamlib` branch](https://github.com/juspay/streamgres/tree/streamlib). The WebSocket sync server on `main` is a separate program; see the [server quickstart](/docs/start/server/).
@@ -178,5 +178,6 @@ The result cells use PostgreSQL's binary format. See the [crate API docs](https:
 ## Next
 
 - [Crate API reference](https://docs.rs/streamgres/latest/streamgres/)
-- [Server quickstart](/docs/start/server/) for the separate WebSocket server on `main`
-- [How the engine works](/docs/concepts/how-it-works/) for the routing and incremental maintenance model
+- [How it works](/docs/concepts/how-it-works/): how a result stays up to date
+- [Limits of the library](/docs/reference/limits/#library)
+- [Sync server quickstart](/docs/start/server/), to sync browsers and apps instead

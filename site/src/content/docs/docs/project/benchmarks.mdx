@@ -1,28 +1,126 @@
 ---
 title: Performance
-description: "The three performance claims Streamgres makes, the measurements behind each, what is still to be measured, and how to run every benchmark yourself."
+description: "How fast Streamgres is, where it stops keeping up, the setup behind each number, and what is still to be measured."
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import Pending from '../../../../components/Pending.astro';
 import LiveCounters from '../../../../components/LiveCounters.astro';
 
-Streamgres makes three performance claims. Each tab below is the evidence for one part of them, with what is still to be measured.
+Streamgres makes three performance claims. The tabs below hold the evidence, including where it stops keeping up.
 
 1. **A write costs what it matches**, not how many subscriptions exist.
-2. **A change reaches clients in milliseconds**, most of it PostgreSQL and the network.
-3. **Many clients on the same data cost one copy of it.**
+2. **A change reaches clients about a millisecond after its commit**, and within 7 ms at 28,000 writes per second.
+3. **Many clients on the same query share the work.** The engine works out each change once; delivery grows with the clients.
 
-Every number comes from the benchmark harness and load scripts in the repository, on one Apple M4 Max. They are single runs on a shared workstation: read them as orders of magnitude, not as a comparison with other systems.
+## The setup
 
-<Pending what="Each benchmark re-run on named cloud hardware, with the date, the commit, and the raw results file linked from each table." />
+Routing and memory per row come from earlier single runs on an Apple M4 Max. Everything else comes from this setup, measured in December 2026:
+
+| | |
+| --- | --- |
+| Machine | Apple M1 Pro, in one Linux VM (Podman) |
+| Streamgres | Commit [`140f5a7`](https://github.com/juspay/streamgres/commit/140f5a7), on 2 pinned cores unless a table says otherwise |
+| PostgreSQL | 17.12, on its own cores |
+| Load generator | On its own cores |
+| Length | 120 seconds per run for Writes and Viewers |
+| Clock | - Starts when PostgreSQL confirms the commit<br />- Stops when the client has applied the change |
+| Check | After each run, every client's copy is compared with PostgreSQL |
+
+A laptop VM is not a server. Read the numbers as what two laptop cores can do, not as a comparison with other systems.
+
+<Pending what="The same tests on named cloud hardware, with the test harness and the raw results of every run." />
 
 <LiveCounters />
 
+## Results
+
 <Tabs>
+<TabItem label="Writes">
+
+Each write edits one 1 KB row in its own transaction. 200 clients are connected, and each write reaches 2 of them.
+
+| Writes/s | Runs | Median | p99 | Streamgres cores |
+| --- | --- | --- | --- | --- |
+| 1,000 | 1 | 0.3 ms | 1.0 ms | 0.20 |
+| 4,000 | 1 | 0.3 ms | 0.7 ms | 0.32 |
+| 8,000 | 1 | 0.3 ms | 2.3 ms | 0.38 |
+| 16,000 | 1 | 0.4 ms | 2.8 ms | 0.65 |
+| 20,000 | 5 | 0.5 ms | 3.3 ms | 0.79 |
+| 24,000 | 5 | 0.5 ms | 3.3 ms | 0.89 |
+| 28,000 | 5 | 0.8 ms | 6.9 ms | 0.97 |
+
+- **28,000 is a lower bound.** Asked for 32,000, the writers and PostgreSQL committed only about 29,000, so those runs do not count. Streamgres was using one of its two cores.
+- **It holds over time.** At 28,000, p99 was no higher over 120 seconds than over the first 30.
+- **Runs vary.** Across the five runs at 28,000, p99 ranged from 3.2 to 8.6 ms.
+
+<Pending what="The rate at which Streamgres itself stops keeping up, on hardware where PostgreSQL can commit faster." />
+
+</TabItem>
+<TabItem label="Viewers">
+
+One channel, 100 writes per second, every client watching the same query.
+
+| Viewers | Deliveries/s | Cores given | Runs | Median | p99 | Kept up |
+| --- | --- | --- | --- | --- | --- | --- |
+| 800 | 80,000 | 2 | 1 | 2.9 ms | 5.4 ms | Yes |
+| 1,600 | 160,000 | 2 | 1 | 5.0 ms | 9.3 ms | Yes |
+| 2,000 | 200,000 | 2 | 5 | 7.9 ms | 18 ms | Yes |
+| 2,400 | 240,000 | 2 | 5 | 17 ms | 36 ms | Yes |
+| 2,800 | 280,000 | 2 | 5 | 25 ms | 60 ms | Yes |
+| 3,200 | 320,000 | 2 | 5 | 69 ms | 582 ms | In 1 of 5 runs |
+| 3,200 | 320,000 | 3 | 3 | 16 ms | 28 ms | Yes |
+| 4,800 | 480,000 | 3 | 3 | 25 ms | 50 ms | Yes |
+
+- **The limit is delivery, not the engine.** At 3,200 viewers, building updates and writing them to sockets took 1.66 of the 2 cores.
+- **A third core helps; a second group thread did not.** With 2 cores, `STREAMGRES_GROUP_THREADS=2` did not hold 3,200 viewers either.
+- **4,800 is the most tested**, not the limit with 3 cores. The VM ran out of memory above it.
+
+<Pending what="Viewers spread over many channels and many different queries." />
+
+</TabItem>
+<TabItem label="Latency">
+
+One write at a time, so nothing queues. 55,500 rows of about 1 KB, 900 edits per query.
+
+| Query | Median, 1 client | p99, 1 client | Median, 100 clients | p99, 100 clients | Engine step |
+| --- | --- | --- | --- | --- | --- |
+| One channel, 500 rows | 1.0 ms | 2.9 ms | 4.4 ms | 10 ms | 0.08 ms |
+| A channel's 100 newest | 1.0 ms | 3.9 ms | 4.4 ms | 10 ms | 0.18 ms |
+| The 50 newest of all | 1.1 ms | 4.3 ms | 4.4 ms | 10 ms | 0.16 ms |
+
+- The engine step is with 1 client.
+- Counted from sending the write instead, the median is 4.3 to 4.6 ms: PostgreSQL's commit takes about 3.4 ms of it.
+
+</TabItem>
+<TabItem label="First rows">
+
+From just before the client connects until it has its complete first result. *New* means Streamgres reads PostgreSQL; *already live* means another client holds the same query.
+
+| Query | Rows | New, median | Already live, median |
+| --- | --- | --- | --- |
+| One channel | 50 | 1.4 ms | 0.9 ms |
+| One channel | 500 | 3.9 ms | 2.0 ms |
+| One channel | 5,000 | 25 ms | 12 ms |
+| A channel's 100 newest | 100 | 2.0 ms | 1.1 ms |
+| The 50 newest of all | 50 | 1.5 ms | 0.9 ms |
+
+Many clients connecting at the same moment, all opening the same 500 rows:
+
+| Clients at once | Median | All ready after |
+| --- | --- | --- |
+| 200 | 96 ms | 0.2 s |
+| 800 | 341 ms | 1.1 s |
+| 3,200 | 1.7 s | 2.7 s |
+
+In most of the larger runs the server's connection queue filled up, and the clients turned away retried about a second later. None failed.
+
+<Pending what="First rows for joins and EXISTS, against running the same query directly in PostgreSQL with the same indexes." />
+
+</TabItem>
 <TabItem label="Routing">
 
-Claim 1. The engine finds the subscriptions a write affects by looking up its values in indexes of query conditions.
+The engine finds the subscriptions a write affects by looking up its values in indexes of query conditions. Single run, Apple M4 Max.
 
 | Subscriptions held | Routing one write |
 | --- | --- |
@@ -30,77 +128,31 @@ Claim 1. The engine finds the subscriptions a write affects by looking up its va
 | 1,000 | 1.7 µs |
 | 10,000 | 3.7 µs |
 
-Registering a subscription takes 1.5–7.4 µs, flat as subscriptions grow. See [Routing](/docs/concepts/routing/) for how.
+Registering a subscription takes 1.5–7.4 µs, flat as subscriptions grow. [How it works](/docs/concepts/how-it-works/#3-find-who-cares) explains the idea.
 
 <Pending what="Routing at 100,000 and 1,000,000 subscriptions, and per query shape: equality, ranges, OR, joins." />
 
 </TabItem>
-<TabItem label="Commit to client">
+<TabItem label="Memory">
 
-Claim 2. The time from PostgreSQL's commit to the client's socket.
-
-| Load | Median | p99 |
-| --- | --- | --- |
-| 200 clients, 1,000 updates/s on one channel | 28 ms | 34 ms |
-
-Most of it is PostgreSQL's replication and the network: the server's own path is a few milliseconds. In production, `xyne_sync_end_to_end_seconds` measures that path and `xyne_sync_feed_lag_seconds` the replication; see [Observability](/docs/operate/observability/).
-
-<Pending what="Commit to client across write rates, split into replication lag, the server's path and delivery." />
-
-</TabItem>
-<TabItem label="Many subscribers">
-
-Claim 3. The engine emits each change once, with the list of subscriptions it concerns; only delivery grows with subscribers.
-
-| Load | Result |
-| --- | --- |
-| One channel, 200 clients watching | 1,000 updates/s in, 200,000 client rows/s out |
-| Rows delivered | Every one |
-| CPU | 1.2 cores |
-
-<Pending what="One query watched by 1 to 10,000 clients: engine time per write against delivery time and CPU." />
-
-</TabItem>
-<TabItem label="First rows">
-
-A new subscription reads its first rows from PostgreSQL, unless an identical query is already held.
-
-| Case | Result |
-| --- | --- |
-| An identical query already held | Served from memory, no read |
-| 200 / 400 / 800 clients opening the same screen | 136 / 211 / 408 ms to first rows, median |
-
-<Pending what="First rows per query shape (a page, a nested join, EXISTS) against running the same query directly in PostgreSQL, with the same indexes." />
-
-</TabItem>
-<TabItem label="Sustained writes">
-
-The engine routes on one thread, so one process has a ceiling on writes per second.
-
-| Load | Result |
-| --- | --- |
-| Writes spread over 20 channels | 7,400 updates/s, every row delivered |
-| CPU | 1.7 cores |
-
-<Pending what="The highest sustained write rate before latency rises, and where the engine thread saturates." />
-
-</TabItem>
-<TabItem label="Rows held">
-
-Memory follows the rows clients hold. A row held by many subscriptions is stored once, in a shared frame.
+A row held by many subscriptions is stored once in the engine, and each connected client adds its own state.
 
 | Measure | Result |
 | --- | --- |
-| Per row held | About 2 KB |
-| A row on 500 screens | One copy |
+| Per row held | About 2 KB (Apple M4 Max) |
+| 200 clients at 28,000 writes/s | 262 MB for the whole process |
+| 800 viewers of one channel | 448 MB |
+| 2,800 viewers of one channel | 1.6 GB, about 0.6 MB per viewer |
 | A client group after its last connection | Kept for `STREAMGRES_GROUP_TTL_MS` |
 
-<Pending what="Memory per client and per query, measured from 100 to 10,000 clients." />
+<Pending what="What each client's memory is made of, and how it changes with the rows its queries hold." />
 
 </TabItem>
 </Tabs>
 
 ## Run them yourself
+
+The repository has two benchmarks. They are not the harness behind the December 2026 tables.
 
 Engine benchmarks (routing, registration, windows, joins):
 

@@ -1,9 +1,9 @@
 ---
-title: Zero clients
-description: Connect unmodified @rocicorp/zero clients to the Streamgres server.
+title: Connect Zero clients
+description: Use an unmodified @rocicorp/zero client with the Streamgres sync server.
 ---
 
-The Streamgres server speaks the sync protocol of [Zero](https://zero.rocicorp.dev) by Rocicorp, so an unmodified Zero client connects to it in place of zero-cache.
+The Streamgres server speaks the sync protocol of [Zero](https://zero.rocicorp.dev) by Rocicorp, so an unmodified Zero client connects to it in place of zero-cache. Zero keeps the local copy of the data on the device; see [Local-first apps](/docs/concepts/local-first/) for what that gives you.
 
 | | |
 | --- | --- |
@@ -27,7 +27,7 @@ const zero = new Zero({
 
 The path is `STREAMGRES_BASE_PATH`: `/zero` by default, and `/sync` in the repository's `.env.example`. The client connects under it at `<base path>/sync/v51/connect`.
 
-Then point the server at your application server's endpoints, with `STREAMGRES_QUERY_URL` and `STREAMGRES_MUTATE_URL`. They are the same query and mutate endpoints zero-cache uses; [The application server](/docs/server/app-server/) says what each must do.
+Then point the server at your application server's endpoints, with `STREAMGRES_QUERY_URL` and `STREAMGRES_MUTATE_URL`. They are the same query and mutate endpoints zero-cache uses; [Your application server](/docs/build/app-server/) says what each must do.
 
 ## What a connection goes through
 
@@ -46,7 +46,7 @@ A client group's state outlives its last connection by `STREAMGRES_GROUP_TTL_MS`
 
 ## What differs from zero-cache
 
-- **Query support** follows [Query semantics](/docs/concepts/semantics/). A query using an unsupported feature is refused with an error naming the reason; the rest of the app is unaffected.
+- **Queries** must be [supported](/docs/reference/queries/). A query using an unsupported feature is refused with an error naming the reason; the rest of the app is unaffected.
 - **No history across restarts**, as above.
 - **One replica**, with state in memory. See [Deploy](/docs/operate/deploy/).
 - Inspector messages are ignored.

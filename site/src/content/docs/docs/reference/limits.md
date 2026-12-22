@@ -5,29 +5,25 @@ description: "Every limit in Streamgres in one place: what is not supported, eac
 
 Streamgres refuses what it cannot keep live, instead of running it another way. A refusal names the query and the reason, and only that query fails.
 
-## Scale
+## Before you rely on it
 
-- **One engine thread per process.** It routes every write, so it is the throughput limit. Sharding by table is future work.
-- **One server replica.** State is in memory and servers do not share it. See [Deploy](/docs/operate/deploy/).
-- **No history across restarts.** After a server restart, every client starts a fresh sync.
+| Limit | What it means for you |
+| --- | --- |
+| One server, no failover | - Live updates pause while it restarts<br />- A second server would not share its state |
+| Nothing kept across restarts | - Every client starts a fresh sync<br />- Writes a client had not sent yet are lost |
+| One engine thread | - It handles every write, so it caps the write rate of one server |
+| No TLS to PostgreSQL | - Run both on a trusted network, or through a local proxy |
+| Some schema changes stop the server | - It needs a restart after them; see [Schema changes](/docs/operate/schema-changes/) |
+
+Your data is safe either way: it stays in PostgreSQL, and Streamgres never holds the only copy of anything.
 
 ## SQL on the server
 
-| Not supported yet | What happens |
-| --- | --- |
-| `LIKE` / `ILIKE` | - Refused: `unsupported` |
-| `NOT EXISTS` | - Refused: `unsupported` |
-| JSON operators | - Refused: `unsupported` |
-| Aggregates: `GROUP BY`, `COUNT` | - Refused: `unsupported` |
-| Projections | - Every subscription holds full rows |
-| Joins in SQL text | - The SQL parser takes one table<br />- Multi-table queries come from the client protocol, or are built in code |
-| A join without an index on the child's join columns | - Reads are slow, and may time out |
-
-The full list of what works is in [Query semantics](/docs/concepts/semantics/).
+[Supported SQL](/docs/reference/queries/) lists what works, what doesn't yet, and why a query is refused.
 
 ## SQL in the library
 
-The published crate parses more SQL than the server:
+The Rust library reads SQL text itself, and accepts a different set from the server:
 
 | Served from memory | Returns `Error::Unsupported` |
 | --- | --- |
@@ -68,13 +64,12 @@ Identity is checked once, when a connection opens. There is no call yet to end a
 | New column with a constant default | - Followed while running |
 | Anything else | - The server stops with a message naming the change<br />- After a restart it serves the new schema |
 
-See [Schema changes](/docs/server/schema-changes/).
+See [Schema changes](/docs/operate/schema-changes/).
 
 ## PostgreSQL
 
 - **`wal_level = logical`**, with a free replication slot and WAL sender for the change feed and read snapshots.
 - **Every served table needs a primary key.** Rows are identified by it; a table without one is left out, with a warning at startup.
-- **No TLS to PostgreSQL** from the server yet.
 - **A physical standby** as the source needs PostgreSQL 16 or later.
 
 ## Library

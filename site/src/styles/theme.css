@@ -232,3 +232,8 @@ starlight-tabs [role='tab'][aria-selected='true'] {
 	padding-block: 0.4rem;
 	line-height: 1.4;
 }
+
+/* Tab names stay on one line; the row scrolls on phones. */
+starlight-tabs [role='tab'] {
+	white-space: nowrap;
+}

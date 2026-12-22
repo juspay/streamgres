@@ -2,7 +2,7 @@ import type { APIRoute, GetStaticPaths } from 'astro';
 import { getCollection, type CollectionEntry } from 'astro:content';
 
 // Every docs page as plain Markdown, at its path plus `.md`
-// (/docs/concepts/routing.md), for AI agents and tools that read text.
+// (/docs/concepts/how-it-works.md), for AI agents and tools that read text.
 export const getStaticPaths: GetStaticPaths = async () => {
 	const docs = await getCollection('docs');
 	return docs.map((entry) => ({ params: { slug: entry.id }, props: { entry } }));

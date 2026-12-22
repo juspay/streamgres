@@ -15,7 +15,7 @@ results current: a subscriber gets the rows once, then only the rows that
 enter, leave or change. The data and every write stay in PostgreSQL.
 
 The docs are plain Markdown at each page's path plus `.md`
-(`/docs/concepts/limits.md`); `/llms.txt` lists every page. Read those, not
+(`/docs/reference/limits.md`); `/llms.txt` lists every page. Read those, not
 the HTML.
 
 ## 1. One question decides the setup
@@ -23,7 +23,7 @@ the HTML.
 | Who reads the live results? | Use | Start from |
 | --- | --- | --- |
 | A Rust service | The `streamgres` crate, 0.1.2 | `/docs/start/library.md` |
-| Browser or app clients on `@rocicorp/zero` 1.9 | The Streamgres server (`main` branch) | `/docs/start/server.md`, `/docs/integrations/migrate-from-zero-cache.md` |
+| Browser or app clients on `@rocicorp/zero` 1.9 | The Streamgres server (`main` branch) | `/docs/start/server.md`, `/docs/build/migrate-from-zero-cache.md` |
 | Anything else | Not supported directly yet | Tell the user; do not invent a client |
 
 ## 2. Check PostgreSQL before writing code
@@ -120,5 +120,5 @@ Refused by name, never run slowly:
 | --- | --- |
 | Server will not start, or never ready | `/docs/operate/troubleshooting.md` |
 | `Unauthorized`, `SchemaVersionNotSupported` | `/docs/operate/troubleshooting.md` |
-| A query refused | `/docs/concepts/limits.md`, then `/docs/concepts/planning.md` |
+| A query refused | `/docs/reference/queries.md`, then `/docs/reference/limits.md` |
 | Library reads always from PostgreSQL | `trace.served`; `/docs/operate/troubleshooting.md` |

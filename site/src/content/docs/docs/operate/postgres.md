@@ -1,5 +1,5 @@
 ---
-title: PostgreSQL setup
+title: Prepare PostgreSQL
 description: What the Streamgres server needs from PostgreSQL, what it creates at startup, and which tables it serves.
 ---
 

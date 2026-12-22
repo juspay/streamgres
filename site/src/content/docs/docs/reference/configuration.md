@@ -1,5 +1,5 @@
 ---
-title: Configuration reference
+title: Configuration
 description: Every environment variable the Streamgres server reads, with its default.
 ---
 
@@ -12,7 +12,7 @@ Every `STREAMGRES_*` variable also accepts its older `STREAMGRES_SYNC_*` and `XY
 | Variable | Meaning |
 | --- | --- |
 | `STREAMGRES_PG_DSN` | Direct PostgreSQL connection for the catalog, the change feed and minting read snapshots. Also read as `ZERO_UPSTREAM_DB` |
-| `STREAMGRES_MASTER_PG_DSN` | The writable primary, used for [setup at startup](/docs/server/postgres/#setup-at-startup) |
+| `STREAMGRES_MASTER_PG_DSN` | The writable primary, used for [setup at startup](/docs/operate/postgres/#setup-at-startup) |
 | `STREAMGRES_QUERY_URL` | The application server's query endpoint. Also read as `ZERO_QUERY_URL` |
 | `STREAMGRES_MUTATE_URL` | The application server's mutate endpoint. Also read as `ZERO_MUTATE_URL` |
 
@@ -38,7 +38,7 @@ Set these explicitly in production, so a deployment does not depend on the defau
 | `STREAMGRES_READ_IDLE_CONNECTIONS` | `16` | Read connections kept idle for reuse; `0` closes each after use |
 | `STREAMGRES_READ_TIMEOUT_MS` | `10000` | Longest one read may take, connecting included. PostgreSQL cancels it, and the query that needed it is refused by name. `0` sets no limit |
 | `STREAMGRES_READ_THREADS` | `2` | Threads that run storage reads, their SQL and row decoding |
-| `STREAMGRES_ROW_LIMIT` | `100000` | Most rows read into memory at once, for the planner and storage alike. See [Query planning](/docs/concepts/planning/). Also read as `STREAMGRES_READ_ROW_LIMIT` and `STREAMGRES_JOIN_LIMIT` |
+| `STREAMGRES_ROW_LIMIT` | `100000` | Most rows read into memory at once, for the planner and storage alike. See [refused queries](/docs/reference/queries/#when-a-query-is-refused). Also read as `STREAMGRES_READ_ROW_LIMIT` and `STREAMGRES_JOIN_LIMIT` |
 | `STREAMGRES_SNAPSHOT_ROTATION_MS` | `1000` | How often a fresh read snapshot is minted |
 | `STREAMGRES_SLOT_CLEANUP_AGE_MS` | `0` (off) | At startup, drop inactive feed slots of ended processes older than this. Needs PostgreSQL 17+ |
 | `STREAMGRES_PG_KEEPALIVE_IDLE_MS` | `30000` | TCP keepalive: silence before the first probe. `0` turns probing off |
