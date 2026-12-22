@@ -86,33 +86,6 @@ export function start() {
 	const stWrites = document.getElementById('st-writes');
 	const stDeltas = document.getElementById('st-deltas');
 	const stSkip = document.getElementById('st-skip');
-	const hero = document.getElementById('hero-live');
-	const heroLsn = document.getElementById('hero-lsn');
-	const heroRule = hero?.querySelector<HTMLElement>('.hero-live-rule');
-	const heroDelta = document.getElementById('hero-delta');
-	const heroOp = document.getElementById('hero-op');
-	const heroRow = document.getElementById('hero-row');
-	const heroState = document.getElementById('hero-state');
-	let heroTimer = 0;
-
-	const updateHero = (w: Write, kind: Kind | null, position: string) => {
-		if (!hero || !heroDelta || !heroOp || !heroRow || !heroState || !heroLsn) return;
-		const id = w.after?.id ?? w.before?.id;
-		heroLsn.textContent = `WAL · COMMIT ${position}`;
-		if (heroRule) heroRule.dataset.kind = kind ?? 'none';
-		heroDelta.dataset.kind = kind ?? 'none';
-		heroRow.textContent = `#${id ?? '—'} · tickets`;
-		heroOp.textContent = kind === 'add' ? 'ADD' : kind === 'del' ? 'REMOVE' : kind === 'upd' ? 'UPDATE' : 'NO DELTA';
-		heroState.textContent = kind === 'add' ? 'entered result' : kind === 'del' ? 'left result' : kind === 'upd' ? 'row changed' : 'query unchanged';
-		heroDelta.classList.remove('arrive');
-		hero.classList.remove('just-committed');
-		window.clearTimeout(heroTimer);
-		if (!reduced) requestAnimationFrame(() => {
-			heroDelta.classList.add('arrive');
-			hero.classList.add('just-committed');
-			heroTimer = window.setTimeout(() => hero?.classList.remove('just-committed'), 520);
-		});
-	};
 
 	const apply = (w: Write) => {
 		if (w.after) table.set(w.after.id, w.after);
@@ -129,7 +102,6 @@ export function start() {
 		if (stDeltas) stDeltas.textContent = deltas.toLocaleString();
 		if (stSkip) stSkip.textContent = `${(untouched / writes).toFixed(1)} of ${SUBS.length}`;
 		view?.commit(w, position, hits, counts);
-		updateHero(w, hits[0], position);
 	};
 
 	const update = (field: Field) => {
