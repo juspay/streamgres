@@ -2,6 +2,8 @@
 import { execSync } from 'node:child_process';
 import { getCollection } from 'astro:content';
 import DemoThumb from '../components/DemoThumb.astro';
+import FontPreload from '../components/FontPreload.astro';
+import '../styles/fonts.css';
 import '../styles/home.css';
 
 const repo = 'https://github.com/juspay/streamgres';
@@ -45,12 +47,7 @@ const featured = (await getCollection('demos'))
 		<meta property="og:title" content={title} />
 		<meta property="og:description" content={description} />
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-		<link rel="preconnect" href="https://fonts.googleapis.com" />
-		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-		<link
-			href="https://fonts.googleapis.com/css2?family=Geist:wght@300..600&family=Geist+Mono:wght@400;500&display=swap"
-			rel="stylesheet"
-		/>
+		<FontPreload />
 	</head>
 	<body>
 		<svg class="symbols" aria-hidden="true">

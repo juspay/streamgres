@@ -1,0 +1,19 @@
+/* The site's fonts, served with it (all SIL Open Font License).
+   Zilla Slab for big headlines, Fira Sans for text, Fira Code for code. */
+@import '@fontsource/zilla-slab/latin-500.css';
+@import '@fontsource/fira-sans/latin-400.css';
+@import '@fontsource/fira-sans/latin-500.css';
+@import '@fontsource/fira-sans/latin-600.css';
+@import '@fontsource/fira-sans/latin-ext-400.css';
+@import '@fontsource-variable/fira-code';
+
+/* Show code as it is typed: no joined-up "=>" or "&&". Important because
+   every "font:" shorthand would otherwise switch it back on. */
+* {
+	font-variant-ligatures: no-contextual !important;
+}
+
+/* Full-height digits, so "100" in a headline doesn't read as "1oo". */
+:is(h1, h2) {
+	font-variant-numeric: lining-nums;
+}

@@ -12,6 +12,9 @@
   "dependencies": {
     "@astrojs/markdown-satteri": "^0.4.10",
     "@astrojs/starlight": "^0.43.3",
+    "@fontsource-variable/fira-code": "^5.3.1",
+    "@fontsource/fira-sans": "^5.3.1",
+    "@fontsource/zilla-slab": "^5.3.1",
     "astro": "^7.3.6",
     "sharp": "^0.35.3"
   }

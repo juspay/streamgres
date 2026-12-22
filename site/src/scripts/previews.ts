@@ -32,7 +32,7 @@ function book(): Draw {
 		const top = 44;
 		const rowH = (h - top - 16) / levels;
 		const cx = w / 2;
-		ctx.font = '11px "Geist Mono", ui-monospace, monospace';
+		ctx.font = '11px "Fira Code Variable", ui-monospace, monospace';
 		ctx.fillStyle = MID;
 		ctx.textAlign = 'center';
 		ctx.fillText(`BTC  ${mid.toFixed(1)}`, cx, 26);
@@ -109,7 +109,7 @@ function dig(): Draw {
 	};
 }
 
-const MONO = '11px "Geist Mono", ui-monospace, monospace';
+const MONO = '11px "Fira Code Variable", ui-monospace, monospace';
 const TITLES = ['login timeout', 'export CSV', 'dark mode', 'flaky test', 'slow search', 'invoice PDF', 'rate limit', 'cache miss'];
 const initialized = new WeakSet<HTMLCanvasElement>();
 

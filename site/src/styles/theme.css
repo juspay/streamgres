@@ -1,11 +1,10 @@
-/* Docs theme, matching the homepage: Geist and Geist Mono on navy, deeper
+/* Docs theme, matching the homepage: Zilla Slab titles, Fira text on navy, deeper
    navy code windows, and orange only for links, section marks and
    where you are. */
-@import url('https://fonts.googleapis.com/css2?family=Geist:wght@300..600&family=Geist+Mono:wght@400;500&display=swap');
 
 :root {
-	--sl-font: 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif;
-	--sl-font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+	--sl-font: 'Fira Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--sl-font-mono: 'Fira Code Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
 	--sl-text-h1: 2.75rem;
 	--sl-text-h2: 1.75rem;
 	--sl-text-h3: 1.3rem;
@@ -70,11 +69,12 @@
 .sl-markdown-content :is(h1, h2, h3, h4),
 h1#_top {
 	font-weight: 500;
-	letter-spacing: -0.025em;
+	letter-spacing: -0.015em;
 }
 h1#_top {
-	font-weight: 400;
-	letter-spacing: -0.035em;
+	font-family: 'Zilla Slab', Georgia, serif;
+	font-weight: 500;
+	letter-spacing: -0.02em;
 	line-height: 1.05;
 }
 

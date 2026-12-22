@@ -1,4 +1,6 @@
 ---
+import FontPreload from '../components/FontPreload.astro';
+import '../styles/fonts.css';
 import '../styles/home.css';
 
 interface Props {
@@ -19,9 +21,7 @@ const repo = 'https://github.com/juspay/streamgres';
 		<title>{title}</title>
 		<meta name="description" content={description} />
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-		<link rel="preconnect" href="https://fonts.googleapis.com" />
-		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-		<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300..600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
+		<FontPreload />
 	</head>
 	<body>
 		<div id="cursor-grid" aria-hidden="true"></div>

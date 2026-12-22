@@ -17,7 +17,7 @@ export default defineConfig({
 			social: [{ icon: 'github', label: 'GitHub', href: repo }],
 			editLink: { baseUrl: `${repo}/edit/main/site/` },
 			lastUpdated: true,
-			customCss: ['./src/styles/theme.css'],
+			customCss: ['./src/styles/fonts.css', './src/styles/theme.css'],
 			expressiveCode: {
 				styleOverrides: {
 					borderRadius: '0.7rem',

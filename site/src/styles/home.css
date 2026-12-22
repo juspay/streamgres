@@ -25,8 +25,9 @@
 	--upd: #a9c3ff;
 	--orange: #ff8a4c;
 	--orange-soft: rgba(255, 138, 76, 0.14);
-	--font: 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif;
-	--mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+	--display: 'Zilla Slab', Georgia, serif;
+	--font: 'Fira Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--mono: 'Fira Code Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
 	--ease: cubic-bezier(0.22, 1, 0.36, 1);
 	--content: 1320px;
 	--gutter: 24px;
@@ -161,9 +162,11 @@ main,
 }
 
 .statement {
+	font-family: var(--display);
+	font-weight: 500;
 	font-size: clamp(28px, 3.4vw, 52px);
 	line-height: 1.12;
-	letter-spacing: -0.03em;
+	letter-spacing: -0.015em;
 	margin: 0;
 	max-width: 1040px;
 }
@@ -250,9 +253,11 @@ main,
 	animation: none;
 }
 .route-title {
+	font-family: var(--display);
+	font-weight: 500;
 	font-size: clamp(36px, 4vw, 58px);
 	line-height: 1.06;
-	letter-spacing: -0.045em;
+	letter-spacing: -0.025em;
 }
 .route-title span {
 	color: var(--fg-2);
@@ -285,9 +290,11 @@ main,
 	}
 }
 h1 {
+	font-family: var(--display);
+	font-weight: 500;
 	font-size: clamp(44px, 6.4vw, 100px);
 	line-height: 1.02;
-	letter-spacing: -0.045em;
+	letter-spacing: -0.025em;
 	animation: rise 0.7s var(--ease) 0.05s both;
 }
 .ctas {
@@ -655,10 +662,11 @@ h1 {
 	margin-bottom: 88px;
 }
 .closing {
+	font-family: var(--display);
+	font-weight: 500;
 	font-size: clamp(48px, 6.2vw, 88px);
 	line-height: 0.98;
-	letter-spacing: -0.055em;
-	font-weight: 300;
+	letter-spacing: -0.03em;
 	margin: 0;
 }
 .closing span {
@@ -787,9 +795,11 @@ h1 {
 .benchmark-heading-copy { min-width: 0; }
 .benchmark-heading .eyebrow { margin-bottom: 20px; }
 .benchmark-heading h2 {
+	font-family: var(--display);
+	font-weight: 500;
 	font-size: clamp(42px, 6vw, 76px);
 	line-height: 1;
-	letter-spacing: -0.045em;
+	letter-spacing: -0.025em;
 }
 .benchmark-heading-copy > p:last-child {
 	max-width: 660px;
@@ -842,7 +852,7 @@ h1 {
 .bench-select button[aria-pressed='true'] { border-color: var(--accent); background: var(--bar); color: var(--accent-ink); }
 .bench-readout { margin: 14px 20px 18px; color: var(--accent-ink); font-size: 12px; }
 .wire-lead { display: flex; align-items: baseline; gap: 16px; padding: 24px 22px 20px; }
-.wire-lead b { font-size: clamp(48px, 6vw, 72px); font-weight: 300; letter-spacing: -.06em; line-height: 1; }
+.wire-lead b { font-size: clamp(48px, 6vw, 72px); font-weight: 400; letter-spacing: -.04em; line-height: 1; }
 .wire-lead > span { color: var(--fg-2); font-size: 14px; line-height: 1.5; }
 .wire-stats { margin: 0 22px; border-top: 1px solid var(--line); }
 .wire-stats > div { display: flex; justify-content: space-between; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); }
@@ -926,7 +936,7 @@ h1 {
 .win-stats dd {
 	margin: 0;
 	font-size: 40px;
-	font-weight: 300;
+	font-weight: 400;
 	line-height: 1;
 	letter-spacing: -0.03em;
 	font-variant-numeric: tabular-nums;
@@ -1505,7 +1515,7 @@ button.win:focus-visible {
 	left: 50%;
 	transform: translate(-50%, -70%);
 	font-size: 44px;
-	font-weight: 200;
+	font-weight: 400;
 	color: var(--orange);
 	line-height: 1;
 }
@@ -1654,10 +1664,11 @@ button.win:focus-visible {
 	align-items: flex-start;
 }
 .proof-body h2 {
+	font-family: var(--display);
+	font-weight: 500;
 	margin: 0 0 8px;
 	font-size: clamp(32px, 3vw, 44px);
-	letter-spacing: -0.03em;
-	font-weight: 500;
+	letter-spacing: -0.02em;
 }
 .proof-pitch {
 	margin: 0 0 12px;
@@ -1778,7 +1789,7 @@ button.win:focus-visible {
 		#090a11;
 	color: rgba(169, 195, 255, 0.35);
 	font-size: 96px;
-	font-weight: 300;
+	font-weight: 400;
 }
 
 /* the list: featured demos full-bleed, then the community grid */
@@ -1838,9 +1849,10 @@ button.win:focus-visible {
 	gap: 8px;
 }
 .f-meta b {
-	font-size: clamp(36px, 3.6vw, 60px);
+	font-family: var(--display);
 	font-weight: 500;
-	letter-spacing: -0.035em;
+	font-size: clamp(36px, 3.6vw, 60px);
+	letter-spacing: -0.02em;
 	line-height: 1;
 }
 .f-pitch {
@@ -2016,7 +2028,7 @@ button.win:focus-visible {
 	border: 1px solid rgba(255, 138, 76, 0.55);
 	color: var(--orange);
 	font-size: clamp(36px, 4vw, 56px);
-	font-weight: 300;
+	font-weight: 400;
 	transition: transform 0.5s var(--ease);
 }
 .first-band:hover .first-plus {
@@ -2028,9 +2040,10 @@ button.win:focus-visible {
 	gap: 8px;
 }
 .first-copy b {
-	font-size: clamp(30px, 3.2vw, 48px);
+	font-family: var(--display);
 	font-weight: 500;
-	letter-spacing: -0.03em;
+	font-size: clamp(30px, 3.2vw, 48px);
+	letter-spacing: -0.02em;
 }
 .first-copy span {
 	color: var(--fg-2);
@@ -2083,10 +2096,11 @@ button.win:focus-visible {
 	color: var(--orange);
 }
 .proof-body h1 {
+	font-family: var(--display);
+	font-weight: 500;
 	margin: 0 0 8px;
 	font-size: clamp(36px, 3.4vw, 52px);
-	letter-spacing: -0.03em;
-	font-weight: 500;
+	letter-spacing: -0.02em;
 }
 .proof-about p {
 	margin: 0 0 12px;
@@ -2263,10 +2277,12 @@ button.win:focus-visible {
 	border-radius: 50%;
 }
 .hero h1 {
+	font-family: var(--display);
+	font-weight: 500;
 	margin: 0;
 	font-size: clamp(46px, 6.8vw, 112px);
 	line-height: 0.98;
-	letter-spacing: -0.06em;
+	letter-spacing: -0.035em;
 	animation: none;
 }
 .hero h1 span {
@@ -2886,10 +2902,12 @@ button.win:focus-visible {
 	overflow: hidden;
 }
 .replaces h2 {
+	font-family: var(--display);
+	font-weight: 500;
 	margin: 0;
 	font-size: clamp(44px, 5.3vw, 100px);
 	line-height: 0.96;
-	letter-spacing: -0.06em;
+	letter-spacing: -0.03em;
 }
 .replaces h2 span {
 	display: block;
@@ -3146,11 +3164,12 @@ button.win:focus-visible {
 	padding: 48px var(--gutter);
 }
 .open .open-clean .closing {
+	font-family: var(--display);
+	font-weight: 500;
 	margin: 0;
 	font-size: clamp(60px, 12vw, 250px);
-	font-weight: 400;
 	line-height: 0.9;
-	letter-spacing: -0.065em;
+	letter-spacing: -0.035em;
 	text-wrap: balance;
 }
 .open .open-clean .open-deck {
