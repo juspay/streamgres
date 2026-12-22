@@ -1,8 +1,11 @@
 ---
 import FontPreload from '../components/FontPreload.astro';
+import SiteFooter from '../components/SiteFooter.astro';
+import Mark from '../assets/mark.svg';
 import '../styles/fonts.css';
-import '../styles/home.css';
+import '../styles/site.css';
 
+// The page around the homepage and the demos: yellow bar, content, footer.
 interface Props {
 	title: string;
 	description: string;
@@ -20,61 +23,48 @@ const repo = 'https://github.com/juspay/streamgres';
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<title>{title}</title>
 		<meta name="description" content={description} />
+		<meta property="og:title" content={title} />
+		<meta property="og:description" content={description} />
+		<meta name="theme-color" content="#ffd000" />
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 		<FontPreload />
 	</head>
 	<body>
-		<div id="cursor-grid" aria-hidden="true"></div>
 		<header class="top">
-			<a class="brand" href="/" aria-label="Streamgres home">
-				<svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
-					<path d="M13 6h23l8 10h10l-9 38H22l-8-10H4L13 6Zm8 10-4 18h9L16 44h22l4-18h-9l12-10H21Z" fill-rule="evenodd" />
-				</svg>
-				<span>streamgres</span>
-			</a>
+			<a class="brand" href="/" aria-label="Streamgres home"><Mark aria-hidden="true" />streamgres</a>
 			<nav id="site-nav" aria-label="Site">
 				<a href="/docs/">Docs</a>
 				<a href="/demos/" aria-current={current === 'demos' ? 'page' : undefined}>Demos</a>
 				<a href="/docs/project/benchmarks/">Benchmarks</a>
 				<a href="/docs/project/changelog/">Roadmap</a>
+				<a class="end" href={repo}>GitHub</a>
 			</nav>
-			<button class="nav-toggle mono" type="button" aria-controls="site-nav" aria-expanded="false" aria-label="Open site navigation">Menu <span aria-hidden="true">+</span></button>
-			<a class="btn small-btn" href={repo}>GitHub</a>
+			<button class="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false">Menu</button>
 		</header>
 
-		<main class="demos-page">
+		<main>
 			<slot />
 		</main>
 
-		<footer class="foot mono small muted">
-			<span>streamgres · Apache-2.0</span>
-			<span><a href="/docs/">docs</a> · <a href="/demos/">demos</a> · <a href={repo}>github</a></span>
-		</footer>
+		<SiteFooter />
 
 		<script>
 			import { startPreviews } from '../scripts/previews';
 			startPreviews();
 
-			const top = document.querySelector<HTMLElement>('.top');
-			const navToggle = document.querySelector<HTMLButtonElement>('.nav-toggle');
-			navToggle?.addEventListener('click', () => {
-				const opened = navToggle.getAttribute('aria-expanded') !== 'true';
-				navToggle.setAttribute('aria-expanded', String(opened));
-				top?.toggleAttribute('data-menu-open', opened);
+			const top = document.querySelector<HTMLElement>('.top')!;
+			const toggle = document.querySelector<HTMLButtonElement>('.nav-toggle')!;
+			const menu = (open: boolean) => {
+				top.toggleAttribute('data-open', open);
+				toggle.setAttribute('aria-expanded', String(open));
+				toggle.textContent = open ? 'Close' : 'Menu';
+			};
+			toggle.addEventListener('click', () => menu(!top.hasAttribute('data-open')));
+			document.addEventListener('keydown', (event) => {
+				if (event.key !== 'Escape' || !top.hasAttribute('data-open')) return;
+				menu(false);
+				toggle.focus();
 			});
-
-			if (matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches) {
-				const grid = document.querySelector<HTMLElement>('#cursor-grid');
-				window.addEventListener(
-					'pointermove',
-					(event) => {
-						grid?.style.setProperty('--mx', `${event.clientX}px`);
-						grid?.style.setProperty('--my', `${event.clientY}px`);
-						grid?.classList.add('on');
-					},
-					{ passive: true },
-				);
-			}
 		</script>
 	</body>
 </html>

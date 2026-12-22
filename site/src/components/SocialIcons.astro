@@ -32,13 +32,16 @@ const current = (href: string) =>
 		margin-inline-end: 0.75rem;
 	}
 	.sg-nav a {
-		color: var(--sl-color-gray-2);
+		color: inherit;
 		text-decoration: none;
-		font-size: var(--sl-text-sm);
+		font-size: 1.0625rem;
+		font-weight: 600;
 		white-space: nowrap;
 	}
 	.sg-nav a:hover,
 	.sg-nav a[aria-current='page'] {
-		color: var(--sl-color-white);
+		text-decoration: underline;
+		text-decoration-thickness: 3px;
+		text-underline-offset: 7px;
 	}
 </style>

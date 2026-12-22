@@ -12,95 +12,65 @@ const guide = '/docs/project/add-a-demo/';
 ---
 
 <SiteLayout title="Demos · Streamgres" description="Apps built on Streamgres, by the team and the community." current="demos">
-	<header class="row demos-intro">
-		<div>
-			<p class="eyebrow mono"><span class="pip"></span>{all.length} apps built on Streamgres</p>
-			<h1 class="route-title">Demos<br /><span>Real apps under real load</span></h1>
-		</div>
-	</header>
+	<section class="sign page-head">
+		<h1>Demos</h1>
+		<p class="lead">Real apps under real load.</p>
+	</section>
 
-	<div class={`featured${featured.length === 1 ? ' one' : ''}`}>
-		{featured.map((d) => (
-			<a class="f-tile" href={`/demos/${d.id}/`}>
-				<DemoThumb demo={d.data} eager />
-				<span class="tile-tag mono">{d.data.tags.join(' · ')}</span>
-				<span class="f-meta">
+	<section class="demos-row">
+		<div class="tiles two">
+			{featured.map((d) => (
+				<a class="tile" href={`/demos/${d.id}/`}>
+					<DemoThumb demo={d.data} eager />
 					<b>{d.data.name}</b>
-					<span class="f-pitch">{d.data.pitch}</span>
+					<span>{d.data.pitch}</span>
 					{d.data.stats && (
-						<span class="f-stats">
-							{d.data.stats.map((st) => (
-								<span><strong>{st.value}</strong><em>{st.label}</em></span>
-							))}
+						<span class="tile-stats">
+							{d.data.stats.map((st) => <span><strong>{st.value}</strong>{st.label}</span>)}
 						</span>
 					)}
-					<span class="f-go mono">see how it works →</span>
-				</span>
-			</a>
-		))}
-	</div>
+				</a>
+			))}
+		</div>
+	</section>
 
-	<section class="community">
-		<header class="row community-head">
-			<div class="community-head-in">
-				<div>
-					<p class="eyebrow mono"><span class="pip"></span>From the community</p>
-					<h2 class="route-title">Built by you</h2>
-				</div>
-			</div>
+	<section class="demos-row">
+		<div class="section-head">
+			<h2>From the community</h2>
 			{tags.length > 1 && (
 				<div class="chips" role="group" aria-label="Filter community demos by tag">
-					<button type="button" class="chip-btn mono" data-tag="" aria-pressed="true">all <span>{community.length}</span></button>
+					<button type="button" data-tag="" aria-pressed="true">All {community.length}</button>
 					{tags.map((tag) => (
-						<button type="button" class="chip-btn mono" data-tag={tag} aria-pressed="false">
-							{tag} <span>{community.filter((d) => d.data.tags.includes(tag)).length}</span>
-						</button>
+						<button type="button" data-tag={tag} aria-pressed="false">{tag} {community.filter((d) => d.data.tags.includes(tag)).length}</button>
 					))}
 				</div>
 			)}
-		</header>
-
+		</div>
 		{community.length > 0 ? (
-			<ul class="c-grid">
+			<div class="tiles">
 				{community.map((d) => (
-					<li class="c-tile" data-tags={d.data.tags.join('|')}>
-						<a href={`/demos/${d.id}/`}>
-							<DemoThumb demo={d.data} />
-							<span class="tile-tag mono">{d.data.tags.join(' · ')}</span>
-							<span class="tile-meta">
-								<b>{d.data.name}</b>
-								<span>{d.data.pitch}</span>
-								<span class="c-by mono">by {d.data.by}</span>
-							</span>
-						</a>
-					</li>
-				))}
-				<li class="c-tile c-add">
-					<a href={guide}>
-						<span class="first-plus" aria-hidden="true">+</span>
-						<span class="tile-meta">
-							<b>Add your demo</b>
-							<span>One pull request: a Markdown file and a screenshot.</span>
-						</span>
+					<a class="tile" data-tags={d.data.tags.join('|')} href={`/demos/${d.id}/`}>
+						<DemoThumb demo={d.data} />
+						<b>{d.data.name}</b>
+						<span>{d.data.pitch}</span>
+						<span class="by">By {d.data.by}</span>
 					</a>
-				</li>
-			</ul>
+				))}
+				<a class="tile yours" href={guide}><b>Add your demo</b><span>One pull request: a Markdown file and a screenshot.</span></a>
+			</div>
 		) : (
-			<a class="first-band" href={guide}>
-				<span class="first-plus" aria-hidden="true">+</span>
-				<span class="first-copy">
-					<b>Be the first</b>
-					<span>Built something live on Streamgres? One pull request puts it here: a short Markdown file and a screenshot.</span>
-				</span>
-				<span class="btn primary">How to add yours →</span>
+			<a class="first" href={guide}>
+				<b>Be the first.</b>
+				<span>Built something live on Streamgres? One pull request puts it here: a short Markdown file and a screenshot.</span>
+				<span class="btn">Add your demo</span>
 			</a>
 		)}
 	</section>
 </SiteLayout>
 
 <script>
-	const buttons = document.querySelectorAll<HTMLButtonElement>('.chip-btn');
-	const tiles = document.querySelectorAll<HTMLElement>('.c-tile');
+	const buttons = document.querySelectorAll<HTMLButtonElement>('.chips button');
+	const tiles = document.querySelectorAll<HTMLElement>('.tile[data-tags]');
 	buttons.forEach((b) =>
 		b.addEventListener('click', () => {
 			const tag = b.dataset.tag!;

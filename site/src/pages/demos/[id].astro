@@ -26,53 +26,45 @@ const links = [
 ---
 
 <SiteLayout title={`${d.name} · Streamgres demos`} description={d.pitch} current="demos">
-	<nav class="row crumbs mono" aria-label="Breadcrumb"><a href="/demos/">← all demos</a></nav>
+	<section class="sign page-head">
+		<a class="link" href="/demos/">All demos</a>
+		<h1>{d.name}</h1>
+		<p class="lead">{d.pitch}</p>
+	</section>
 
-	<article class="proof">
-		<div class="proof-preview">
+	<article class="demo">
+		<div class="demo-look">
 			<DemoThumb demo={d} eager />
-			<span class="tile-tag mono">{d.tags.join(' · ')}</span>
-			{d.screen && <p class="proof-screen mono"><span>on screen</span>{d.screen}</p>}
+			{d.screen && <p class="demo-screen">{d.screen}</p>}
 		</div>
-		<div class="proof-body">
-			<p class="proof-by mono">
-				by {d.byUrl ? <a href={d.byUrl}>{d.by}</a> : d.by}
-			</p>
-			<h1>{d.name}</h1>
-			<p class="proof-pitch">{d.pitch}</p>
-			<div class="proof-about"><Content /></div>
+		<div class="demo-body">
+			<div class="demo-about"><Content /></div>
+			<p class="by">By {d.byUrl ? <a class="link" href={d.byUrl}>{d.by}</a> : d.by} · {d.tags.join(', ')}</p>
 			{links.length > 0 && (
-				<div class="proof-links">
-					{links.map((l) => <a class={`btn${l.primary ? ' primary' : ''}`} href={l.href}>{l.label}</a>)}
+				<div class="acts">
+					{links.map((l) => <a class:list={['btn', { line: !l.primary }]} href={l.href}>{l.label}</a>)}
 				</div>
 			)}
 			{d.stats && (
-				<dl class="proof-stats">
-					{d.stats.map((st) => (
-						<div><dt>{st.value}</dt><dd>{st.label}</dd></div>
-					))}
+				<dl class="facts">
+					{d.stats.map((st) => <div><dt>{st.value}</dt><dd>{st.label}</dd></div>)}
 				</dl>
 			)}
 			{d.proves && (
-				<ul class="proof-list">
-					{d.proves.map((p) => (
-						<li><b>{p.title}</b><span>{p.body}</span></li>
-					))}
+				<ul class="proves">
+					{d.proves.map((p) => <li><b>{p.title}</b>{p.body}</li>)}
 				</ul>
 			)}
 			{d.sql && (
-				<div class="proof-sql">
-					<p class="mono small muted">The live query, as SQL</p>
-					<pre class="mono"><code>{d.sql.trimEnd()}</code></pre>
+				<div class="case">
+					<p class="case-head"><span>The live query</span></p>
+					<pre tabindex="0"><code>{d.sql.trimEnd()}</code></pre>
 				</div>
 			)}
 		</div>
 	</article>
 
 	{next.id !== demo.id && (
-		<a class="row next-demo" href={`/demos/${next.id}/`}>
-			<span class="mono small muted">next demo</span>
-			<b>{next.data.name} <span>→</span></b>
-		</a>
+		<a class="next-demo" href={`/demos/${next.id}/`}><span>Next demo</span><b>{next.data.name}</b></a>
 	)}
 </SiteLayout>

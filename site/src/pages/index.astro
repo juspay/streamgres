@@ -3,9 +3,9 @@ import { execSync } from 'node:child_process';
 import { getCollection } from 'astro:content';
 import { writeRate } from '../data/write-rate';
 import DemoThumb from '../components/DemoThumb.astro';
-import FontPreload from '../components/FontPreload.astro';
-import '../styles/fonts.css';
-import '../styles/home.css';
+import Flaps from '../components/Flaps.astro';
+import SiteLayout from '../layouts/SiteLayout.astro';
+import { fullRow, mine, openCount, phoneRow, seedTickets } from '../scripts/tickets';
 
 const repo = 'https://github.com/juspay/streamgres';
 
@@ -32,14 +32,22 @@ const commits: Commit[] = (() => {
 const title = 'Streamgres: a live query and sync engine for PostgreSQL';
 const description =
 	'Live SQL results on the PostgreSQL you already run. Streamgres follows every commit and updates only the queries it changes. A Rust crate, or a server for Zero clients.';
-// The latency chart: 0 to 30,000 writes a second across, 0 to 8 ms up.
-const chartX = (writes: number) => Math.round(72 + (518 * writes) / 30000);
-const chartY = (ms: number) => Math.round(210 - 22.5 * ms);
-const line = (key: 'p50' | 'p99') => writeRate.map((p, i) => `${i ? 'L' : 'M'}${chartX(p.writes)} ${chartY(p[key])}`).join(' ');
+const tickets = seedTickets();
+
+// The benchmark board: one row per write rate, its bar as long as its 99th percentile.
 const last = writeRate[writeRate.length - 1];
-const readout = (p: (typeof writeRate)[number]) =>
-	`${p.writes.toLocaleString('en')} writes/s: half within ${p.p50.toFixed(1)} ms, 99% within ${p.p99.toFixed(1)} ms`;
-const rates = writeRate.filter((p) => [4000, 16000, 28000].includes(p.writes));
+const bench = (bar: number) =>
+	writeRate.map((p) => [
+		p.writes.toLocaleString('en').padStart(6),
+		'█'.repeat(Math.max(1, Math.round((p.p99 / last.p99) * bar))),
+		p.p99.toFixed(1).padStart(3),
+	]);
+const benchLabels = writeRate.map((p) => `${p.writes.toLocaleString('en')} writes a second: 99% within ${p.p99.toFixed(1)} milliseconds`);
+const benchCols = (bar: number, gap: number) => [
+	{ n: 6 + gap, name: 'Writes/s' },
+	{ n: bar + gap, bar: true },
+	{ n: 3, name: 'ms', lit: true },
+];
 
 // What replaces the plumbing, one tab each. The Rust lines compile against the published crate.
 const ways = [
@@ -89,126 +97,68 @@ const featured = (await getCollection('demos'))
 	.slice(0, 2);
 ---
 
-<!doctype html>
-<html lang="en">
-	<head>
-		<meta charset="utf-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1" />
-		<title>{title}</title>
-		<meta name="description" content={description} />
-		<meta property="og:title" content={title} />
-		<meta property="og:description" content={description} />
-		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-		<FontPreload />
-	</head>
-	<body>
-		<svg class="symbols" aria-hidden="true">
-			<symbol id="s-open" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6" /></symbol>
-			<symbol id="s-doing" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M8 4.4a3.6 3.6 0 0 1 0 7.2Z" fill="currentColor" /></symbol>
-			<symbol id="s-done" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor" /><path d="m5 8.2 2.1 2.1L11.1 6" fill="none" stroke="#0c0f16" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></symbol>
-			<symbol id="p-1" viewBox="0 0 16 16"><path d="M2 9h3v5H2z" fill="currentColor" /><path d="M6.5 6h3v8h-3zM11 3h3v11h-3z" fill="currentColor" opacity=".28" /></symbol>
-			<symbol id="p-2" viewBox="0 0 16 16"><path d="M2 9h3v5H2zM6.5 6h3v8h-3z" fill="currentColor" /><path d="M11 3h3v11h-3z" fill="currentColor" opacity=".28" /></symbol>
-			<symbol id="p-3" viewBox="0 0 16 16"><path d="M2 9h3v5H2zM6.5 6h3v8h-3zM11 3h3v11h-3z" fill="currentColor" /></symbol>
-			<symbol id="i-inbox" viewBox="0 0 16 16"><path d="M2 9.5 4 3h8l2 6.5V13H2V9.5Zm0 0h3.6l.9 1.5h3l.9-1.5H14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></symbol>
-			<symbol id="i-board" viewBox="0 0 16 16"><path d="M2.5 2.5h3v11h-3zM6.5 2.5h3v7h-3zM10.5 2.5h3v9h-3z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></symbol>
-			<symbol id="i-user" viewBox="0 0 16 16"><circle cx="8" cy="5.4" r="2.7" fill="none" stroke="currentColor" stroke-width="1.3" /><path d="M2.8 13.6c.6-2.7 2.7-4 5.2-4s4.600 1.300 5.200 4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></symbol>
-			<symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.300" fill="none" stroke="currentColor" stroke-width="1.3" /><path d="m10.300 10.300 3.200 3.200" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></symbol>
-		</svg>
-		<canvas id="field" aria-hidden="true"></canvas>
-
-		<header class="top">
-			<a class="brand" href="/" aria-label="Streamgres home">
-				<svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
-					<path d="M13 6h23l8 10h10l-9 38H22l-8-10H4L13 6Zm8 10-4 18h9L16 44h22l4-18h-9l12-10H21Z" fill-rule="evenodd" />
-				</svg>
-				<span>streamgres</span>
-			</a>
-			<nav id="site-nav" aria-label="Site">
-				<a href="/docs/">Docs</a>
-				<a href="/demos/">Demos</a>
-				<a href="/docs/project/benchmarks/">Benchmarks</a>
-				<a href="/docs/project/changelog/">Roadmap</a>
-			</nav>
-			<button class="nav-toggle mono" type="button" aria-controls="site-nav" aria-expanded="false" aria-label="Open site navigation">Menu <span aria-hidden="true">+</span></button>
-			<a class="btn small-btn" href={repo}>GitHub</a>
-		</header>
-
-		<main>
-			<!-- hero: one write, every screen moves -->
-			<section class="hero" id="subscribe" data-glow="0.5 0.6 1.15">
-				<div class="hero-top">
-					<a class="hero-pill" href="https://xyne.ai" target="_blank" rel="noopener"><i class="pip"></i>In production in Xyne Spaces <span aria-hidden="true">↗</span></a>
-					<h1>Your PostgreSQL, <span>live.</span></h1>
-					<p class="hero-line">The live query and sync engine for the database you already run. Write once; every screen that shows the row moves.</p>
-					<div class="ctas">
-						<a class="btn primary" href="/docs/start/library/">Get started</a>
-						<a class="btn" href="/docs/start/server/">Run the server</a>
-					</div>
+<SiteLayout title={title} description={description}>
+	<!-- hero: one write, and only what shows it changes -->
+	<section class="sign hero">
+		<h1>Your PostgreSQL, live.</h1>
+		<div class="hero-under">
+			<p>The live query and sync engine for the database you already run. Change a row, and every screen showing it changes too. Nothing else moves.</p>
+			<div class="acts">
+				<a class="btn" href="/docs/start/library/">Get started</a>
+				<a class="btn line" href="/docs/start/server/">Run the server</a>
+			</div>
+		</div>
+		<div class="boards">
+			<div class="case">
+				<p class="case-head"><span>Every ticket</span><span class="hint">Press a row to change it</span></p>
+				<Flaps
+					id="all"
+					press
+					cols={[{ n: 5, name: 'No.', wide: true }, { n: 20, name: 'Ticket' }, { n: 5, name: 'Owner', wide: true }, { n: 5, name: 'Status', lit: true }, { n: 1, wide: true }, { n: 8, name: 'Changed', wide: true }]}
+					rows={tickets.map(fullRow)}
+				/>
+			</div>
+			<div class="boards-side">
+				<div class="case">
+					<p class="case-head"><span>Maya’s phone</span></p>
+					<Flaps id="phone" cols={[{ n: 14 }, { n: 5, lit: true }]} rows={mine(tickets).map(phoneRow)} />
 				</div>
-				<div class="stage">
-					<div class="scr board-win">
-						<div class="scr-bar"><i></i><i></i><i></i><span>Support</span><em>Click any card to move it</em></div>
-						<aside class="side" aria-hidden="true">
-							<p class="side-team"><b>N</b>Northwind</p>
-							<p><svg class="nav-ic" aria-hidden="true"><use href="#i-search" /></svg>Search</p>
-							<p><svg class="nav-ic" aria-hidden="true"><use href="#i-inbox" /></svg>Inbox</p>
-							<p><svg class="nav-ic" aria-hidden="true"><use href="#i-user" /></svg>My tickets</p>
-							<small>Teams</small>
-							<p class="on"><svg class="nav-ic" aria-hidden="true"><use href="#i-board" /></svg>Support</p>
-							<p><svg class="nav-ic" aria-hidden="true"><use href="#i-board" /></svg>Billing</p>
-							<p><svg class="nav-ic" aria-hidden="true"><use href="#i-board" /></svg>Platform</p>
-						</aside>
-						<div class="board-main">
-							<div class="cols" aria-hidden="true">
-								<span data-status="open"><svg class="st-ic" aria-hidden="true"><use href="#s-open" /></svg>Open <b></b></span>
-								<span data-status="doing"><svg class="st-ic" aria-hidden="true"><use href="#s-doing" /></svg>In progress <b></b></span>
-								<span data-status="done"><svg class="st-ic" aria-hidden="true"><use href="#s-done" /></svg>Done <b></b></span>
-							</div>
-							<div class="board" id="board"></div>
-						</div>
-					</div>
-					<div class="phone" aria-label="Maya's phone">
-						<div class="phone-in">
-							<p class="phone-time" aria-hidden="true"><span>9:41</span><i></i><svg viewBox="0 0 44 12"><path d="M0 8h2.500v4H0zM4 5.500h2.500V12H4zM8 3h2.500v9H8zM12 0h2.500v12H12z" fill="currentColor" /><rect x="21.500" y=".5" width="19" height="11" rx="3.200" fill="none" stroke="currentColor" opacity=".45" /><rect x="23" y="2" width="14" height="8" rx="1.800" fill="currentColor" /><path d="M42 4v4c.8-.3 1.400-1.100 1.400-2S42.800 4.300 42 4Z" fill="currentColor" opacity=".45" /></svg></p>
-							<p class="phone-title">My tickets<span class="who" data-who="maya">MA</span></p>
-							<p class="phone-sec">Assigned to Maya</p>
-							<ul class="phone-rows" id="phone-mine"></ul>
-							<p class="phone-sec">Just changed</p>
-							<ul class="phone-rows" id="phone-recent"></ul>
-						</div>
-					</div>
-					<div class="scr term mono" id="term">
-						<div class="scr-bar"><i></i><i></i><i></i><span>psql</span></div>
-						<div class="term-in">
-							<div id="term-past"></div>
-							<p class="term-line"><b>app=#</b> <span id="term-sql">SELECT 1;</span><u></u></p>
-							<p class="term-out">COMMIT</p>
-						</div>
-					</div>
+				<div class="case tally">
+					<p class="case-head"><span>Open tickets</span></p>
+					<Flaps id="open-count" cols={[{ n: 2, lit: true }]} rows={[[openCount(tickets)]]} />
 				</div>
-				<p class="sr-only" id="hero-said" role="status"></p>
-			</section>
+			</div>
+		</div>
+		<div class="hero-said">
+			<p><code id="hero-sql">UPDATE tickets SET status = 'done' WHERE id = 1836;</code><span id="hero-hit">One write changes only the boards that show it.</span></p>
+			<button type="button" id="hero-pause" hidden>Pause</button>
+			<a href="https://xyne.ai" target="_blank" rel="noopener">In production in Xyne Spaces</a>
+		</div>
+	</section>
 
-			<!-- what it replaces: a file that shrinks to one query as you scroll -->
-			<section class="replaces" id="replaces" data-glow="0.72 0.5 0.85" data-lines="22">
-				<div class="replaces-in">
-					<div class="cut-text">
-						<h2><span class="r-cut">Delete the plumbing.</span> <span class="r-keep">Keep the SQL.</span></h2>
-						<p>Polling, change hints, cache rules and refetches all exist to answer one question: is this result still right? Streamgres keeps it right.</p>
-						<p class="cut-next">Your data stays in PostgreSQL. Add a crate to your Rust service, or run one server beside your database.</p>
-						<p class="cut-stat mono" aria-hidden="true"><b id="cut-count">−22</b><span>lines of plumbing</span><b class="gain" id="way-lines">+5</b><span class="gain">of Streamgres</span></p>
-					</div>
-					<div class="scr editor">
-						<div class="scr-bar"><i></i><i></i><i></i><span id="cut-file">tickets.ts</span><button type="button" class="way-copy" id="way-copy">Copy</button></div>
-						<div class="code mono">
-							<div class="kept-line">SELECT * FROM tickets WHERE team = 3</div>
+	<!-- what it replaces: a file that shrinks to one query as you scroll -->
+	<section class="replaces" id="replaces" data-lines="22">
+		<div class="replaces-in">
+			<div class="cut-text">
+				<h2><span class="r-cut">Delete the plumbing.</span> <span class="r-keep">Keep the SQL.</span></h2>
+				<p>Polling, change hints, cache rules and refetches all exist to answer one question: is this result still right? Streamgres keeps it right.</p>
+				<p class="cut-next">Your data stays in PostgreSQL. Add a crate to your Rust service, or run one server beside your database.</p>
+				<div class="cut-stat" aria-hidden="true">
+					<div><Flaps id="cut-count" cols={[{ n: 3 }]} rows={[['−22']]} /><span>lines of plumbing</span></div>
+					<div class="gain"><Flaps id="way-lines" cols={[{ n: 3, lit: true }]} rows={[[' +5']]} /><span>of Streamgres</span></div>
+				</div>
+			</div>
+			<div class="case editor">
+				<p class="case-head"><span id="cut-file">tickets.ts</span><button type="button" class="way-copy" id="way-copy">Copy</button></p>
+				<div class="code">
+					<div class="kept-line">SELECT * FROM tickets WHERE team = 3</div>
 							<div class="cut" style="--n:4"><span class="ln"><span class="cm">// poll, in case we miss something</span></span><span class="ln"><span class="kw">const</span> timer = setInterval(refetch, <span class="nu">2000</span>);</span><span class="ln">onUnmount(() =&gt; clearInterval(timer));</span><span class="ln"> </span></div>
 							<div class="cut" style="--n:8"><span class="ln"><span class="cm">// wake up when anything changes</span></span><span class="ln"><span class="kw">await</span> db.query(<span class="st">'LISTEN ticket_changes'</span>);</span><span class="ln">db.on(<span class="st">'notification'</span>, <span class="kw">async</span> (msg) =&gt; &#123;</span><span class="ln">  <span class="kw">const</span> &#123; team &#125; = JSON.parse(msg.payload);</span><span class="ln">  <span class="kw">await</span> cache.del(<span class="st">`tickets:$&#123;team&#125;`</span>);</span><span class="ln">  <span class="kw">await</span> refetch(team);</span><span class="ln">&#125;);</span><span class="ln"> </span></div>
 							<div class="cut" style="--n:9"><span class="ln"><span class="cm">// and hope the cache expires in time</span></span><span class="ln"><span class="kw">async</span> <span class="kw">function</span> load(team) &#123;</span><span class="ln">  <span class="kw">const</span> hit = <span class="kw">await</span> cache.get(<span class="st">`tickets:$&#123;team&#125;`</span>);</span><span class="ln">  <span class="kw">if</span> (hit) <span class="kw">return</span> JSON.parse(hit);</span><span class="ln">  <span class="kw">const</span> rows = <span class="kw">await</span> db.query(SQL, [team]);</span><span class="ln">  <span class="kw">await</span> cache.set(<span class="st">`tickets:$&#123;team&#125;`</span>, rows, &#123; ttl: <span class="nu">30</span> &#125;);</span><span class="ln">  <span class="kw">return</span> rows;</span><span class="ln">&#125;</span><span class="ln"> </span></div>
 							<div class="cut" style="--n:5"><span class="ln"><span class="cm">// then tell every open screen</span></span><span class="ln"><span class="kw">for</span> (<span class="kw">const</span> screen <span class="kw">of</span> screens.get(team)) &#123;</span><span class="ln">  screen.send(<span class="kw">await</span> load(team));</span><span class="ln">&#125;</span><span class="ln"> </span></div>
 						</div>
-						<div class="after" id="after">
-							<div class="ways" role="tablist" aria-label="Ways to use Streamgres">
+				<div class="after" id="after">
+					<div class="ways" role="tablist" aria-label="Ways to use Streamgres">
 								{ways.map((w, i) => (
 									<button type="button" role="tab" id={`way-${w.id}`} aria-controls={`way-${w.id}-code`} aria-selected={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1} data-file={w.file}>{w.name}</button>
 								))}
@@ -219,178 +169,84 @@ const featured = (await getCollection('demos'))
 									<p class="way-foot"><span>{w.result}</span><a href={w.href}>{w.guide} <i>→</i></a></p>
 								</div>
 							))}
-							<ul class="result" id="cut-rows"></ul>
-						</div>
-					</div>
+					<p class="case-head result-head"><span>The result, still live</span></p>
+					<Flaps id="cut-rows" class="result" cols={[{ n: 5, wide: true }, { n: 20 }, { n: 5, wide: true }, { n: 5, lit: true }]} rows={tickets.map((t) => fullRow(t).slice(0, 4))} />
 				</div>
-			</section>
+			</div>
+		</div>
+	</section>
 
-			<!-- benchmarks -->
-			<section class="band benchmark" id="measure" data-glow="0.92 0.08 0.5">
-				<div class="benchmark-inner">
-					<header class="benchmark-heading">
-						<div class="benchmark-heading-copy">
-							<p class="eyebrow mono"><span class="pip"></span>Two cores of an Apple M1 Pro</p>
-							<h2 class="route-title">28,000 writes a second,<br /><span>delivered within 7&nbsp;ms</span></h2>
-							<p>99 of 100 changes were in the client that fast after PostgreSQL's commit, for two minutes at a time. Every client's copy matched the database.</p>
-						</div>
-					</header>
-					<div class="benchmark-grid">
-						<div class="bench-panel rate-bench">
-							<div class="bench-panel-head"><h3>Commit to client</h3><span class="mono">ms, by writes per second</span></div>
-							<svg class="bench-chart" viewBox="0 0 620 270" role="img" aria-label="Time from commit to client. At 4,000 writes a second, 99% arrive within 0.7 milliseconds; at 16,000, within 2.8; at 28,000, within 6.9. The median stays under 0.8 milliseconds throughout.">
-								<defs>
-									<linearGradient id="latency-area" x1="0" y1="43" x2="0" y2="210" gradientUnits="userSpaceOnUse">
-										<stop offset="0" stop-color="#ff8a4c" stop-opacity=".24" />
-										<stop offset="1" stop-color="#ff8a4c" stop-opacity="0" />
-									</linearGradient>
-								</defs>
-								<path class="chart-grid" d="M72 210H590 M72 165H590 M72 120H590 M72 75H590 M72 30H590" />
-								<text x="18" y="214">0</text><text x="18" y="169">2</text><text x="18" y="124">4</text><text x="18" y="79">6</text><text x="18" y="34">8</text>
-								<path class="chart-area" d={`${line('p99')} L${chartX(last.writes)} 210 H${chartX(writeRate[0].writes)} Z`} />
-								<path class="chart-line chart-median" d={line('p50')} />
-								<path class="chart-line" d={line('p99')} />
-								{rates.map((p) => (
-									<>
-										<circle class:list={['chart-point', p === last && 'selected']} data-point={p.writes} cx={chartX(p.writes)} cy={chartY(p.p99)} r="7" />
-										<text class="chart-value" x={chartX(p.writes)} y={chartY(p.p99) - 17}>{p.p99.toFixed(1)}</text>
-										<text x={chartX(p.writes)} y="246" text-anchor="middle">{p.writes.toLocaleString('en')}</text>
-									</>
-								))}
-								<text class="chart-name" x="496" y="96" text-anchor="end">99% within</text>
-								<text class="chart-name median" x="496" y="186" text-anchor="end">median</text>
-							</svg>
-							<div class="bench-select" role="group" aria-label="Select writes per second">
-								{rates.map((p) => (
-									<button type="button" data-bench-rate={p.writes} data-readout={readout(p)} aria-pressed={String(p === last)}>{p.writes.toLocaleString('en')}</button>
-								))}
-							</div>
-							<p class="bench-readout mono" id="bench-readout" aria-live="polite">{readout(last)}</p>
-						</div>
-						<div class="bench-panel wire-bench">
-							<div class="bench-panel-head"><h3>One busy channel</h3><span class="mono">100 writes per second</span></div>
-							<div class="wire-lead"><b>2,800</b><span>viewers kept up to date<br />280,000 deliveries / second</span></div>
-							<dl class="wire-stats">
-								<div><dt>commit to client, 99% within</dt><dd>60 ms</dd></div>
-								<div><dt>with one more core</dt><dd>4,800 viewers</dd></div>
-								<div><dt>first 500 rows, new query</dt><dd>3.9 ms</dd></div>
-								<div><dt>first 500 rows, query already live</dt><dd>2.0 ms</dd></div>
-							</dl>
-							<div class="wire-secondary"><b>The limit</b><span>3,200 viewers did not hold on two cores.</span></div>
-						</div>
-					</div>
-					<div class="bench-run">
-						<div class="bench-run-text"><h3>100× the live queries, 4× the routing work</h3><p>Routing a write takes 0.9 µs with 100 live queries and 3.7 µs with 10,000. Single run, Apple M4 Max.</p></div>
-						<div class="bench-run-cmd"><code id="bench-command">cargo run --release --bin bench</code><button class="bench-copy" id="bench-copy" type="button">Copy</button><span id="bench-copy-status" class="sr-only" aria-live="polite"></span></div>
-					</div>
-					<a class="more" href="/docs/project/benchmarks/">Every result, setup and limit <span>→</span></a>
-				</div>
-			</section>
+	<!-- benchmarks -->
+	<section class="night bench" id="measure">
+		<h2>28,000 writes a second, delivered within 7&nbsp;ms.</h2>
+		<p class="lead">99 of 100 changes were in the client that fast after PostgreSQL’s commit, for two minutes at a time, on two cores of an Apple M1 Pro. Half arrived within 0.8&nbsp;ms. Every client’s copy matched the database.</p>
+		<p class="bench-name">Commit to client, 99th percentile</p>
+		<Flaps id="bench-wide" class="only-wide" cols={benchCols(30, 2)} rows={bench(30)} labels={benchLabels} />
+		<Flaps id="bench-small" class="only-small" cols={benchCols(10, 1)} rows={bench(10)} labels={benchLabels} />
+		<dl class="facts">
+			<div><dt>2,800 viewers</dt><dd>of one busy channel, kept up to date at 100 writes a second, 99% within 60 ms. 3,200 did not hold on two cores.</dd></div>
+			<div><dt>4,800 viewers</dt><dd>of the same channel with one more core.</dd></div>
+			<div><dt>2.0 ms</dt><dd>to the first 500 rows of a query that is already live. 3.9 ms when it is new.</dd></div>
+			<div><dt>4× the work</dt><dd>to route a write with 100× the live queries: 0.9 µs with 100, 3.7 µs with 10,000. Single run, Apple M4 Max.</dd></div>
+		</dl>
+		<div class="bench-end">
+			<a class="btn" href="/docs/project/benchmarks/">Every result, setup and limit</a>
+			<p><code id="bench-command">cargo run --release --bin bench</code><button type="button" id="bench-copy">Copy</button></p>
+		</div>
+	</section>
 
-			<!-- built with streamgres -->
-			<section class="showcase" id="demos" data-glow="0.7 0.05 0.5">
-				<header class="row showcase-head">
-					<div class="showcase-head-in">
-						<div>
-							<h2 class="route-title">Built with Streamgres</h2>
-						</div>
-						<a class="more" href="/demos/">All demos <span>→</span></a>
-					</div>
-				</header>
-				<div class="mosaic-wrap">
-					<div class="mosaic">
-						{featured.map((d) => (
-							<a class="tile t-big" href={`/demos/${d.id}/`}><DemoThumb demo={d.data} /><span class="tile-tag mono">{d.data.by.toLowerCase()}</span><span class="tile-meta"><b>{d.data.name}</b><span>{d.data.pitch}</span></span></a>
-						))}
-						<a class="tile t-big t-yours" href="/docs/project/add-a-demo/"><span class="yours-plus" aria-hidden="true">+</span><span class="yours-text"><b>Your project here</b><span>One Markdown file and a screenshot, added by pull request.</span><em>Add your demo</em></span></a>
-					</div>
-				</div>
-			</section>
+	<!-- built with streamgres -->
+	<section class="demos-row" id="demos">
+		<div class="section-head">
+			<h2>Built with Streamgres</h2>
+			<a class="link" href="/demos/">All demos</a>
+		</div>
+		<div class="tiles">
+			{featured.map((d) => (
+				<a class="tile" href={`/demos/${d.id}/`}><DemoThumb demo={d.data} /><b>{d.data.name}</b><span>{d.data.pitch}</span></a>
+			))}
+			<a class="tile yours" href="/docs/project/add-a-demo/"><b>Your project here</b><span>One Markdown file and a screenshot, added by pull request.</span></a>
+		</div>
+	</section>
 
-			<!-- close -->
-			<section class="row open" id="open" data-glow="0.5 0.8 1.1">
-				<div class="open-clean">
-					<h2 class="closing">Built in the open</h2>
-					<p class="open-deck">Apache-2.0. Every change lands as a pull request, reviewed in public.</p>
-					<div class="ctas">
-						<a class="btn primary" href="/docs/start/library/">Add the Rust crate</a>
-						<a class="btn" href="/docs/start/server/">Run the server</a>
-					</div>
-					{commits[0] && (
-						<a class="latest mono" href={`${repo}/commits/main`}>
-							<i class="pip"></i>latest on main · <span>{commits[0].sha}</span> {commits[0].subject}
-						</a>
-					)}
-				</div>
-			</section>
-		</main>
+	<!-- close -->
+	<section class="sign close">
+		<h2>Built in the open.</h2>
+		<p class="lead">Apache-2.0. Every change lands as a pull request, reviewed in public.</p>
+		<div class="acts">
+			<a class="btn" href="/docs/start/library/">Add the Rust crate</a>
+			<a class="btn line" href="/docs/start/server/">Run the server</a>
+		</div>
+		{commits[0] && (
+			<a class="latest" href={`${repo}/commits/main`}>
+				<span>Latest on main</span>
+				<Flaps cols={[{ n: commits[0].sha.length, lit: true }]} rows={[[commits[0].sha]]} />
+				<span>{commits[0].subject}</span>
+			</a>
+		)}
+	</section>
+</SiteLayout>
 
-		<footer class="foot mono small muted">
-			<span>streamgres · Apache-2.0</span>
-			<span><a href="/docs/">docs</a> · <a href="/demos/">demos</a> · <a href={repo}>github</a></span>
-		</footer>
+<script>
+	import { Board, whenSeen } from '../scripts/flaps';
+	import { startHero } from '../scripts/hero';
+	import { startPlumbing } from '../scripts/plumbing';
+	startHero();
+	startPlumbing();
+	for (const id of ['bench-wide', 'bench-small']) {
+		const root = document.getElementById(id)!;
+		const board = new Board(root);
+		whenSeen(root, () => board.fill());
+	}
 
-		<script>
-			import { startField } from '../scripts/field';
-			import { startHero } from '../scripts/hero';
-			import { startPlumbing } from '../scripts/plumbing';
-			import { startPreviews } from '../scripts/previews';
-			startField(matchMedia('(prefers-reduced-motion: reduce)').matches);
-			startHero();
-			startPlumbing();
-			startPreviews();
-
-			const top = document.querySelector<HTMLElement>('.top');
-			const navToggle = document.querySelector<HTMLButtonElement>('.nav-toggle');
-			const siteNav = document.querySelector<HTMLElement>('#site-nav');
-			const closeMenu = () => {
-				top?.removeAttribute('data-menu-open');
-				navToggle?.setAttribute('aria-expanded', 'false');
-				navToggle?.setAttribute('aria-label', 'Open site navigation');
-			};
-			navToggle?.addEventListener('click', () => {
-				const open = navToggle.getAttribute('aria-expanded') !== 'true';
-				navToggle.setAttribute('aria-expanded', String(open));
-				navToggle.setAttribute('aria-label', open ? 'Close site navigation' : 'Open site navigation');
-				top?.toggleAttribute('data-menu-open', open);
-			});
-			siteNav?.querySelectorAll('a').forEach((link) => link.addEventListener('click', closeMenu));
-			document.addEventListener('keydown', (event) => {
-				if (event.key === 'Escape') closeMenu();
-			});
-
-			const benchReadout = document.querySelector<HTMLElement>('#bench-readout');
-			document.querySelectorAll<HTMLButtonElement>('[data-bench-rate]').forEach((button) => {
-				button.addEventListener('click', () => {
-					document.querySelectorAll('[data-bench-rate]').forEach((item) => item.setAttribute('aria-pressed', String(item === button)));
-					document.querySelectorAll('.chart-point').forEach((point) => point.classList.toggle('selected', (point as SVGCircleElement).dataset.point === button.dataset.benchRate));
-					benchReadout!.textContent = button.dataset.readout!;
-				});
-			});
-
-			document.querySelectorAll<HTMLButtonElement>('[data-copy-text]').forEach((button) =>
-				button.addEventListener('click', async (event) => {
-					event.preventDefault();
-					event.stopPropagation();
-					try {
-						await navigator.clipboard.writeText(button.dataset.copyText ?? '');
-						button.textContent = 'Copied';
-					} catch {
-						button.textContent = 'Select to copy';
-					}
-					setTimeout(() => (button.textContent = 'Copy'), 1600);
-				}),
-			);
-
-			document.querySelector<HTMLButtonElement>('#bench-copy')?.addEventListener('click', async () => {
-				const status = document.querySelector<HTMLElement>('#bench-copy-status');
-				try {
-					await navigator.clipboard.writeText(document.querySelector('#bench-command')!.textContent!);
-					status!.textContent = 'Benchmark command copied.';
-				} catch {
-					status!.textContent = 'Select the command above to copy it.';
-				}
-			});
-		</script>
-	</body>
-</html>
+	const copy = document.getElementById('bench-copy')!;
+	copy.addEventListener('click', async () => {
+		try {
+			await navigator.clipboard.writeText(document.getElementById('bench-command')!.textContent!);
+			copy.textContent = 'Copied';
+		} catch {
+			copy.textContent = 'Select to copy';
+		}
+		setTimeout(() => (copy.textContent = 'Copy'), 1600);
+	});
+</script>

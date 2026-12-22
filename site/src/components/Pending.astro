@@ -17,15 +17,13 @@ const { what } = Astro.props;
 	.pending {
 		margin: 1.25rem 0;
 		padding: 0.9rem 1.1rem;
-		border: 1px dashed rgba(255, 138, 76, 0.55);
-		border-radius: 0.6rem;
-		background: rgba(255, 138, 76, 0.05);
+		border: 2px dashed var(--sl-color-gray-3);
+		border-radius: 5px;
 	}
 	.pending-label {
 		margin: 0;
-		color: var(--sl-color-accent);
-		font-family: var(--sl-font-mono, ui-monospace, monospace);
-		font-size: 0.85rem;
+		color: var(--sl-color-white);
+		font-weight: 700;
 	}
 	.pending-what {
 		margin: 0.25rem 0 0;

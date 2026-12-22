@@ -3,12 +3,11 @@
 // to use it, over the live result. Without motion it is a plain diff with the
 // new code underneath.
 
-import { pulse } from './field';
-import { el, flash, icon, LABEL, seedTickets, setStatus, setWho, STATUSES } from './tickets';
+import { Board } from './flaps';
+import { fullRow, next, seedTickets } from './tickets';
 
 const HEADER = 64;
 const DONE = 0.68; // how far through the scroll the new code is written in
-const SHOWN = 5; // tickets in the result
 const between = (value: number, from: number, to: number) => Math.min(1, Math.max(0, (value - from) / (to - from)));
 
 export function startPlumbing() {
@@ -21,7 +20,10 @@ export function startPlumbing() {
 	if (!section || !count || !root || !after || !file || !line) return;
 	const cuts = [...section.querySelectorAll<HTMLElement>('.cut')];
 	const total = Number(section.dataset.lines);
-	const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+	const board = new Board(root);
+	const removed = new Board(count);
+	const added = new Board(document.getElementById('way-lines')!);
+	const digits = (sign: string, n: number) => [(n ? sign + n : '0').padStart(3)];
 	const motion = matchMedia('(prefers-reduced-motion: no-preference) and (min-height: 560px)');
 	let queued = false;
 	let kept = false;
@@ -30,7 +32,7 @@ export function startPlumbing() {
 	const chosen = () => tabs.find((tab) => tab.getAttribute('aria-selected') === 'true')!;
 	const code = () => [...document.getElementById(chosen().getAttribute('aria-controls')!)!.querySelectorAll('.ln')];
 	const name = () => (file.textContent = kept || !motion.matches ? chosen().dataset.file! : 'tickets.ts');
-	const gain = () => (document.getElementById('way-lines')!.textContent = `+${code().filter((l) => l.classList.contains('add')).length}`);
+	const gain = () => added.set(0, digits('+', code().filter((l) => l.classList.contains('add')).length), { spins: 0 });
 	const choose = (tab: HTMLButtonElement) => {
 		for (const t of tabs) {
 			t.setAttribute('aria-selected', String(t === tab));
@@ -46,9 +48,9 @@ export function startPlumbing() {
 			const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[event.key];
 			if (to === undefined) return;
 			event.preventDefault();
-			const next = tabs[(to + tabs.length) % tabs.length];
-			choose(next);
-			next.focus({ preventScroll: true });
+			const target = tabs[(to + tabs.length) % tabs.length];
+			choose(target);
+			target.focus({ preventScroll: true });
 		});
 	});
 	const copy = document.getElementById('way-copy')!;
@@ -90,11 +92,11 @@ export function startPlumbing() {
 			gone += mark / cuts.length;
 		});
 		const lines = Math.round(gone * total);
-		count.textContent = lines ? `−${lines}` : '0';
+		removed.set(0, digits('−', lines), { spins: 0 });
 		const now = p > DONE;
 		if (now === kept) return;
 		kept = now;
-		if (kept) pulse();
+		if (kept) board.fill();
 		// The query that was kept slides to its place in the new code.
 		const place = after.querySelector<HTMLElement>('.way:not([hidden]) .same');
 		const slide = place ? place.getBoundingClientRect().top - line.getBoundingClientRect().top : 0;
@@ -114,7 +116,7 @@ export function startPlumbing() {
 			section.classList.remove('kept');
 			kept = false;
 			name();
-			count.textContent = `−${total}`;
+			removed.set(0, digits('−', total), { spins: 0 });
 			cuts.forEach((cut) => {
 				cut.style.removeProperty('--mark');
 				cut.style.removeProperty('--fold');
@@ -129,30 +131,14 @@ export function startPlumbing() {
 	addEventListener('resize', queue);
 
 	// The result, and one ticket changing in it while it is the only thing left.
-	const tickets = seedTickets().slice(0, SHOWN);
-	const rows = tickets.map((t) => {
-		const row = el('li', '');
-		const status = el('span', 'res-status');
-		status.append(icon('st-ic', 's-open'), el('span', ''));
-		row.append(el('span', 'num', `SUP-${t.id}`), el('b', '', t.title), el('span', 'tag', t.area), status, el('span', 'who'));
-		row.querySelector('.tag')!.setAttribute('data-area', t.area);
-		setWho(row, t.who);
-		root.append(row);
-		return row;
-	});
-	const paint = (i: number) => {
-		setStatus(rows[i], tickets[i].status);
-		rows[i].querySelector('.res-status span')!.textContent = LABEL[tickets[i].status];
-	};
-	tickets.forEach((_, i) => paint(i));
-	if (reduced) return;
+	const tickets = seedTickets();
 	let turn = 0;
 	setInterval(() => {
 		if (!kept || document.hidden) return;
-		turn = (turn + 2) % tickets.length;
+		turn = (turn + 3) % tickets.length;
 		const t = tickets[turn];
-		t.status = STATUSES[(STATUSES.indexOf(t.status) + 1) % 3];
-		paint(turn);
-		flash(rows[turn]);
-	}, 1500);
+		t.status = next(t.status);
+		t.changed = new Date().toTimeString().slice(0, 8);
+		board.set(turn, fullRow(t));
+	}, 2200);
 }

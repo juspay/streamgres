@@ -2,6 +2,7 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { satteri } from '@astrojs/markdown-satteri';
+import { boardCode } from './src/plugins/board-code.mjs';
 import { cellBullets } from './src/plugins/cell-bullets.mjs';
 
 const repo = 'https://github.com/juspay/streamgres';
@@ -11,7 +12,7 @@ export default defineConfig({
 	integrations: [
 		starlight({
 			title: 'streamgres',
-			logo: { dark: './src/assets/mark.svg', light: './src/assets/mark-light.svg' },
+			logo: { src: './src/assets/mark.svg', alt: '' },
 			description:
 				'An open-source live query and sync engine for PostgreSQL, written in Rust. Subscribe to a query and receive only the rows that change.',
 			social: [{ icon: 'github', label: 'GitHub', href: repo }],
@@ -19,18 +20,22 @@ export default defineConfig({
 			lastUpdated: true,
 			customCss: ['./src/styles/fonts.css', './src/styles/theme.css'],
 			expressiveCode: {
+				themes: [boardCode],
 				styleOverrides: {
-					borderRadius: '0.7rem',
-					borderColor: 'var(--code-line)',
+					borderRadius: '5px',
+					borderWidth: '0px',
 					codeBackground: 'var(--code-bg)',
+					focusBorder: '#ffd000',
 					frames: {
-						editorTabBarBackground: 'var(--code-bar)',
+						editorTabBarBackground: 'var(--code-bg)',
 						editorActiveTabBackground: 'var(--code-bg)',
-						editorActiveTabIndicatorTopColor: 'var(--sl-color-accent)',
+						editorActiveTabForeground: '#b9b7af',
+						editorActiveTabIndicatorTopColor: 'transparent',
 						terminalBackground: 'var(--code-bg)',
-						terminalTitlebarBackground: 'var(--code-bar)',
-						terminalTitlebarBorderBottomColor: 'var(--code-line)',
-						terminalTitlebarDotsOpacity: '0.35',
+						terminalTitlebarBackground: 'var(--code-bg)',
+						terminalTitlebarForeground: '#b9b7af',
+						terminalTitlebarBorderBottomColor: 'transparent',
+						terminalTitlebarDotsOpacity: '0',
 						frameBoxShadowCssValue: 'none',
 					},
 				},

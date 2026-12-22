@@ -40,8 +40,8 @@ const cols = lanes.length;
 	.seq {
 		margin: 1.5rem 0;
 		padding: 1.25rem 1rem 1rem;
-		border: 1px solid var(--sl-color-gray-5);
-		border-radius: 0.75rem;
+		border: 2px solid var(--sl-color-gray-5);
+		border-radius: 5px;
 		overflow-x: auto;
 	}
 	.seq-grid {
@@ -55,12 +55,12 @@ const cols = lanes.length;
 		grid-row: 1;
 		justify-self: center;
 		padding: 0.35rem 0.7rem;
-		border: 1px solid var(--sl-color-gray-4);
-		border-radius: 0.5rem;
-		font-family: var(--sl-font-mono, ui-monospace, monospace);
-		font-size: 0.75rem;
+		border-radius: 3px;
+		font-size: 0.85rem;
+		font-weight: 600;
 		text-align: center;
-		background: var(--sl-color-bg);
+		background: #ffd000;
+		color: #111110;
 		z-index: 1;
 	}
 	.seq-line {
@@ -78,7 +78,7 @@ const cols = lanes.length;
 	}
 	.seq-label {
 		display: inline-block;
-		font-size: 0.8rem;
+		font-size: 0.875rem;
 		line-height: 1.35;
 		background: var(--sl-color-bg);
 		padding: 0 0.35rem;
@@ -89,7 +89,7 @@ const cols = lanes.length;
 		width: 1.15rem;
 		height: 1.15rem;
 		margin-right: 0.35rem;
-		border-radius: 50%;
+		border-radius: 2px;
 		background: var(--sl-color-accent);
 		color: var(--sl-color-black);
 		font-size: 0.68rem;
@@ -97,7 +97,7 @@ const cols = lanes.length;
 	.seq-arrow {
 		position: relative;
 		display: block;
-		height: 1px;
+		height: 2px;
 		margin-top: 0.3rem;
 		background: var(--sl-color-accent);
 	}
