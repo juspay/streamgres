@@ -9,7 +9,7 @@ const RING = 1500;
 const REACH = 150; // how far the pointer lights
 const SOFT = 90; // how far the dimming behind text takes to fade
 const TEXT =
-	'.hero-line, .cut-text, .route-intro, .fan, .benchmark-heading-copy, .benchmark-comparison, .bench-bottom, .split-text, .sec-head, .choices, .answers h2, .showcase-head-in, .open-deck, .latest';
+	'.hero-line, .cut-text, .benchmark-heading-copy, .showcase-head-in, .open-deck, .latest';
 let rings: number[] = [];
 
 export const pulse = () => void rings.push(performance.now());
