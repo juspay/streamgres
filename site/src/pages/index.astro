@@ -169,10 +169,10 @@ const featured = (await getCollection('demos'))
 			<section class="row sec-row" id="route" data-glow="0.92 0.05 0.5">
 				<header class="route-intro">
 					<div>
-						<p class="eyebrow mono"><span class="pip"></span>01 · COST FOLLOWS MATCHES</p>
-						<h2 class="route-title">One commit.<br /><span>Only matching queries move.</span></h2>
+						<p class="eyebrow mono"><span class="pip"></span>Cost follows matches</p>
+						<h2 class="route-title">A write reaches only<br /><span>the queries it changes</span></h2>
 					</div>
-					<p class="route-summary">Make a write and follow its delta. Unaffected subscriptions stay untouched.</p>
+					<p class="route-summary">Make a write and watch which of the eight live queries light up. The rest do no work.</p>
 				</header>
 			</section>
 			<section class="band router-band" aria-label="Commits routed to matching subscriptions">
@@ -219,8 +219,8 @@ const featured = (await getCollection('demos'))
 				<div class="benchmark-inner">
 					<header class="benchmark-heading">
 						<div class="benchmark-heading-copy">
-							<p class="eyebrow mono"><span class="pip"></span>single runs on one Apple M4 Max</p>
-							<h2 class="route-title">100× the queries.<br /><span>4× the work.</span></h2>
+							<p class="eyebrow mono"><span class="pip"></span>Single runs on one Apple M4 Max</p>
+							<h2 class="route-title">100× the queries,<br /><span>4× the work</span></h2>
 							<p>Going from 100 live queries to 10,000 takes routing a write from 0.9 to 3.7 microseconds. It checks the conditions it touches, not every query.</p>
 						</div>
 					</header>
@@ -268,7 +268,7 @@ const featured = (await getCollection('demos'))
 						<a class="more" href="/docs/project/benchmarks/#an-open-benchmark-for-sync-engines">Follow the method <span>→</span></a>
 					</div>
 					<div class="bench-bottom">
-						<div class="bench-run"><div><span class="mono small muted">RUN THE ROUTING BENCHMARK</span><code id="bench-command">cargo run --release --bin bench</code></div><button class="bench-copy" id="bench-copy" type="button">Copy command</button><span id="bench-copy-status" class="sr-only" aria-live="polite"></span></div>
+						<div class="bench-run"><div><span class="mono small muted">Run the routing benchmark</span><code id="bench-command">cargo run --release --bin bench</code></div><button class="bench-copy" id="bench-copy" type="button">Copy command</button><span id="bench-copy-status" class="sr-only" aria-live="polite"></span></div>
 					</div>
 				</div>
 			</section>
@@ -285,8 +285,8 @@ const featured = (await getCollection('demos'))
 					<div class="qc-log mono" id="win-log"></div>
 				</div>
 				<div class="split-text">
-					<p class="eyebrow mono"><span class="pip"></span>02 · EXACT</p>
-					<h2 class="route-title split-title">Close a ticket.<br /><span>Watch it refill.</span></h2>
+					<p class="eyebrow mono"><span class="pip"></span>Exact results</p>
+					<h2 class="route-title split-title">Close a ticket and<br /><span>the next moves up</span></h2>
 					<p>
 						The query keeps the five newest open tickets. Close one and the next moves up from the buffer
 						Streamgres keeps, with no database read. Only when the buffer runs dry does it go back to
@@ -303,21 +303,21 @@ const featured = (await getCollection('demos'))
 			<!-- 05 use -->
 			<section class="row use" id="use" data-glow="0.2 1.05 0.5">
 				<header class="sec-head">
-					<p class="eyebrow mono"><span class="pip"></span>03 · NOTHING TO MIGRATE</p>
-					<p class="statement">Your data stays put. <span>Same database, same schema, same writes. Add a crate, or run one server beside it.</span></p>
+					<p class="eyebrow mono"><span class="pip"></span>Nothing to migrate</p>
+					<p class="statement">Your data stays where it is. <span>Add a crate to your service, or run one server beside your database.</span></p>
 				</header>
 				<div class="switcher">
 					<div class="choices" role="tablist" aria-label="Ways to use Streamgres">
 						<button id="use-rust-tab" role="tab" class="choice" aria-selected="true" aria-controls="use-rust-panel" tabindex="0" data-pane="rust">
-							<span class="mono small muted">RUST LIBRARY · v0.1.2</span>
+							<span class="mono small muted">Rust library, v0.1.2</span>
 							<span class="choice-t">Cache reads in Rust</span>
 						</button>
 						<button id="use-server-tab" role="tab" class="choice" aria-selected="false" aria-controls="use-server-panel" tabindex="-1" data-pane="server">
-							<span class="mono small muted">SERVER</span>
+							<span class="mono small muted">Server</span>
 							<span class="choice-t">Run the server</span>
 						</button>
 						<button id="use-zero-tab" role="tab" class="choice" aria-selected="false" aria-controls="use-zero-panel" tabindex="-1" data-pane="zero">
-							<span class="mono small muted">CLIENTS</span>
+							<span class="mono small muted">Clients</span>
 							<span class="choice-t">Connect Zero clients</span>
 						</button>
 					</div>
@@ -364,35 +364,35 @@ curl http://localhost:4848/health</code></pre>
 
 			<!-- straight answers -->
 			<section class="row answers" id="questions" data-glow="0.88 0.06 0.5">
-				<h2 class="route-title">Straight answers.<br /><span>Before you go to production.</span></h2>
+				<h2 class="route-title">What to know<br /><span>before production</span></h2>
 				<div class="answer-grid">
 					<a href="/docs/server/postgres/">
 						<span class="q">What does it need?</span>
-						<b>Read access and replication.</b>
+						<b>Read access and replication</b>
 						<p>The server also needs a superuser at startup, to create its publication and schema triggers.</p>
 						<span class="qf mono"><code>wal_level = logical</code><span>PostgreSQL setup <i>→</i></span></span>
 					</a>
 					<a href="/docs/server/postgres/#replication-slots">
 						<span class="q">Can it hurt my primary?</span>
-						<b>It can hold WAL. Cap it.</b>
+						<b>It can hold WAL, so cap it</b>
 						<p>PostgreSQL keeps log for Streamgres while it is behind or down. Set a limit, or read from a replica.</p>
 						<span class="qf mono"><code>max_slot_wal_keep_size</code><span>Replication slots <i>→</i></span></span>
 					</a>
 					<a href="/docs/concepts/consistency/#when-something-fails">
 						<span class="q">What if the server restarts?</span>
-						<b>Clients sync again.</b>
+						<b>Clients sync again</b>
 						<p>They download their data afresh, and lose any writes not yet sent. Everything committed is safe in PostgreSQL.</p>
 						<span class="qf mono"><span>When something fails <i>→</i></span></span>
 					</a>
 					<a href="/docs/concepts/limits/">
 						<span class="q">What if a query won’t work?</span>
-						<b>You get a clear no.</b>
+						<b>You get a clear no</b>
 						<p>Streamgres refuses it by name, with the reason. The rest of your app keeps running.</p>
 						<span class="qf mono"><span>Every limit <i>→</i></span></span>
 					</a>
 					<a href="/docs/build/architecture/#who-may-see-and-change-what">
 						<span class="q">Who controls access?</span>
-						<b>Your code does.</b>
+						<b>Your code does</b>
 						<p>Your service picks the SQL, or your app server scopes each query to its user.</p>
 						<span class="qf mono"><span>Permissions <i>→</i></span></span>
 					</a>
@@ -404,8 +404,7 @@ curl http://localhost:4848/health</code></pre>
 				<header class="row showcase-head">
 					<div class="showcase-head-in">
 						<div>
-							<p class="eyebrow mono"><span class="pip"></span>BUILT WITH STREAMGRES</p>
-							<h2 class="route-title">Built with Streamgres.<br /><span>Yours could be next.</span></h2>
+							<h2 class="route-title">Built with Streamgres</h2>
 						</div>
 						<a class="more" href="/demos/">All demos <span>→</span></a>
 					</div>

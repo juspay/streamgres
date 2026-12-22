@@ -28,7 +28,7 @@ const cells = [
 ---
 
 <section class="live-counters" data-src={url ?? ''}>
-	<p class="lc-head"><span class="lc-dot"></span><span class="lc-workload">{url ? 'connecting…' : 'a running server'}</span></p>
+	<p class="lc-head"><span class="lc-dot"></span><span class="lc-workload">{url ? 'connecting…' : 'A running server'}</span></p>
 	<dl>
 		{cells.map((c) => (
 			<div>
@@ -81,10 +81,8 @@ const cells = [
 		gap: 0.5rem;
 		margin: 0 0 0.75rem;
 		font-family: var(--sl-font-mono, ui-monospace, monospace);
-		font-size: 0.75rem;
+		font-size: 0.85rem;
 		color: var(--sl-color-gray-3);
-		text-transform: uppercase;
-		letter-spacing: 0.06em;
 	}
 	.lc-dot {
 		width: 0.5rem;
@@ -110,7 +108,7 @@ const cells = [
 		padding: 0;
 		font-size: 1.6rem;
 		font-weight: 500;
-		color: #ff8a4c;
+		color: var(--sl-color-accent);
 		font-variant-numeric: tabular-nums;
 	}
 	.live-counters dl > div > dd {

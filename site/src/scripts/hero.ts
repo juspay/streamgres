@@ -58,7 +58,6 @@ export function startHero() {
 		}
 		return () => {
 			const found = query();
-			root.style.setProperty('--n', String(found.length));
 			for (const t of tickets) {
 				const row = rows.get(t.id)!;
 				const at = found.indexOf(t);

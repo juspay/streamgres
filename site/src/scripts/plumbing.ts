@@ -27,11 +27,15 @@ export function startPlumbing() {
 		const p = between(HEADER - box.top, 0, box.height - (innerHeight - HEADER));
 		const share = 0.76 / cuts.length;
 		let gone = 0;
+		let up = 0; // lines folded away above this block
 		cuts.forEach((cut, i) => {
 			const from = 0.05 + i * share;
 			const mark = between(p, from, from + share * 0.5);
 			cut.style.setProperty('--mark', mark.toFixed(3));
-			cut.style.setProperty('--fold', between(p, from + share * 0.55, from + share).toFixed(3));
+			const fold = between(p, from + share * 0.55, from + share);
+			cut.style.setProperty('--fold', fold.toFixed(3));
+			cut.style.setProperty('--up', up.toFixed(3));
+			up += fold * cut.childElementCount;
 			gone += mark / cuts.length;
 		});
 		const lines = Math.round(gone * total);
@@ -54,6 +58,7 @@ export function startPlumbing() {
 			cuts.forEach((cut) => {
 				cut.style.removeProperty('--mark');
 				cut.style.removeProperty('--fold');
+				cut.style.removeProperty('--up');
 			});
 		}
 		draw();

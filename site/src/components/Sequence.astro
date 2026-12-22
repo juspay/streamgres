@@ -90,8 +90,8 @@ const cols = lanes.length;
 		height: 1.15rem;
 		margin-right: 0.35rem;
 		border-radius: 50%;
-		background: #ff8a4c;
-		color: #08101f;
+		background: var(--sl-color-accent);
+		color: var(--sl-color-black);
 		font-size: 0.68rem;
 	}
 	.seq-arrow {
@@ -99,7 +99,7 @@ const cols = lanes.length;
 		display: block;
 		height: 1px;
 		margin-top: 0.3rem;
-		background: #ff8a4c;
+		background: var(--sl-color-accent);
 	}
 	.seq-arrow::after {
 		content: '';
@@ -109,12 +109,12 @@ const cols = lanes.length;
 	}
 	.right .seq-arrow::after {
 		right: -1px;
-		border-left: 7px solid #ff8a4c;
+		border-left: 7px solid var(--sl-color-accent);
 		border-right: 0;
 	}
 	.left .seq-arrow::after {
 		left: -1px;
-		border-right: 7px solid #ff8a4c;
+		border-right: 7px solid var(--sl-color-accent);
 		border-left: 0;
 	}
 	.seq-note {

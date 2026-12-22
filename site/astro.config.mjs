@@ -1,20 +1,40 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
+import { satteri } from '@astrojs/markdown-satteri';
+import { cellBullets } from './src/plugins/cell-bullets.mjs';
 
 const repo = 'https://github.com/juspay/streamgres';
 
 export default defineConfig({
+	markdown: { processor: satteri({ hastPlugins: [cellBullets] }) },
 	integrations: [
 		starlight({
 			title: 'streamgres',
-			logo: { src: './src/assets/mark.svg' },
+			logo: { dark: './src/assets/mark.svg', light: './src/assets/mark-light.svg' },
 			description:
 				'Live queries over PostgreSQL. Subscribe to SQL and receive every change to the result, maintained incrementally.',
 			social: [{ icon: 'github', label: 'GitHub', href: repo }],
 			editLink: { baseUrl: `${repo}/edit/main/site/` },
 			lastUpdated: true,
 			customCss: ['./src/styles/theme.css'],
+			expressiveCode: {
+				styleOverrides: {
+					borderRadius: '0.7rem',
+					borderColor: 'var(--code-line)',
+					codeBackground: 'var(--code-bg)',
+					frames: {
+						editorTabBarBackground: 'var(--code-bar)',
+						editorActiveTabBackground: 'var(--code-bg)',
+						editorActiveTabIndicatorTopColor: 'var(--sl-color-accent)',
+						terminalBackground: 'var(--code-bg)',
+						terminalTitlebarBackground: 'var(--code-bar)',
+						terminalTitlebarBorderBottomColor: 'var(--code-line)',
+						terminalTitlebarDotsOpacity: '0.35',
+						frameBoxShadowCssValue: 'none',
+					},
+				},
+			},
 			components: {
 				SocialIcons: './src/components/SocialIcons.astro',
 			},
