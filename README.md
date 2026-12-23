@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/banner.svg" alt="Streamgres: your data, live. One UPDATE moves flight 214 to another gate, and only the three boards showing it change." width="100%">
+  <img src="docs/images/banner.svg" alt="Streamgres: your data, live." width="100%">
 </p>
 
 <p align="center">
@@ -23,17 +23,13 @@ It works with the PostgreSQL you already have, and it runs in production in [Xyn
 
 ## One write, only the screens that need it
 
-A support desk has these queries open. Someone closes a high-priority ticket:
+An airport has four live queries open, and flight 214 moves to another gate:
 
-```sql
-UPDATE tickets SET status = 'closed' WHERE id = 1842;
-```
+<p align="center">
+  <img src="docs/images/one-write.svg" alt="One UPDATE moves flight 214 from gate B7 to B3. The departures board, the passenger's phone and gate B7 change. Gate C2 stays the same." width="100%">
+</p>
 
-| Open on a screen | What arrives |
-| --- | --- |
-| `WHERE team_id = 3 AND status = 'open'` | Ticket 1842 is removed |
-| `WHERE priority = 'high' AND status = 'closed'` | Ticket 1842 is added |
-| `WHERE team_id = 9` | Nothing |
+The departures board, the passenger's phone and gate B7 change. Gate C2 isn't showing that flight, so nothing is sent to it.
 
 ## What you get
 
@@ -82,16 +78,16 @@ Give it a few seconds to start, then add a table and publish its changes:
 
 ```bash
 docker exec -i streamgres-pg psql -U postgres <<'SQL'
-CREATE TABLE tickets (id bigint PRIMARY KEY, team_id bigint, status text);
-INSERT INTO tickets VALUES (1, 3, 'open'), (2, 9, 'open');
-CREATE PUBLICATION streamgres FOR TABLE tickets;
+CREATE TABLE flights (id bigint PRIMARY KEY, city text, gate text);
+INSERT INTO flights VALUES (214, 'Oslo', 'B7'), (219, 'Lima', 'C2');
+CREATE PUBLICATION streamgres FOR TABLE flights;
 SQL
 ```
 
 **2. Create a project:**
 
 ```bash
-cargo new live-tickets && cd live-tickets
+cargo new live-flights && cd live-flights
 cargo add streamgres@0.1.2
 cargo add tokio --features full
 ```
@@ -107,11 +103,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sg = Streamgres::start(Config::new(url)).await?;
 
     for _ in std::io::stdin().lines() {
-        let query = Sql::new("SELECT status FROM tickets WHERE id = $1").bind(1i64);
+        let query = Sql::new("SELECT gate FROM flights WHERE id = $1").bind(214i64);
         let (rows, trace) = sg.load_live(query).with_trace().await;
         for row in rows?.iter() {
-            let status = std::str::from_utf8(row.bytes(0).unwrap_or_default())?;
-            println!("{status}, from {:?}", trace.served);
+            let gate = std::str::from_utf8(row.bytes(0).unwrap_or_default())?;
+            println!("gate {gate}, from {:?}", trace.served);
         }
     }
     sg.shutdown().await;
@@ -119,16 +115,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-**4. Run it** with `cargo run` and press Enter twice. Then close the ticket from a second terminal, and press Enter again:
+**4. Run it** with `cargo run` and press Enter twice. Then move the flight from a second terminal, and press Enter again:
 
 ```bash
-docker exec streamgres-pg psql -U postgres -c "UPDATE tickets SET status = 'closed' WHERE id = 1"
+docker exec streamgres-pg psql -U postgres -c "UPDATE flights SET gate = 'B3' WHERE id = 214"
 ```
 
 ```text
-open, from Postgres
-open, from Memory
-closed, from Memory
+gate B7, from Postgres
+gate B7, from Memory
+gate B3, from Memory
 ```
 
 Only the first read asked PostgreSQL. The change reached memory by itself. Version 0.1.2 has no callback for changes: your code reads when it needs the answer. To push changes to screens, use the server.
