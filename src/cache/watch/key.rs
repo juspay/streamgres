@@ -156,7 +156,7 @@ fn encode_value(value: &Value, depth: usize, out: &mut Vec<u8>) -> Result<(), St
         Value::Int(int) => tagged(out, INT, &int.to_be_bytes()),
         Value::Float(float) => tagged(out, FLOAT, &canonical(*float).to_bits().to_be_bytes()),
         Value::String(text) => sized(out, STRING, text.as_bytes())?,
-        Value::Numeric(numeric) => sized(out, NUMERIC, numeric.to_string().as_bytes())?,
+        Value::Numeric(numeric) => sized(out, NUMERIC, plain(&numeric.to_string()).as_bytes())?,
         Value::Timestamp(at) => tagged(out, TIMESTAMP, &at.0.to_be_bytes()),
         Value::Day(day) => tagged(out, DAY, &day.0.to_be_bytes()),
         Value::Time(time) => tagged(out, TIME, &time.0.to_be_bytes()),
@@ -174,6 +174,15 @@ fn canonical(float: f64) -> f64 {
         f64::NAN
     } else {
         float
+    }
+}
+
+/// One encoding for numerics Postgres holds equal, which may be written with more zeros after the point.
+fn plain(numeric: &str) -> &str {
+    if numeric.contains('.') {
+        numeric.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        numeric
     }
 }
 

@@ -245,21 +245,26 @@ async fn a_dropped_listener_keeps_running_until_stopped_and_errors_do_not_stop_i
 
     let client = admin(&dsn).await;
     for value in ["x", "y"] {
+        // Counted before the write, whose event may arrive before the write returns.
+        let want = events.load(Ordering::SeqCst) + 1;
         client
             .batch_execute(&format!(
                 "UPDATE {schema}.items SET name = '{value}' WHERE id = 1"
             ))
             .await
             .expect("update");
-        let want = events.load(Ordering::SeqCst) + 1;
         until("a dropped listener still runs", || {
             events.load(Ordering::SeqCst) >= want
         })
         .await;
     }
+    // An error is counted just after its handler returns.
+    until("both errors are counted", || {
+        lib.status().watches[0].subscriptions[0].errors >= 2
+    })
+    .await;
     let status = lib.status();
     let subscription = &status.watches[0].subscriptions[0];
-    assert!(subscription.errors >= 2, "{subscription:?}");
     assert_eq!(subscription.state, SubscriptionState::Running);
 
     handle.stop();

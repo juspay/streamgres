@@ -17,6 +17,16 @@ fn trailing_projection_expressions_are_refused() {
 }
 
 #[test]
+fn unquoted_names_are_read_in_lower_case_and_quoted_ones_as_written() {
+    let written = parse("SELECT ID, A.Code FROM Orders A WHERE a.Id = 1", &[]).unwrap();
+    let lower = parse("SELECT id, a.code FROM orders a WHERE a.id = 1", &[]).unwrap();
+    assert_eq!(written.query, lower.query);
+    for sql in [r#"SELECT "ID" FROM orders"#, r#"SELECT id FROM "Orders""#] {
+        assert!(parse(sql, &[]).is_err(), "{sql}");
+    }
+}
+
+#[test]
 fn aliases_self_joins_composite_keys_and_post_filters_are_planned() {
     let sql = "SELECT a.id, b.id FROM orders a LEFT JOIN orders b ON b.id=a.id AND a.code=b.code WHERE b.id IS NULL ORDER BY b.id LIMIT 2 OFFSET 1";
     let select = parse(sql, &[]).unwrap();

@@ -11,7 +11,8 @@ use tokio::sync::watch;
 use super::Changes;
 use super::event::Event;
 use super::status::{SubscriptionState, SubscriptionStatus};
-use crate::cache::Error;
+use crate::cache::api::deadline;
+use crate::cache::{Error, Op};
 
 /// The most stopped or failed listeners `status()` remembers, the oldest forgotten first.
 const ENDED_MAX: usize = 64;
@@ -55,13 +56,15 @@ impl Listener {
     }
 
     /// Waits for the handler to end: `Ok` when it stopped or Streamgres shut down, the error when its stream failed or it panicked; never call it from the handler itself.
-    pub async fn stopped(&self) -> Result<(), Error> {
-        let mut done = self.shared.done.subscribe();
-        match done.wait_for(Option::is_some).await {
-            Ok(outcome) => outcome.clone().unwrap_or(Ok(())),
-            // The runtime went away with the task, which has then ended.
-            Err(_) => Ok(()),
-        }
+    pub fn stopped(&self) -> Op<'_, Result<(), Error>> {
+        Op::new(async move {
+            let mut done = self.shared.done.subscribe();
+            match done.wait_for(Option::is_some).await {
+                Ok(outcome) => outcome.clone().unwrap_or(Ok(())),
+                // The runtime went away with the task, which has then ended.
+                Err(_) => Ok(()),
+            }
+        })
     }
 }
 
@@ -99,7 +102,7 @@ impl Listeners {
         for listener in &running {
             listener.stop.send_replace(true);
         }
-        let deadline = tokio::time::Instant::now() + wait;
+        let deadline = deadline(wait);
         for listener in &running {
             let mut done = listener.done.subscribe();
             let ended = tokio::time::timeout_at(deadline, done.wait_for(Option::is_some)).await;

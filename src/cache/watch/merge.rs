@@ -37,8 +37,8 @@ impl Net {
 pub(crate) fn merge(earlier: Net, later: Net) -> Option<Net> {
     assert!(earlier.at() <= later.at(), "changes merge in commit order");
     match (earlier, later) {
-        // An entry keeps the commit it entered at, carrying the newest row.
-        (Net::Entered { at, .. }, Net::Changed { new, .. }) => Some(Net::Entered { at, new }),
+        // An entry moves to the newest row's commit, so one key and commit never name two different rows.
+        (Net::Entered { .. }, Net::Changed { at, new, .. }) => Some(Net::Entered { at, new }),
         (Net::Entered { .. }, Net::Left { .. }) => None,
         (Net::Changed { old, .. }, Net::Changed { at, new, .. }) => changed(at, old, new),
         (Net::Changed { old, .. }, Net::Left { at, .. }) => Some(Net::Left { at, old }),

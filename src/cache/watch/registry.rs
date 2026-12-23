@@ -1,6 +1,6 @@
 //! The Watches the cache keeps, one per statement and binds, each with its last exact view and its subscribers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,7 @@ use crate::cache::rows::{self, CachedColumn};
 use crate::cache::state::{Fill, Shared};
 use crate::cache::{Bind, CatalogVersion, Error, Refusal, Ttl};
 use crate::compose::{self, Tables};
-use crate::model::{DbTable, Position};
+use crate::model::{DbTable, MultiTableReadQuery, Position};
 use crate::parser::{Projection, Select};
 
 /// The most Watches kept at once, each a statement with its binds; one past it is refused.
@@ -247,6 +247,8 @@ impl Registry {
         for watch in self.watches.values_mut() {
             watch.entry = None;
             watch.resync = true;
+            // A drop on the engine before says nothing about how long this one has failed to keep the query.
+            watch.renewing = None;
         }
     }
 }
@@ -288,18 +290,32 @@ pub(crate) fn advance(shared: &Shared) {
         .iter()
         .filter_map(|name| registry.watches.remove(name))
         .collect();
-    let bytes = registry.bytes();
-    drop(registry);
     if ended.is_empty() && renewed.is_empty() && !published {
         return;
     }
+    // The registry stays locked, so no Watch of an ended one's query is added between the look and the release.
+    release(shared, &registry, &ended, &renewed);
+    drop(registry);
+}
+
+/// Lets go of the queries of `ended` Watches that no other Watch reads, and holds on to the `renewed` ones.
+fn release(shared: &Shared, registry: &Registry, ended: &[Watch], renewed: &[MultiTableReadQuery]) {
+    // Statements that differ only in what they return share one query, so an ended Watch may leave others on it.
+    let still: HashSet<&MultiTableReadQuery> = if ended.is_empty() {
+        HashSet::new()
+    } else {
+        let watches = registry.watches.values();
+        watches.map(|watch| &watch.select.query).collect()
+    };
     let now = shared.now();
     let mut state = shared.write();
-    state.set_watched_bytes(bytes);
+    state.set_watched_bytes(registry.bytes());
     for watch in ended {
-        state.unwatch(&watch.select.query, now);
+        if !still.contains(&watch.select.query) {
+            state.unwatch(&watch.select.query, now);
+        }
     }
-    for query in &renewed {
+    for query in renewed {
         state.watch(query);
     }
 }
@@ -441,7 +457,11 @@ fn publish(watch: &mut Watch, next: Next) {
             inbox.to = next.position;
             inbox.txns += 1;
             inbox.resync |= watch.resync;
-            inbox.oldest.get_or_insert_with(Instant::now);
+            // Changes that cancelled out leave nothing pending, so nothing is waiting.
+            inbox.oldest = match inbox.pending.is_empty() {
+                true => None,
+                false => inbox.oldest.or_else(|| Some(Instant::now())),
+            };
             drop(inbox);
             subscriber.wake.notify_one();
         }
@@ -503,7 +523,7 @@ fn build(
         let values = all.first().cloned().expect("a count has one row");
         return watch
             .view
-            .counted(columns, values, at)
+            .counted(columns, values, compose::window(1, select), at)
             .map_err(Built::Failed);
     }
     let (projected, columns) = rows::projected_columns(select, table_list)
@@ -647,3 +667,7 @@ fn join(
     assert!(watch.subscribers.len() <= SUBSCRIBERS_MAX);
     Ok(Some(subscriber))
 }
+
+#[cfg(test)]
+#[path = "registry_tests.rs"]
+mod tests;

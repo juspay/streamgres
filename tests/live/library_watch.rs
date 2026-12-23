@@ -524,3 +524,21 @@ async fn applying_every_event_reproduces_the_query_under_random_writes() {
     lib.shutdown().await;
     clean(&dsn, "watch_sim").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_change_and_next_wait_on_a_thread_without_a_runtime() {
+    let Some(dsn) = dsn() else { return };
+    let table =
+        "CREATE TABLE watch_wait.t (id bigint PRIMARY KEY); INSERT INTO watch_wait.t VALUES (1);";
+    prepare(&dsn, "watch_wait", table).await;
+    let lib = start(&dsn, "watch_wait").await;
+    let watching = lib.clone();
+    let event = std::thread::spawn(move || {
+        let ids = watching.on_change(Sql::new("SELECT id FROM watch_wait.t"));
+        ids.wait().expect("watch").next().wait()
+    });
+    let event = event.join().expect("no panic").expect("open");
+    assert_eq!(event.expect("no error").changes().len(), 1);
+    lib.shutdown().await;
+    clean(&dsn, "watch_wait").await;
+}

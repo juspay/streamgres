@@ -269,3 +269,31 @@ fn a_settling_entry_applies_its_changes_once_they_pass_the_row_limit() {
     assert_eq!(held(&state, id), vec![1, 2, 3, 4]);
     assert!(matches!(state.entries[&id].fill, Fill::Settling(_, None)));
 }
+
+/// Changes held back count towards the memory limits, and are applied early rather than kept past them.
+#[test]
+fn changes_held_back_while_settling_are_weighed() {
+    let config = CacheConfig::default();
+    let shared = Shared::new(config.clone(), scripted());
+    let mut state = shared.write();
+    let (id, _) = state.add_entry(query(1), 8, 0, Ttl::Forever, "".into(), Arc::from([]));
+    let sub = SubId(id);
+    state.entries.get_mut(&id).unwrap().sub = Some(sub);
+    state.by_sub.insert(sub, id);
+    let row = [change(sub, 1, true)];
+    state.apply(&row, &config, &shared.counters);
+    state.absorb(Notice::Hydrated(vec![sub]), &config, &shared.counters);
+    let settled = state.bytes;
+    state.absorb(Notice::Unsettled(vec![sub]), &config, &shared.counters);
+    state.apply(&row, &config, &shared.counters);
+    let once = state.bytes - settled;
+    assert!(once > 0, "a change held back weighs something");
+
+    let tight = CacheConfig {
+        max_entry_bytes: settled + once,
+        ..config
+    };
+    state.apply(&row, &tight, &shared.counters);
+    assert!(matches!(state.entries[&id].fill, Fill::Settling(_, None)));
+    assert_eq!((state.bytes, state.entries[&id].bytes), (settled, settled));
+}
