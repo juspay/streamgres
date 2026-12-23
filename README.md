@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/banner.svg" alt="Streamgres: your data, live." width="100%">
+  <img src="docs/images/streamgres.svg" alt="Streamgres" width="100%">
 </p>
 
 <p align="center">
