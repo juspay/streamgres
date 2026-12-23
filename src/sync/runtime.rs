@@ -33,6 +33,7 @@ use std::fmt;
 
 use crate::ivm::{
     Delta, Engine, Fetch, FetchId, SchemaChange, complete_image, evaluate, order_rows,
+    order_unknown,
 };
 use crate::model::frame::SharedRow;
 use crate::model::{
@@ -414,9 +415,10 @@ impl<E: Engine> Runtime<E> {
         let mut rows: Vec<Option<(DataFrameKey, DataFrameRow)>> =
             rows.into_iter().map(Some).collect();
         let beyond = |image: &DataFrameRow| {
-            worst_read.as_ref().is_some_and(|worst| {
-                order_rows(&query.order_by, image, worst) == std::cmp::Ordering::Greater
-            })
+            !order_unknown(&query.order_by, image)
+                && worst_read.as_ref().is_some_and(|worst| {
+                    order_rows(&query.order_by, image, worst) == std::cmp::Ordering::Greater
+                })
         };
         for delivered in &self.recent {
             if delivered.at <= at || delivered.write.table() != table {

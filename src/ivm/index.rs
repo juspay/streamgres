@@ -33,14 +33,16 @@
 //! ever shared between tables), under which this module can stay as it is
 //! per shard.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::columns::{ColumnIndex, CondRef};
 use super::predicate::evaluate;
 use super::stats::IvmStats;
-use crate::model::{ColumnName, Condition, Disjunct, IdMap, RowData, SubId, Value, Where};
+use crate::model::{
+    ColumnName, ComparisonOperator, Condition, Disjunct, IdMap, RowData, SubId, Value, Where,
+};
 
 /// Shared handle to one disjunct's counting state; cloned under every
 /// condition key the disjunct contains.
@@ -50,6 +52,8 @@ type SharedCounter = Rc<RefCell<DisjunctCounter>>;
 ///
 /// - `size`: number of distinct conditions in the disjunct; the counter
 ///   fires when `satisfied` reaches it.
+/// - `needed`: what `satisfied` must reach instead for a partial row, the
+///   [`ShapeGroup`]'s.
 /// - `epoch`: the write that `satisfied` belongs to. A stale counter is
 ///   reset the first time the current write touches it, so no per-write
 ///   sweep is needed.
@@ -58,9 +62,56 @@ type SharedCounter = Rc<RefCell<DisjunctCounter>>;
 ///   shape; all of them are impacted when the counter fires.
 struct DisjunctCounter {
     size: usize,
+    needed: Rc<Cell<usize>>,
     epoch: u64,
     satisfied: usize,
     subscribers: Vec<SubId>,
+}
+
+/// The column of each condition of a disjunct, in the disjunct's order, and
+/// whether the condition is `IS NULL`: what tells whether a row whose
+/// columns are not all known might satisfy it ([`conditions_needed`]).
+type Shape = Vec<(ColumnName, bool)>;
+
+/// The [`Shape`] of `disjunct`.
+fn shape_of(disjunct: &Disjunct) -> Shape {
+    disjunct
+        .conditions
+        .iter()
+        .map(|condition| {
+            let is_null = condition.comparison_operator == ComparisonOperator::IS;
+            (condition.column.clone(), is_null)
+        })
+        .collect()
+}
+
+/// How many conditions of `shape` the columns `row` has must satisfy for
+/// the whole row to maybe satisfy them all: those on columns the change
+/// feed left out are unknown and not counted. An `IS NULL` on such a column
+/// is false, since only a value that is there is left out, so no count is
+/// enough (`usize::MAX`).
+fn conditions_needed(shape: &Shape, row: &RowData) -> usize {
+    let mut needed = 0;
+    for (column, is_null) in shape {
+        match (column.unknown_in(row), is_null) {
+            (false, _) => needed += 1,
+            (true, false) => {}
+            (true, true) => return usize::MAX,
+        }
+    }
+    needed
+}
+
+/// The disjuncts of one [`Shape`].
+///
+/// - `needed`: for the partial row being routed, how many satisfied
+///   conditions fire a disjunct of this shape ([`conditions_needed`]);
+///   shared with the counters, set once per partial row.
+/// - `counters`: the shared counter of each disjunct.
+#[derive(Default)]
+struct ShapeGroup {
+    needed: Rc<Cell<usize>>,
+    counters: HashMap<Disjunct, SharedCounter>,
 }
 
 /// One indexed condition: the shared handle it is filed under in its
@@ -77,7 +128,7 @@ struct Linked {
 ///   containing it, plus the handle the column index files it under.
 /// - `columns`: column → the value index over that column's conditions;
 ///   the probe path of a write.
-/// - `by_disjunct`: [`Disjunct`] (as produced by
+/// - `by_disjunct`: per [`Shape`], [`Disjunct`] (as produced by
 ///   [`crate::model::Where::to_dnf`], its conditions carried inside) → its
 ///   shared counter, so an identical disjunct registered again reuses the
 ///   counter instead of duplicating it. Disjuncts are canonical
@@ -103,7 +154,7 @@ pub(super) struct TableIndex {
     /// name, so a probe computes their values from the row
     /// ([`ColumnName::of`]) after the row's own columns are probed.
     composite: Vec<ColumnName>,
-    by_disjunct: HashMap<Disjunct, SharedCounter>,
+    by_disjunct: HashMap<Shape, ShapeGroup>,
     unconditional: Vec<SubId>,
     boundaries: IdMap<SubId, Where>,
     by_subscriber: IdMap<SubId, Vec<Disjunct>>,
@@ -140,7 +191,8 @@ impl TableIndex {
             }
             return 0;
         }
-        if let Some(existing) = self.by_disjunct.get(&disjunct) {
+        let same_shape = self.by_disjunct.entry(shape_of(&disjunct)).or_default();
+        if let Some(existing) = same_shape.counters.get(&disjunct) {
             let mut counter = existing.borrow_mut();
             if !counter.subscribers.contains(&subscriber) {
                 counter.subscribers.push(subscriber);
@@ -157,10 +209,14 @@ impl TableIndex {
             .push(disjunct.clone());
         let counter = Rc::new(RefCell::new(DisjunctCounter {
             size: disjunct.conditions.len(),
+            needed: same_shape.needed.clone(),
             epoch: 0,
             satisfied: 0,
             subscribers: vec![subscriber],
         }));
+        same_shape
+            .counters
+            .insert(disjunct.clone(), Rc::clone(&counter));
         let mut links = 0;
         for condition in &disjunct.conditions {
             if !self.by_condition.contains_key(condition) {
@@ -179,8 +235,26 @@ impl TableIndex {
                 links += 1;
             }
         }
-        self.by_disjunct.insert(disjunct, counter);
         links
+    }
+
+    /// The counter of `disjunct`.
+    fn counter(&self, disjunct: &Disjunct) -> Option<&SharedCounter> {
+        self.by_disjunct
+            .get(&shape_of(disjunct))?
+            .counters
+            .get(disjunct)
+    }
+
+    /// Forget the counter of `disjunct`, returning it.
+    fn remove_counter(&mut self, disjunct: &Disjunct) -> Option<SharedCounter> {
+        let shape = shape_of(disjunct);
+        let same_shape = self.by_disjunct.get_mut(&shape)?;
+        let dead = same_shape.counters.remove(disjunct);
+        if same_shape.counters.is_empty() {
+            self.by_disjunct.remove(&shape);
+        }
+        dead
     }
 
     /// Drop `dead`'s link from `condition`; a condition no counter needs
@@ -225,7 +299,7 @@ impl TableIndex {
                 self.by_subscriber.remove(&subscriber);
             }
         }
-        let Some(shared) = self.by_disjunct.get(disjunct) else {
+        let Some(shared) = self.counter(disjunct) else {
             return;
         };
         shared
@@ -235,7 +309,7 @@ impl TableIndex {
         if !shared.borrow().subscribers.is_empty() {
             return;
         }
-        let Some(dead) = self.by_disjunct.remove(disjunct) else {
+        let Some(dead) = self.remove_counter(disjunct) else {
             return;
         };
         for condition in &disjunct.conditions {
@@ -331,7 +405,7 @@ impl TableIndex {
         self.boundaries.remove(&subscriber);
         let mut dead_disjuncts: Vec<Disjunct> = Vec::new();
         for disjunct in self.by_subscriber.remove(&subscriber).unwrap_or_default() {
-            let Some(counter) = self.by_disjunct.get(&disjunct) else {
+            let Some(counter) = self.counter(&disjunct) else {
                 continue;
             };
             let mut counter = counter.borrow_mut();
@@ -343,7 +417,7 @@ impl TableIndex {
             }
         }
         for disjunct in &dead_disjuncts {
-            let Some(dead) = self.by_disjunct.remove(disjunct) else {
+            let Some(dead) = self.remove_counter(disjunct) else {
                 continue;
             };
             for condition in &disjunct.conditions {
@@ -365,7 +439,9 @@ impl TableIndex {
     /// key's), which yields exactly the conditions the value satisfies
     /// (each at most once); every one bumps the shared counters of the disjuncts
     /// containing it, and a counter reaching its size fires all of its
-    /// subscribers. `epoch` must be a
+    /// subscribers. For a partial image a disjunct also fires when all that
+    /// is missing is its conditions on columns the feed left out: the whole
+    /// row might satisfy them. `epoch` must be a
     /// fresh, monotonically increased write number — it is what lazily
     /// invalidates counts left over from earlier writes. Unconditional
     /// subscribers are always included. Fired candidates are then filtered
@@ -393,6 +469,18 @@ impl TableIndex {
                 index.candidates(&value, &mut candidates);
             }
         }
+        if row.is_partial() {
+            for (shape, group) in &self.by_disjunct {
+                let needed = conditions_needed(shape, row);
+                group.needed.set(needed);
+                if needed == 0 {
+                    for counter in group.counters.values() {
+                        stats.disjuncts_fired += 1;
+                        fired.extend(counter.borrow().subscribers.iter().copied());
+                    }
+                }
+            }
+        }
         for candidate in candidates {
             stats.conditions_evaluated += 1;
             stats.index_hits += 1;
@@ -407,7 +495,11 @@ impl TableIndex {
                 }
                 counter.satisfied += 1;
                 stats.disjunct_increments += 1;
-                if counter.satisfied == counter.size {
+                let needed = match row.is_partial() {
+                    true => counter.needed.get(),
+                    false => counter.size,
+                };
+                if counter.satisfied == needed {
                     stats.disjuncts_fired += 1;
                     fired.extend(counter.subscribers.iter().copied());
                 }

@@ -131,7 +131,7 @@ pub use multi::{MultiTableIVM, MultiTableUpdate};
 pub use predicate::{eval_condition, evaluate, evaluate_with};
 pub use stats::IvmStats;
 pub use update::{Audience, Delta, QueryPart, Subs, Target};
-pub use window::{PAGE_FIRST_BATCH, PAGE_ROUNDS, PageSpec, order_cmp, order_rows};
+pub use window::{PAGE_FIRST_BATCH, PAGE_ROUNDS, PageSpec, order_cmp, order_rows, order_unknown};
 
 /// The most rows one batch of a page reads when no other limit is set:
 /// the same number the server's `STREAMGRES_ROW_LIMIT` defaults to.
@@ -366,13 +366,12 @@ impl SingleTableIVM {
             .map(|row| row.data.clone());
         let completed = complete_image(write_query.new_row_image(), old_data.as_ref());
         let row_image = completed.as_ref().or(write_query.new_row_image());
-        let unconformed = row_image;
         let conformed = row_image.and_then(|image| self.conform(&table, image));
         let row_image = conformed.as_ref().or(row_image);
         let impacts = self.analyze(&table, &key, row_image);
         if old_data.is_none()
             && !impacts.is_empty()
-            && unconformed.is_some_and(|image| image.data.is_partial())
+            && row_image.is_some_and(|image| image.data.is_partial())
         {
             let entering: Vec<SubId> = impacts.iter().map(|impact| impact.sub).collect();
             self.read_row(&table, &key, &entering);

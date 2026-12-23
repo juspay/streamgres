@@ -6,11 +6,11 @@
 //! and the held index store compact ids ([`crate::model::SubId`],
 //! [`crate::model::frame::RowId`]) and are always changed together.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::predicate::evaluate;
-use super::window::Window;
+use super::window::{Window, order_unknown};
 use super::{Fetch, FetchId, FetchKind, SingleTableIVM, SingleTableUpdate, window};
 use crate::model::{
     ColumnName, ComparisonOperator, Condition, DataFrameKey, DataFrameOperation, DataFrameRow,
@@ -95,11 +95,11 @@ impl SingleTableIVM {
     /// already being read joins that read. No subscriptions, no read.
     pub(super) fn read_row(&mut self, table: &TableName, key: &DataFrameKey, subs: &[SubId]) {
         let mut readers: Vec<SubId> = Vec::new();
+        let mut seen: HashSet<SubId> = HashSet::new();
         for sub in subs {
-            for reader in self.query_group(*sub) {
-                if !readers.contains(&reader) {
-                    readers.push(reader);
-                }
+            if !seen.contains(sub) {
+                let twins = self.query_group(*sub);
+                readers.extend(twins.into_iter().filter(|twin| seen.insert(*twin)));
             }
         }
         let Some(&first) = readers.first() else {
@@ -108,7 +108,8 @@ impl SingleTableIVM {
         match self.rows_out.get(&(table.clone(), key.clone())) {
             Some(&id) => {
                 let waiting = self.readers.entry(id).or_default();
-                readers.retain(|reader| !waiting.contains(reader));
+                let joined: HashSet<SubId> = waiting.iter().copied().collect();
+                readers.retain(|reader| !joined.contains(reader));
                 waiting.extend(readers.iter().copied());
             }
             None => {
@@ -276,7 +277,8 @@ impl SingleTableIVM {
     /// rows only when the window admits them — then tracked in the window,
     /// as candidates of a page unless a page read whole is taking its
     /// snapshot, and the window told what the read covered (a lookup or a
-    /// row read covers nothing new). Returns the `Add`s.
+    /// row read covers nothing new). A partial row somebody holds lands as
+    /// the frame's whole image of it. Returns the `Add`s.
     fn land_rows(
         &mut self,
         sub: SubId,
@@ -292,7 +294,15 @@ impl SingleTableIVM {
         let mut updates = Vec::new();
         let mut landed: Vec<(Vec<Value>, DataFrameKey)> = Vec::new();
         for (key, row) in rows {
+            let whole = self
+                .frames
+                .get(&table)
+                .filter(|_| row.data.is_partial())
+                .and_then(|frame| frame.get(key))
+                .map(|held| held.data.clone());
+            let row = whole.as_ref().unwrap_or(row);
             let beyond = lookup
+                && !order_unknown(&query.order_by, row)
                 && self
                     .windows
                     .get(&sub)
@@ -357,9 +367,8 @@ impl SingleTableIVM {
     /// window.
     ///
     /// A partial row (a write since the read's snapshot brought it in
-    /// with columns the feed left out) is never adopted: a held row is
-    /// tagged with the frame's whole image, and one nobody holds that the
-    /// filter admits is read again for `sub`
+    /// with columns the feed left out, and that nobody holds) is never
+    /// adopted: one the filter admits is read again for `sub`
     /// ([`SingleTableIVM::read_row`]), which waits on it.
     fn land_row(
         &mut self,
@@ -369,28 +378,18 @@ impl SingleTableIVM {
         key: &DataFrameKey,
         row: &DataFrameRow,
     ) -> Option<(SingleTableUpdate, DataFrameRow)> {
-        let partial = row.data.is_partial();
-        if partial
-            && self
-                .frames
-                .get(table)
-                .is_none_or(|frame| frame.get(key).is_none())
-        {
+        if row.data.is_partial() {
             if evaluate(filter, &row.data, &mut 0) {
                 self.read_row(table, key, &[sub]);
             }
             return None;
         }
-        let conformed = if partial {
-            None
-        } else {
-            self.conform(table, row)
-        };
+        let conformed = self.conform(table, row);
         let row = conformed.as_ref().unwrap_or(row);
         let frame = self.frames.entry(table.clone()).or_default();
         let (id, shared) = frame.entry(key, || row.clone());
         debug_assert!(
-            partial || shared.data == *row,
+            shared.data == *row,
             "a read brought up to the engine's position agrees with the frame"
         );
         if shared.held_by(sub) {
