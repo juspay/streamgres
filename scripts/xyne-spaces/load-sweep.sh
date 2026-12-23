@@ -21,7 +21,7 @@
 # are released before the next starts and no run inherits the last one's
 # fan-out.
 #
-#   LINUX_BIN=/path/to/linux/server CPUS="2 4 8" scripts/load-sweep.sh
+#   LINUX_BIN=/path/to/linux/server CPUS="2 4 8" scripts/xyne-spaces/load-sweep.sh
 #
 # Environment: LINUX_BIN (required for the pinned runs), CPUS ("2 4 8"),
 # NATIVE (1 to include a native run, default 1), NATIVE_BIN, PORT (4849),
@@ -33,7 +33,7 @@
 # rows in each), CAP_SECONDS (12), SECONDS_PER_RATE (20), USERS, WRITERS, THREADS, PG_DSN,
 # QUERY_URL, MUTATE_URL, E2E_WS, OUT_DIR (results/sweep).
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 CPUS=${CPUS:-"2 4 8"}
 NATIVE=${NATIVE:-1}
@@ -68,7 +68,7 @@ run() {
   local out="$OUT_DIR/$label.json"
   echo "-- $label"
   # shellcheck disable=SC2086
-  node scripts/load-protocol.mjs --gateway "$ws" $sampler --label "$label" --out "$out" --quiet \
+  node scripts/xyne-spaces/load-protocol.mjs --gateway "$ws" $sampler --label "$label" --out "$out" --quiet \
     --users "$USERS" --writers "$WRITERS" --threads "$THREADS" --channels "$CHANNELS" --tps "$TPS" "$@" 2>&1 |
     grep -E "hydrated|steady:|channel fan-out|dropped connections|server stages" || true
 }

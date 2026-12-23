@@ -1441,7 +1441,7 @@ fn main() {
     if wanted("join") {
         left_join();
     }
-    if wanted("xyne") {
+    if wanted("production") {
         production_query_workload();
     }
     if wanted("toast") {
@@ -1477,7 +1477,7 @@ fn bench_database(dsn: &str) -> bool {
 
 /// Whether scenario `name` runs: every scenario unless
 /// `STREAMGRES_BENCH_ONLY` names some (comma-separated: `routing`,
-/// `twins`, `release`, `window`, `join`, `xyne`, `toast`, `postgres`).
+/// `twins`, `release`, `window`, `join`, `production`, `toast`, `postgres`).
 fn wanted(name: &str) -> bool {
     std::env::var("STREAMGRES_BENCH_ONLY")
         .map(|only| only.split(',').any(|scenario| scenario.trim() == name))
@@ -2076,7 +2076,7 @@ fn postgres(dsn: &str) {
     );
 }
 
-/// A full row image of the xyne table `table`: every declared column,
+/// A full row image of the production workload's table `table`: every declared column,
 /// `pairs` where given, `NULL` elsewhere, with its key.
 fn xy_row(table: &str, pairs: &[(&str, Value)]) -> (DataFrameKey, DataFrameRow) {
     let mut data: HashMap<ColumnName, Value> = workload::columns(table)
@@ -2090,7 +2090,7 @@ fn xy_row(table: &str, pairs: &[(&str, Value)]) -> (DataFrameKey, DataFrameRow) 
     (key, DataFrameRow::from(data))
 }
 
-/// An INSERT of one xyne row.
+/// An INSERT of one production workload row.
 fn xy_insert(table: &str, pairs: &[(&str, Value)]) -> WriteQuery {
     let (pkey_value, record) = xy_row(table, pairs);
     WriteQuery::INSERT(InsertQuery {
@@ -2100,7 +2100,7 @@ fn xy_insert(table: &str, pairs: &[(&str, Value)]) -> WriteQuery {
     })
 }
 
-/// An UPDATE carrying one xyne row's full image.
+/// An UPDATE carrying one production workload row's full image.
 fn xy_update(table: &str, pairs: &[(&str, Value)]) -> WriteQuery {
     let (pkey_value, record) = xy_row(table, pairs);
     WriteQuery::UPDATE(UpdateQuery {
@@ -2110,7 +2110,7 @@ fn xy_update(table: &str, pairs: &[(&str, Value)]) -> WriteQuery {
     })
 }
 
-/// A DELETE of one xyne row by its string id.
+/// A DELETE of one production workload row by its string id.
 fn xy_delete(table: &str, id: &str) -> WriteQuery {
     WriteQuery::DELETE(DeleteQuery {
         table: table.into(),
@@ -2118,7 +2118,7 @@ fn xy_delete(table: &str, id: &str) -> WriteQuery {
     })
 }
 
-/// A single-table query on a xyne table, ordered by its key, unbounded.
+/// A single-table query on a production workload table, ordered by its key, unbounded.
 fn xy_query(table: &str, filter: Where) -> SingleTableReadQuery {
     SingleTableReadQuery::new(
         table,
@@ -2134,7 +2134,7 @@ fn xy_left(table: &str, name: &str, sub: MultiTableReadQuery) -> Join {
     Join::left(sub, rel.source, rel.dest)
 }
 
-/// The INNER edge (driven from the sub) of the xyne relationship `name`
+/// The INNER edge (driven from the sub) of the production workload's relationship `name`
 /// of `table` to `sub`.
 fn xy_inner(table: &str, name: &str, sub: MultiTableReadQuery) -> Join {
     let rel = workload::rel(table, name);

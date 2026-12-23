@@ -227,7 +227,10 @@ STREAMGRES_PG_DSN=postgresql://postgres@localhost:5432/streamgres cargo test --t
 - `smoke.mjs` drives the server with a scripted client and stands in for the
   application server's query endpoint, so nothing else is needed. CI runs it
   against the built image.
-- `load-protocol.mjs` and `load-smoke.mjs` are load generators.
+- `load-smoke.mjs` is a load generator.
+- `xyne-spaces/` holds the end-to-end check, the protocol load generator and
+  the load sweeps that run against a local Xyne Spaces backend (its
+  database, its app id `xyne` and its dev users).
 
 ### Using the engine as a library
 

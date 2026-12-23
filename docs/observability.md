@@ -259,7 +259,7 @@ increase(streamgres_connections_total{event="refused"}[5m]) > 0
 
 ## 6. What it costs, measured
 
-### Locally (Apple M4 Max, the server over the wire, `scripts/load-sweep.sh`)
+### Locally (Apple M4 Max, the server over the wire, `scripts/xyne-spaces/load-sweep.sh`)
 
 The same sweep as the paper's table of 2026-09-18 (200 protocol
 clients holding the chat screen's queries, rows committed straight into
