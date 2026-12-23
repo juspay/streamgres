@@ -1159,3 +1159,135 @@ fn a_commit_names_the_read_its_window_shares() {
         );
     });
 }
+
+/// Tells each read apart, so a test lands them in the order it wants.
+struct Stepped {
+    inner: MemoryStorage,
+    gates: std::cell::RefCell<Vec<Rc<tokio::sync::Notify>>>,
+    held: std::cell::Cell<bool>,
+}
+
+impl Storage for Stepped {
+    /// The inner read, once its own gate is opened.
+    async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError> {
+        if self.held.get() {
+            let gate = Rc::new(tokio::sync::Notify::new());
+            self.gates.borrow_mut().push(gate.clone());
+            gate.notified().await;
+        }
+        self.inner.select(query).await
+    }
+
+    /// [`MemoryStorage::advance`].
+    fn advance(&self, feed: Lsn) {
+        self.inner.advance(feed)
+    }
+
+    /// [`MemoryStorage::floor`].
+    fn floor(&self) -> Lsn {
+        self.inner.floor()
+    }
+
+    /// [`MemoryStorage::absorb`].
+    fn absorb(&self, write: &WriteQuery, at: Lsn) {
+        self.inner.absorb(write, at)
+    }
+}
+
+/// A window drained while two reads are out asks for its refill only once both land: the first landing names the second read, so what waited on the first waits for the refill too.
+#[test]
+fn a_landing_names_the_read_a_due_refill_waits_for() {
+    block_on(async {
+        let ticket = |id: i64, status: &str| {
+            row_of(
+                "tickets",
+                id,
+                &[
+                    ("status", Value::from(status)),
+                    ("body", Value::from("big")),
+                ],
+            )
+        };
+        let partial = |id: i64| {
+            WriteQuery::UPDATE(UpdateQuery {
+                table: TableName::from("tickets"),
+                pkey_value: DataFrameKey::new(pkey(id)),
+                record: DataFrameRow::partial([
+                    ("id", Value::Int(id)),
+                    ("status", Value::from("OPEN")),
+                ]),
+            })
+        };
+        let inner = MemoryStorage::new();
+        for id in 10..30 {
+            inner.apply(&ticket(id, "OPEN"));
+        }
+        for id in [1, 2] {
+            inner.apply(&ticket(id, "DONE"));
+        }
+        let storage = Rc::new(Stepped {
+            inner,
+            gates: Default::default(),
+            held: std::cell::Cell::new(false),
+        });
+        let (commands, mut events) = start(storage.clone());
+        let query = MultiTableReadQuery::single(SingleTableReadQuery::new(
+            "tickets",
+            Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+            OrderBy::new("id", Order::ASC),
+            3,
+        ));
+        commands
+            .send(Command::Register {
+                sink: 0,
+                query,
+                token: 1,
+            })
+            .await
+            .expect("send");
+        drain(&mut events).await;
+
+        storage.held.set(true);
+        let mut writes = vec![partial(1), partial(2)];
+        writes.extend((10..16).map(|id| {
+            WriteQuery::DELETE(DeleteQuery {
+                table: TableName::from("tickets"),
+                pkey_value: DataFrameKey::new(pkey(id)),
+            })
+        }));
+        for (at, write) in writes.into_iter().enumerate() {
+            commands
+                .send(Command::Transaction(Transaction::new(
+                    vec![write],
+                    Lsn(100 + at as u64),
+                )))
+                .await
+                .expect("send");
+        }
+        let named = reads_named(&drain(&mut events).await);
+        assert_eq!(named.len(), 2, "two row reads and no refill, got {named:?}");
+
+        let mut chain = Vec::new();
+        for gate in 0..2 {
+            let gate = storage.gates.borrow()[gate].clone();
+            gate.notify_one();
+            for event in drain(&mut events).await {
+                if let Event::Landed { closed, opened, .. } = event {
+                    chain.push((closed, opened));
+                }
+            }
+        }
+        assert_eq!(chain[0].0, Some(named[0].0));
+        assert_eq!(
+            chain[0].1,
+            vec![named[1].clone()],
+            "it goes on to the second"
+        );
+        assert_eq!(chain[1].0, Some(named[1].0));
+        assert_eq!(
+            chain[1].1.len(),
+            1,
+            "which starts the refill, got {chain:?}"
+        );
+    });
+}

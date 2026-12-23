@@ -164,7 +164,10 @@ impl Transaction {
 ///   finished with it. A consumer serves once the position covers the
 ///   floor. With several consumers, one already serving hears only the
 ///   commits with deltas, watched writes or opened reads for it.
-///   `opened` lists the reads its rows wait on, new or already out, each later closed by a `Landed`.
+///   `opened` lists the reads its rows wait on, new or already out, each
+///   later closed by a `Landed`; `touched` the reads out for a query it
+///   changed, whose rows will build on this commit's. `at` is where its
+///   writes are.
 /// - `Hydrated`: subscriptions whose first rows have all arrived (every
 ///   part of their tree is live), each named once.
 /// - `Capped`: a page of the subscription stopped reaching past the rows
@@ -186,6 +189,8 @@ pub enum Event {
         updates: Vec<Delta>,
         closed: Option<FetchId>,
         opened: Vec<Opened>,
+        touched: Vec<Opened>,
+        seen: Lsn,
     },
     Refused {
         sub: SubId,
@@ -198,7 +203,9 @@ pub enum Event {
         watched: Vec<WriteQuery>,
         received: Instant,
         routed: Instant,
+        at: Lsn,
         opened: Vec<Opened>,
+        touched: Vec<Opened>,
     },
     Hydrated(Vec<SubId>),
     Capped {
@@ -214,6 +221,46 @@ pub enum Event {
 /// A read a commit's rows wait on, and the subscriptions waiting on it.
 pub type Opened = (FetchId, Vec<SubId>);
 
+/// A read a commit's rows wait on, still out.
+///
+/// - `sinks`: the sinks told of it.
+/// - `from`: the commit it was first told for; its rows may show writes past that.
+struct OpenRead {
+    sinks: Vec<usize>,
+    from: Lsn,
+}
+
+/// What one sink is told of the reads a step opened, joined or touched.
+#[derive(Default)]
+struct Told {
+    opened: Vec<Opened>,
+    touched: Vec<Opened>,
+}
+
+/// Name read `id` for `subs`, each to its own sink in the list `of` picks.
+fn tell(
+    told: &mut [Told],
+    of: fn(&mut Told) -> &mut Vec<Opened>,
+    owners: &IdMap<SubId, usize>,
+    read: &mut OpenRead,
+    id: FetchId,
+    subs: impl IntoIterator<Item = SubId>,
+) {
+    for sub in subs {
+        let Some(&sink) = owners.get(&sub) else {
+            continue;
+        };
+        let list = of(&mut told[sink]);
+        match list.last_mut() {
+            Some((last, subs)) if *last == id => subs.push(sub),
+            _ => list.push((id, vec![sub])),
+        }
+        if !read.sinks.contains(&sink) {
+            read.sinks.push(sink);
+        }
+    }
+}
+
 /// How a step ended: what its deltas travel inside of.
 enum Outcome {
     Registered {
@@ -223,9 +270,10 @@ enum Outcome {
         reads: usize,
     },
     Landed {
-        closed: Option<(FetchId, Vec<usize>)>,
+        closed: Option<(FetchId, OpenRead)>,
     },
     Committed {
+        at: Lsn,
         position: Lsn,
         floor: Lsn,
         watched: Vec<WriteQuery>,
@@ -251,8 +299,8 @@ pub struct Service<E: Engine, S: Storage> {
     awaiting: IdMap<SubId, ()>,
     /// When each read in flight was handed to the driver, for `read_io`.
     issued: IdMap<FetchId, Instant>,
-    /// Reads a commit's rows wait on, with the sinks told they are open.
-    open_reads: IdMap<FetchId, Vec<usize>>,
+    /// Reads a commit's rows wait on.
+    open_reads: IdMap<FetchId, OpenRead>,
     /// The lowest read id not yet seen, so a retried read is not taken for a new one.
     unseen: u64,
     /// When every awaited subscription was last checked for completion;
@@ -297,8 +345,10 @@ where
     ) -> (Self, mpsc::Sender<Command<E::Query>>) {
         let (commands_tx, commands) = mpsc::channel(1024);
         let (report, results) = mpsc::unbounded_channel();
+        let mut runtime = Runtime::new(engine);
+        runtime.note_leaning();
         let service = Service {
-            runtime: Runtime::new(engine),
+            runtime,
             storage,
             commands,
             feed: None,
@@ -398,7 +448,7 @@ where
                         if let Some(stats) = &self.stats {
                             stats.land_step.record(started.elapsed());
                         }
-                        let closed = self.open_reads.remove(&id).map(|sinks| (id, sinks));
+                        let closed = self.open_reads.remove(&id).map(|read| (id, read));
                         self.dispatch(step, Outcome::Landed { closed });
                         self.settle(&waiting);
                         self.reap();
@@ -407,13 +457,17 @@ where
                         self.issued.remove(&id);
                         if let Some(reason) = error.refusal() {
                             log_warn!("storage read {} refused: {reason}", id.0);
-                            for sink in self.open_reads.remove(&id).unwrap_or_default() {
+                            let told = self.open_reads.remove(&id).map(|read| read.sinks);
+                            self.keep_writes();
+                            for sink in told.unwrap_or_default() {
                                 self.send_to(
                                     sink,
                                     Event::Landed {
                                         updates: Vec::new(),
                                         closed: Some(id),
                                         opened: Vec::new(),
+                                        touched: Vec::new(),
+                                        seen: Lsn(0),
                                     },
                                 );
                             }
@@ -576,6 +630,7 @@ where
         self.dispatch(
             step,
             Outcome::Committed {
+                at,
                 position,
                 floor,
                 watched,
@@ -759,12 +814,12 @@ where
     /// hydrated.
     fn dispatch(&mut self, step: Step, outcome: Outcome) {
         let Step { updates, selects } = step;
-        let fenced = match &outcome {
-            Outcome::Committed { .. } => true,
-            Outcome::Landed { closed } => closed.is_some(),
-            _ => false,
+        let from = match &outcome {
+            Outcome::Committed { position, .. } => Some(*position),
+            Outcome::Landed { closed } => closed.as_ref().map(|(_, read)| read.from),
+            _ => None,
         };
-        let mut opened = self.open(&selects, fenced).into_iter();
+        let mut told = self.open(&selects, from).into_iter();
         match outcome {
             Outcome::Registered {
                 sink,
@@ -783,23 +838,36 @@ where
                 );
             }
             Outcome::Landed { closed } => {
-                let (id, told) = closed.unzip();
-                let told = told.unwrap_or_default();
+                let (id, read) = closed.unzip();
+                let seen = read.as_ref().map_or(Lsn(0), |read| {
+                    self.runtime.newest_write(&updates, read.from)
+                });
+                let sinks = read.map(|read| read.sinks).unwrap_or_default();
                 for (index, (sink, batch)) in
                     self.sinks.iter().zip(self.partition(updates)).enumerate()
                 {
-                    let opened = opened.next().unwrap_or_default();
-                    let closed = id.filter(|_| told.contains(&index));
-                    if !batch.is_empty() || closed.is_some() || !opened.is_empty() {
+                    let Told { opened, touched } = told.next().unwrap_or_default();
+                    let closed = id.filter(|_| sinks.contains(&index));
+                    if !batch.is_empty()
+                        || closed.is_some()
+                        || !opened.is_empty()
+                        || !touched.is_empty()
+                    {
                         let _ = sink.send(Event::Landed {
                             updates: batch,
                             closed,
                             opened,
+                            touched,
+                            seen,
                         });
                     }
                 }
+                if id.is_some() {
+                    self.keep_writes();
+                }
             }
             Outcome::Committed {
+                at,
                 position,
                 floor,
                 watched,
@@ -808,8 +876,8 @@ where
             } => {
                 let skip_empty = self.serving && self.sinks.len() > 1 && watched.is_empty();
                 for (sink, batch) in self.sinks.iter().zip(self.partition(updates)) {
-                    let opened = opened.next().unwrap_or_default();
-                    if skip_empty && batch.is_empty() && opened.is_empty() {
+                    let Told { opened, touched } = told.next().unwrap_or_default();
+                    if skip_empty && batch.is_empty() && opened.is_empty() && touched.is_empty() {
                         continue;
                     }
                     let _ = sink.send(Event::Committed {
@@ -819,10 +887,15 @@ where
                         watched: watched.clone(),
                         received,
                         routed,
+                        at,
                         opened,
+                        touched,
                     });
                 }
                 self.serving |= floor.0 != 0 && position >= floor;
+                if !selects.is_empty() {
+                    self.keep_writes();
+                }
             }
             Outcome::Nothing => {
                 debug_assert!(updates.is_empty(), "a parked read has no deltas");
@@ -843,42 +916,60 @@ where
         }
     }
 
-    /// Track the step's new reads, and the open ones it joined, when `fenced`, returning per sink the reads its subscriptions wait on.
-    fn open(&mut self, selects: &[Fetch], fenced: bool) -> Vec<Vec<Opened>> {
-        let mut opened: Vec<Vec<Opened>> = (0..self.sinks.len()).map(|_| Vec::new()).collect();
-        let joined = self.runtime.take_joined();
+    /// Track the reads the step's rows wait on or build under, when it follows a commit (`from`, where that commit was), returning what each sink is told of them.
+    fn open(&mut self, selects: &[Fetch], from: Option<Lsn>) -> Vec<Told> {
+        let mut told: Vec<Told> = Vec::new();
+        told.resize_with(self.sinks.len(), Told::default);
+        let out: Option<Vec<FetchId>> = from.map(|_| self.open_reads.keys().copied().collect());
+        let leaning = self.runtime.leaning(out.as_deref());
         let unseen = self.unseen;
-        let mut waits: Vec<Opened> = Vec::new();
-        for fetch in selects {
-            if fetch.id.0 < unseen {
-                continue;
-            }
+        for fetch in selects.iter().filter(|fetch| fetch.id.0 >= unseen) {
             self.unseen = self.unseen.max(fetch.id.0 + 1);
-            if fenced {
-                waits.push((fetch.id, self.runtime.waiting_on(fetch.id)));
-            }
+            let Some(from) = from else {
+                continue;
+            };
+            let read = self.open_reads.entry(fetch.id).or_insert(OpenRead {
+                sinks: Vec::new(),
+                from,
+            });
+            let subs = self.runtime.waiting_on(fetch.id);
+            let owners = &self.owners;
+            tell(
+                &mut told,
+                |told| &mut told.opened,
+                owners,
+                read,
+                fetch.id,
+                subs,
+            );
         }
-        if !fenced {
-            return opened;
+        let Some(from) = from else {
+            return told;
+        };
+        // A read new in this step already names everyone waiting on it.
+        for (id, subs) in leaning.joined.into_iter().filter(|(id, _)| id.0 < unseen) {
+            let read = self.open_reads.entry(id).or_insert(OpenRead {
+                sinks: Vec::new(),
+                from,
+            });
+            let owners = &self.owners;
+            tell(&mut told, |told| &mut told.opened, owners, read, id, subs);
         }
-        // A read new in this step already names everyone who joined it.
-        waits.extend(joined.into_iter().filter(|(id, _)| id.0 < unseen));
-        for (id, subs) in waits {
-            let told = self.open_reads.entry(id).or_default();
-            for sub in subs {
-                let Some(&sink) = self.owners.get(&sub) else {
-                    continue;
-                };
-                match opened[sink].last_mut() {
-                    Some((last, subs)) if *last == id => subs.push(sub),
-                    _ => opened[sink].push((id, vec![sub])),
-                }
-                if !told.contains(&sink) {
-                    told.push(sink);
-                }
-            }
+        for (id, subs) in leaning.touched.into_iter().filter(|(id, _)| id.0 < unseen) {
+            let read = self.open_reads.entry(id).or_insert(OpenRead {
+                sinks: Vec::new(),
+                from,
+            });
+            let owners = &self.owners;
+            tell(&mut told, |told| &mut told.touched, owners, read, id, subs);
         }
-        opened
+        told
+    }
+
+    /// Have the runtime keep the writes the rows of a read still open may show.
+    fn keep_writes(&mut self) {
+        let from = self.open_reads.values().map(|read| read.from).min();
+        self.runtime.keep_writes(from);
     }
 
     /// Name those of `candidates` that are awaited and whose first rows

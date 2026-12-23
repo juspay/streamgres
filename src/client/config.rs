@@ -128,7 +128,7 @@ pub struct Config {
     /// `STREAMGRES_GROUP_TTL_MS`: how long a client group's subscriptions
     /// stay registered after its last connection closes (60000).
     pub group_ttl: Duration,
-    /// `STREAMGRES_ACK_HOLD_LIMIT_MS`: how long a held mutation ack waits for its rows before the group is dropped (30000).
+    /// `STREAMGRES_ACK_HOLD_LIMIT_MS`: how long a mutation ack waits on one read of its rows before the group is dropped (30000).
     pub ack_hold_limit: Duration,
     /// `STREAMGRES_GROUP_LOG_BYTES`: how many bytes of its most recent
     /// pokes a client group keeps, the oldest dropped as new ones are

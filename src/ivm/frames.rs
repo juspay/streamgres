@@ -105,14 +105,17 @@ impl SingleTableIVM {
         let Some(&first) = readers.first() else {
             return;
         };
-        match self.rows_out.get(&(table.clone(), key.clone())) {
+        let read = match self.rows_out.get(&(table.clone(), key.clone())) {
             Some(&id) => {
                 let waiting = self.readers.entry(id).or_default();
                 readers.retain(|reader| !waiting.contains(reader));
                 waiting.extend(readers.iter().copied());
-                if !readers.is_empty() {
-                    self.joined.push((id, readers.clone()));
+                if !readers.is_empty()
+                    && let Some(notes) = &mut self.notes
+                {
+                    notes.joined.push((id, readers.clone()));
                 }
+                id
             }
             None => {
                 let id = FetchId(self.next_fetch);
@@ -132,10 +135,11 @@ impl SingleTableIVM {
                         limit: u32::MAX,
                     }),
                 });
+                id
             }
-        }
+        };
         for reader in readers {
-            *self.pending.entry(reader).or_default() += 1;
+            self.pending.entry(reader).or_default().push(read);
             self.sync_boundary(reader);
         }
     }
@@ -166,7 +170,7 @@ impl SingleTableIVM {
         self.next_fetch += 1;
         let readers = self.query_group(sub);
         for reader in &readers {
-            *self.pending.entry(*reader).or_default() += 1;
+            self.pending.entry(*reader).or_default().push(id);
         }
         self.readers.insert(id, readers);
         self.stats.storage_reads += 1;
@@ -251,27 +255,31 @@ impl SingleTableIVM {
         }
         let mut updates = self.land_rows(sub, fetch.kind, rows, worst_read);
         let outstanding = match self.pending.get_mut(&sub) {
-            Some(count) => {
-                *count = count.saturating_sub(1);
-                *count
+            Some(reads) => {
+                if let Some(at) = reads.iter().position(|id| *id == fetch.id) {
+                    reads.swap_remove(at);
+                }
+                reads.len()
             }
             None => 0,
         };
         if outstanding == 0 {
             self.pending.remove(&sub);
+        } else if let Some(notes) = &mut self.notes {
+            notes.landed.push(sub);
         }
         let evictions = self.evict_overflow(sub);
         updates.extend(self.tagged(sub, evictions));
-        if outstanding == 0
-            && self
-                .windows
-                .get(&sub)
-                .is_some_and(super::window::Window::needs_refill)
-        {
+        if outstanding == 0 && self.refill_due(sub) {
             self.refill(sub);
         }
         self.sync_boundary(sub);
         self.gate_updates(&[sub], updates)
+    }
+
+    /// Whether `sub`'s window is short and asks for its refill once its reads are in.
+    pub(super) fn refill_due(&self, sub: SubId) -> bool {
+        self.windows.get(&sub).is_some_and(Window::needs_refill)
     }
 
     /// Land the rows of a read of `kind` into `sub`: each adopted and

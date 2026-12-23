@@ -230,7 +230,7 @@ use super::stats::IvmStats;
 use super::update::{Audience, Raw, Subs, fold};
 use super::window::PageSpec;
 use super::{
-    Delta, Engine, Fetch, FetchId, FetchKind, QueryPart, SchemaChange, SingleTableIVM,
+    Delta, Engine, Fetch, FetchId, FetchKind, Leaning, QueryPart, SchemaChange, SingleTableIVM,
     SingleTableUpdate,
 };
 use crate::model::frame::SharedRow;
@@ -1598,6 +1598,51 @@ impl MultiTableIVM {
     fn restriction_of(&self, tree_id: TreeId, edge: usize) -> (bool, bool) {
         let e = &self.trees[&tree_id].edges[edge];
         (e.loose, e.kept)
+    }
+
+    /// The trees `parts` belong to, each once, in id order.
+    fn trees_of(&self, parts: &[SubId]) -> Vec<TreeId> {
+        let mut trees: Vec<TreeId> = parts
+            .iter()
+            .filter_map(|part| self.parts.get(part).map(|(tree_id, _)| *tree_id))
+            .collect();
+        trees.sort_unstable();
+        trees.dedup();
+        trees
+    }
+
+    /// The reads out for any part of `tree`, each once.
+    fn reads_in(&self, tree: &Tree) -> Vec<FetchId> {
+        let mut reads: Vec<FetchId> = Vec::new();
+        for node in tree.nodes.values() {
+            for inner in node.inner_parts() {
+                reads.extend(self.single.reads_of(inner));
+            }
+        }
+        reads.sort_unstable();
+        reads.dedup();
+        reads
+    }
+
+    /// The reads out that `tree` waits for before going on: all of them for a page with rows to decide, a short window's own for its refill.
+    fn reads_put_off(&self, tree: &Tree) -> Vec<FetchId> {
+        let undecided = tree
+            .pages
+            .iter()
+            .flat_map(|part| tree.nodes[part].inner_parts())
+            .any(|inner| self.single.page_undecided(inner) || self.single.refill_due(inner));
+        if undecided {
+            return self.reads_in(tree);
+        }
+        let mut reads: Vec<FetchId> = Vec::new();
+        for node in tree.nodes.values() {
+            for inner in node.inner_parts() {
+                if self.single.is_pending(inner) && self.single.refill_due(inner) {
+                    reads.extend(self.single.reads_of(inner));
+                }
+            }
+        }
+        reads
     }
 
     /// The trees with a part reading `fetch`, each once.
@@ -3526,26 +3571,49 @@ impl Engine for MultiTableIVM {
         self.take_requests()
     }
 
-    /// The reads joined, each with every subscription of the trees whose parts joined it.
-    fn joined(&mut self) -> Vec<(FetchId, Vec<SubId>)> {
-        let mut joined = Vec::new();
-        for (id, parts) in self.single.take_joined() {
-            let mut trees: Vec<TreeId> = Vec::new();
-            for part in parts {
-                if let Some((tree_id, _)) = self.parts.get(&part)
-                    && !trees.contains(tree_id)
-                {
-                    trees.push(*tree_id);
-                }
-            }
-            let subs = trees
+    /// [`SingleTableIVM::keep_notes`] of the inner engine.
+    fn note_leaning(&mut self) {
+        self.single.keep_notes();
+    }
+
+    /// The inner engine's notes, a tree at a time: a part's reads concern every subscription of its tree.
+    fn leaning(&mut self, told: Option<&[FetchId]>) -> Leaning {
+        let mut notes = self.single.take_notes(told.is_some());
+        let mut leaning = Leaning::default();
+        for (id, parts) in std::mem::take(&mut notes.joined) {
+            for tree in self
+                .trees_of(&parts)
                 .iter()
-                .filter_map(|tree_id| self.trees.get(tree_id))
-                .flat_map(|tree| tree.subscribers.iter().copied())
-                .collect();
-            joined.push((id, subs));
+                .filter_map(|t| self.trees.get(t))
+            {
+                leaning.joined.push((id, tree.subscribers.clone()));
+            }
         }
-        joined
+        let landed = self.trees_of(&notes.landed);
+        for tree in landed.iter().filter_map(|t| self.trees.get(t)) {
+            for id in self.reads_put_off(tree) {
+                leaning.joined.push((id, tree.subscribers.clone()));
+            }
+        }
+        notes.touched.append(&mut notes.landed);
+        let told = told.unwrap_or_default();
+        if told.is_empty() || notes.touched.is_empty() {
+            return leaning;
+        }
+        let touched = self.trees_of(&notes.touched);
+        for id in told {
+            let mut reading = self.trees_of(self.single.readers.get(id).map_or(&[], Vec::as_slice));
+            if let Some((tree_id, _)) = self.lookups.get(id)
+                && !reading.contains(tree_id)
+            {
+                reading.push(*tree_id);
+            }
+            reading.retain(|tree_id| touched.binary_search(tree_id).is_ok());
+            for tree in reading.iter().filter_map(|t| self.trees.get(t)) {
+                leaning.touched.push((*id, tree.subscribers.clone()));
+            }
+        }
+        leaning
     }
 
     /// Every part of the subscription's tree is live, with no read out.
