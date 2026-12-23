@@ -78,8 +78,8 @@ branch name and the short commit SHA.
 - **`wal_level = logical`.**
 - **Spare replication capacity.** Leave about eight free slots in
   `max_replication_slots` and `max_wal_senders`. Each server uses one slot
-  for its change feed, `xyne_sync_slot_<uuid>`, plus short-lived ones,
-  `xyne_sync_snap_*`, behind its read snapshots.
+  for its change feed, `streamgres_slot_<uuid>`, plus short-lived ones,
+  `streamgres_snap_*`, behind its read snapshots.
 - **Spare connections.** Without PgBouncer, allow about
   `STREAMGRES_READ_CONNECTIONS` direct read connections, plus the feed and a
   few snapshot-minting connections. With PgBouncer, size PostgreSQL's read
@@ -143,10 +143,15 @@ DDL in that transaction's WAL.
   nothing from the previous slot.
 - **A slot left behind by a crash holds WAL.** Either:
   - set `STREAMGRES_SLOT_CLEANUP_AGE_MS` so the next startup drops inactive
-    `xyne_sync_slot_*` slots older than that age (needs PostgreSQL 17+, which
+    `streamgres_slot_*` slots older than that age (needs PostgreSQL 17+, which
     records `inactive_since`), or
   - drop them by hand: `SELECT pg_drop_replication_slot('<slot name>');`
   - Either way, set `max_slot_wal_keep_size` as a safety net.
+- **Servers from before the rename named their slots `xyne_sync_slot_*`.**
+  A server stopped cleanly dropped its own, but one that crashed may have
+  left one behind. Startup cleanup drops those too. Without cleanup, look
+  for them after upgrading and drop any that are inactive:
+  `SELECT slot_name, active FROM pg_replication_slots WHERE slot_name LIKE 'xyne\_sync\_%';`
 - **A process whose slot disappears while it runs stops.** It does not
   silently recreate the slot, which would skip the changes in between. The
   restarted process begins on a fresh slot and snapshot.
@@ -283,6 +288,8 @@ directory is read first, and variables already set take precedence.
 | `STREAMGRES_MASTER_PG_DSN` | writable primary used during startup setup |
 | `STREAMGRES_QUERY_URL` | the application server's query endpoint |
 | `STREAMGRES_MUTATE_URL` | the application server's mutate endpoint |
+| `STREAMGRES_APP_ID` | app id: lowercase letters, digits and `_`, as in Zero. With the shard, it names the `<app>_<shard>` schema of the mutation tables, the event triggers and their message prefix. An existing deployment keeps the id it was set up with |
+| `STREAMGRES_PUBLICATION` | the publication the change feed streams, e.g. `streamgres_pub`. Startup creates it if absent. An existing deployment keeps the publication it was set up with |
 
 `STREAMGRES_READ_PG_DSN` is optional. Set it to the PgBouncer endpoint for
 reads; when unset, reads use `STREAMGRES_PG_DSN` directly.
@@ -295,7 +302,6 @@ depend on what the defaults happen to be:
 | variable | example | meaning |
 |---|---|---|
 | `STREAMGRES_BASE_PATH` | `/sync` | URL path prefix clients connect under. A client's server URL ends in it |
-| `STREAMGRES_APP_ID` | `zero` | app id: lowercase letters, digits and `_`, as in Zero. With the shard, it names the `<app>_<shard>` schema of the mutation tables, the event trigger and its message prefix |
 | `STREAMGRES_SHARD` | `0` | shard number |
 
 ### Recommended for production
@@ -318,7 +324,6 @@ depend on what the defaults happen to be:
 |---|---|---|
 | `STREAMGRES_ADDR` | `0.0.0.0:4848` | listen address |
 | `STREAMGRES_SCHEMAS` | `public,<app>_<shard>` | schemas whose published tables are served |
-| `STREAMGRES_PUBLICATION` | `xyne_sync_pub` | the publication the change feed streams |
 | `STREAMGRES_FORWARD_COOKIES` | `true` | forward the connection's cookies to the application server |
 | `STREAMGRES_SNAPSHOT_ROTATION_MS` | `1000` | how often a fresh read snapshot is created |
 | `STREAMGRES_SLOT_CLEANUP_AGE_MS` | `0` (off) | at startup, drop inactive slots of ended processes older than this (PostgreSQL 17+) |
@@ -338,7 +343,7 @@ depend on what the defaults happen to be:
 | `STREAMGRES_LOG` | `info` | `error`, `warn`, `info` or `debug`. `debug` costs throughput |
 | `STREAMGRES_SLOW_QUERY_MS` | `1000` | queries and pushes slower than this are logged at `warn` |
 | `STREAMGRES_METRICS_INTERVAL_MS` | `10000` | how often process metrics are sampled |
-| `STREAMGRES_METRICS_PREFIX` | `xyne_sync` | prefix for exported metric names. Keep the default for existing Grafana dashboards; set `streamgres` to use `streamgres_*` names and update dashboard queries accordingly |
+| `STREAMGRES_METRICS_PREFIX` | `streamgres` | prefix for exported metric names. A deployment from before the rename sets `xyne_sync` to keep the `streamgres_*` names its dashboards and alerts query, until they are moved to `streamgres_*` |
 | other `OTEL_*` | | see [observability](observability.md), section 5 |
 
 ## 6. Ports, probes and shutdown
@@ -393,14 +398,14 @@ and alert rules. Alerts to start with:
 
 | what | rule |
 |---|---|
-| a query is close to the row limit | `xyne_sync_read_rows_max / xyne_sync_read_row_limit >= 0.8`; `xyne_sync_query_read_rows_max{name,table}` names it |
-| a query was refused | `increase(xyne_sync_queries_refused_total[5m]) > 0` |
-| the engine thread is nearly saturated | `rate(xyne_sync_engine_busy_seconds_total[5m]) > 0.7` |
-| changes reach clients late | p99 of `xyne_sync_end_to_end_seconds` above 0.5 s |
-| the feed is behind or silent | p99 of `xyne_sync_feed_lag_seconds` above 5 s, or `xyne_sync_feed_heartbeat_age_seconds > 90` |
-| reads are timing out | `increase(xyne_sync_queries_refused_total{reason="read_timeout"}[5m]) > 0` |
-| memory | `xyne_sync_process_rss_bytes` above 75 % of the container's limit |
-| clients built for a different schema | `increase(xyne_sync_connections_total{event="refused"}[5m]) > 0` |
+| a query is close to the row limit | `streamgres_read_rows_max / streamgres_read_row_limit >= 0.8`; `streamgres_query_read_rows_max{name,table}` names it |
+| a query was refused | `increase(streamgres_queries_refused_total[5m]) > 0` |
+| the engine thread is nearly saturated | `rate(streamgres_engine_busy_seconds_total[5m]) > 0.7` |
+| changes reach clients late | p99 of `streamgres_end_to_end_seconds` above 0.5 s |
+| the feed is behind or silent | p99 of `streamgres_feed_lag_seconds` above 5 s, or `streamgres_feed_heartbeat_age_seconds > 90` |
+| reads are timing out | `increase(streamgres_queries_refused_total{reason="read_timeout"}[5m]) > 0` |
+| memory | `streamgres_process_rss_bytes` above 75 % of the container's limit |
+| clients built for a different schema | `increase(streamgres_connections_total{event="refused"}[5m]) > 0` |
 
 **Dead connections.** The server recovers a dead feed connection by itself.
 After 10 s of silence it asks PostgreSQL whether its slot is still held, and

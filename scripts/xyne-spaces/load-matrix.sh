@@ -8,14 +8,14 @@
 # server log of each run.
 #
 #   LINUX_BIN=/path/to/linux/server CPUS="2 4 8" CONNECTIONS=200 RATE=50 DURATION=60 \
-#     scripts/load-matrix.sh
+#     scripts/xyne-spaces/load-matrix.sh
 #
 # Environment: LINUX_BIN (required for the container runs), CPUS (default "2 4 8"),
 # NATIVE (1 to include the native run), NATIVE_PID, PORT (4849), CONNECTIONS, USERS,
 # WRITERS, SEED, SEED_REPLIES (only applied to the first run), THREADS, RATE,
 # DURATION, REPLY_SHARE, PG_DSN, QUERY_URL, MUTATE_URL, E2E_WS, OUT_DIR (results).
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 CPUS=${CPUS:-"2 4 8"}
 PORT=${PORT:-4849}
 OUT_DIR=${OUT_DIR:-results}
@@ -28,6 +28,9 @@ THREADS=${THREADS:-3}
 RATE=${RATE:-20}
 DURATION=${DURATION:-30}
 REPLY_SHARE=${REPLY_SHARE:-0.3}
+# These runs target a local Xyne Spaces backend: APP_ID defaults to `xyne`,
+# that app's id, whose mutation tables are in the `xyne_0` schema; the
+# publication is `xyne_load_pub`, which the DDL triggers there are built for.
 PG_DSN=${PG_DSN:-postgresql://postgres@127.0.0.1:5499/xyne_dev_db}
 QUERY_URL=${QUERY_URL:-http://127.0.0.1:3001/api/sync/query}
 MUTATE_URL=${MUTATE_URL:-http://127.0.0.1:3001/api/sync/push}
@@ -38,7 +41,7 @@ if [ "${NATIVE:-0}" = 1 ]; then
   pid=${NATIVE_PID:-$(pgrep -f target/release/server | head -1)}
   echo "== native server (pid $pid)"
   # shellcheck disable=SC2046
-  node scripts/load-protocol.mjs $(common) $seed_args --pid "$pid" --label native --out "$OUT_DIR/load-native.json" --quiet
+  node scripts/xyne-spaces/load-protocol.mjs $(common) $seed_args --pid "$pid" --label native --out "$OUT_DIR/load-native.json" --quiet
   seed_args="--seed 0 --seed-replies 0"
 fi
 for cpus in $CPUS; do
@@ -52,7 +55,7 @@ for cpus in $CPUS; do
   for _ in $(seq 1 50); do curl -sf "http://127.0.0.1:$PORT/health" >/dev/null && break; sleep 0.2; done
   echo "== server pinned to $cpus cpu(s)"
   # shellcheck disable=SC2046
-  node scripts/load-protocol.mjs $(common) $seed_args --gateway "ws://127.0.0.1:$PORT/sync" --container xs-load --label "cpus=$cpus" --out "$OUT_DIR/load-cpus$cpus.json" --quiet || true
+  node scripts/xyne-spaces/load-protocol.mjs $(common) $seed_args --gateway "ws://127.0.0.1:$PORT/sync" --container xs-load --label "cpus=$cpus" --out "$OUT_DIR/load-cpus$cpus.json" --quiet || true
   seed_args="--seed 0 --seed-replies 0"
   docker logs xs-load > "$OUT_DIR/server-cpus$cpus.log" 2>&1 || true
   docker rm -f xs-load >/dev/null 2>&1 || true

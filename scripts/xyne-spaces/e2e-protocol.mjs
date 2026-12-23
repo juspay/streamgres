@@ -10,7 +10,7 @@
 // (reset); a client whose schema fits is served whole rows, and one whose schema names
 // what the server does not have is refused with SchemaVersionNotSupported. Exits 0 on PASS.
 //
-//   node scripts/e2e-protocol.mjs
+//   node scripts/xyne-spaces/e2e-protocol.mjs
 //
 // Environment: E2E_API (http://localhost:3001/api), E2E_GATEWAY
 // (ws://localhost:4848/sync), E2E_PG (the backend's database URL), E2E_WS (the
@@ -25,7 +25,7 @@ import path from 'node:path';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const requireHere = createRequire(import.meta.url);
 const WebSocket = (() => {
-  const candidates = [process.env.E2E_WS, 'ws', path.join(here, '..', 'node_modules', 'ws')].filter(Boolean);
+  const candidates = [process.env.E2E_WS, 'ws', path.join(here, '..', '..', 'node_modules', 'ws')].filter(Boolean);
   for (const candidate of candidates) {
     try { return requireHere(candidate); } catch { /* next */ }
   }

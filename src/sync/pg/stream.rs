@@ -65,6 +65,7 @@ use tokio_postgres::types::PgLsn;
 use super::binary;
 use super::ddl::{self, DdlSource};
 use super::sql::quote_ident;
+use super::threads::{LEGACY_SLOT_PREFIX, SLOT_PREFIX};
 use super::pgoutput::{self, Cell, Message};
 use crate::ivm::SchemaChange;
 use crate::log::{log_info, log_warn};
@@ -483,8 +484,9 @@ impl Transport {
         prepare_slot(&config, slot, publication).await.map(drop)
     }
 
-    /// Drop only our own permanent slots that PostgreSQL has reported
-    /// inactive for at least `age`. A zero age disables cleanup. PostgreSQL
+    /// Drop only our own permanent slots, named with [`SLOT_PREFIX`] or a
+    /// pre-rename server's [`LEGACY_SLOT_PREFIX`], that PostgreSQL has
+    /// reported inactive for at least `age`. A zero age disables cleanup. PostgreSQL
     /// added `inactive_since` in version 17; refusing to guess on older
     /// versions is safer than deleting a slot during a live reconnect.
     pub async fn cleanup_inactive_slots(dsn: &str, age: Duration) -> Result<(), StorageError> {
@@ -503,14 +505,13 @@ impl Transport {
             )));
         }
         let age_ms = i64::try_from(age.as_millis()).unwrap_or(i64::MAX);
-        let prefix = "xyne_sync_slot_";
         let slots = client
             .query(
                 "SELECT slot_name FROM pg_replication_slots \
-                 WHERE left(slot_name, length($1)) = $1 \
+                 WHERE (left(slot_name, length($1)) = $1 OR left(slot_name, length($2)) = $2) \
                    AND NOT temporary AND NOT active \
-                 AND inactive_since <= clock_timestamp() - $2::bigint * interval '1 millisecond'",
-                &[&prefix, &age_ms],
+                 AND inactive_since <= clock_timestamp() - $3::bigint * interval '1 millisecond'",
+                &[&SLOT_PREFIX, &LEGACY_SLOT_PREFIX, &age_ms],
             )
             .await?;
         for row in slots {
@@ -1256,7 +1257,7 @@ mod tests {
         ReplicationEvent::Message {
             transactional: true,
             lsn: pgwire_replication::Lsn(0x10),
-            prefix: "xyne/0/ddl".to_owned(),
+            prefix: "app/0/ddl".to_owned(),
             content: Bytes::from(format!(
                 r#"{{"type":"ddlUpdate","version":1,"event":{{"tag":"ALTER TABLE"}},"context":{{"query":"alter table"}},"previousSchema":{{"tables":[{previous}],"indexes":[]}},"schema":{{"tables":[{after}],"indexes":[]}}}}"#
             )),
@@ -1295,7 +1296,7 @@ mod tests {
             ],
         )]));
         let source = DdlSource {
-            prefix: "xyne/0/ddl".to_owned(),
+            prefix: "app/0/ddl".to_owned(),
             schemas: vec!["public".to_owned()],
         };
         (catalog, source)

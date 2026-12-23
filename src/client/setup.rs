@@ -12,8 +12,21 @@ use crate::sync::pg::sql::quote_ident;
 
 const SETUP_LOCK: i64 = 0x5354_524d_4752_4553;
 
-/// How to replace a DDL trigger stack setup refuses, and when not to.
-const REINSTALL: &str = "To install the stack this Streamgres version expects, run once on the primary and restart: `server print-ddl-triggers | psql \"$STREAMGRES_MASTER_PG_DSN\"`. If another deployment on this database uses the same STREAMGRES_APP_ID and STREAMGRES_SHARD, give this one its own instead: reinstalling would break the other.";
+/// What to do about a DDL trigger stack setup refuses: first, the names
+/// this server was configured with, since a wrong one is the likelier
+/// mistake; then how to replace the stack, and when not to.
+fn reinstall_hint(config: &Config) -> String {
+    format!(
+        "This server expects the stack for app `{app}`, shard `{shard}` and publication `{publication}` \
+         (STREAMGRES_APP_ID, STREAMGRES_SHARD, STREAMGRES_PUBLICATION); if one of those is wrong, correct it and restart. \
+         Otherwise, to install the stack this Streamgres version expects, run once on the primary and restart: \
+         `server print-ddl-triggers | psql \"$STREAMGRES_MASTER_PG_DSN\"`. If another deployment on this database \
+         uses the same STREAMGRES_APP_ID and STREAMGRES_SHARD, give this one its own instead: reinstalling would break the other.",
+        app = config.app_id,
+        shard = config.shard,
+        publication = config.publication,
+    )
+}
 
 pub async fn ensure(master_dsn: &str, config: &Config) -> Result<(), String> {
     let schema = config.upstream_schema();
@@ -184,6 +197,7 @@ async fn ensure_triggers(
     config: &Config,
     schema: &str,
 ) -> Result<(), String> {
+    let reinstall = reinstall_hint(config);
     let specs = ddl_triggers::function_specs(&config.app_id, config.shard, &[&config.publication]);
     if specs.len() != 7 {
         return Err(format!(
@@ -216,7 +230,7 @@ async fn ensure_triggers(
     }
 
     if present {
-        validate_triggers(tx, schema, &specs, &start, &end).await?;
+        validate_triggers(tx, config, schema, &specs, &start, &end).await?;
     } else {
         let snapshot_populated: bool = tx
             .query_opt(
@@ -231,7 +245,7 @@ async fn ensure_triggers(
             .is_some_and(|row| row.get(0));
         if snapshot_populated {
             return Err(format!(
-                "schema `{schema}` has a published schema snapshot but no DDL trigger stack; refusing to replace the snapshot. {REINSTALL}"
+                "schema `{schema}` has a published schema snapshot but no DDL trigger stack; refusing to replace the snapshot. {reinstall}"
             ));
         }
         tx.batch_execute(&ddl_triggers::trigger_stack_sql(
@@ -241,7 +255,7 @@ async fn ensure_triggers(
         ))
         .await
         .map_err(|error| format!("installing DDL event triggers: {error}"))?;
-        validate_triggers(tx, schema, &specs, &start, &end).await?;
+        validate_triggers(tx, config, schema, &specs, &start, &end).await?;
     }
     Ok(())
 }
@@ -271,11 +285,13 @@ fn expected_volatility(name: &str) -> &'static str {
 
 async fn validate_triggers(
     tx: &Transaction<'_>,
+    config: &Config,
     schema: &str,
     specs: &[FunctionSpec],
     start: &str,
     end: &str,
 ) -> Result<(), String> {
+    let reinstall = reinstall_hint(config);
     for spec in specs {
         let signature = function_signature(schema, spec);
         let row = tx
@@ -289,7 +305,7 @@ async fn validate_triggers(
             .await
             .map_err(|error| format!("validating DDL function `{signature}`: {error}"))?
             .ok_or_else(|| {
-                format!("DDL trigger stack is incomplete: missing `{signature}`. {REINSTALL}")
+                format!("DDL trigger stack is incomplete: missing `{signature}`. {reinstall}")
             })?;
         let result = expected_result(&spec.name);
         let volatility = expected_volatility(&spec.name);
@@ -299,7 +315,7 @@ async fn validate_triggers(
             || row.get::<_, String>(3) != result
         {
             return Err(format!(
-                "DDL function `{signature}` differs from what this Streamgres version installs. {REINSTALL}"
+                "DDL function `{signature}` differs from what this Streamgres version installs. {reinstall}"
             ));
         }
     }
@@ -349,7 +365,7 @@ async fn validate_triggers(
             .await
             .map_err(|error| format!("validating DDL event trigger `{name}`: {error}"))?
             .ok_or_else(|| {
-                format!("DDL trigger stack is incomplete: missing `{name}`. {REINSTALL}")
+                format!("DDL trigger stack is incomplete: missing `{name}`. {reinstall}")
             })?;
         let mut actual_tags = row.get::<_, Option<Vec<String>>>(2).unwrap_or_default();
         actual_tags.sort();
@@ -365,7 +381,7 @@ async fn validate_triggers(
             || !row.get::<_, bool>(5)
         {
             return Err(format!(
-                "DDL event trigger `{name}` differs from what this Streamgres version installs. {REINSTALL}"
+                "DDL event trigger `{name}` differs from what this Streamgres version installs. {reinstall}"
             ));
         }
     }
@@ -396,7 +412,7 @@ async fn validate_triggers(
     };
     if !matches {
         return Err(format!(
-            "schema `{schema}` has a missing or stale published schema snapshot: the schema or the publication changed without the DDL triggers seeing it. Dropping and recreating the publication does this, since the triggers only hear ALTER PUBLICATION. {REINSTALL}"
+            "schema `{schema}` has a missing or stale published schema snapshot: the schema or the publication changed without the DDL triggers seeing it. Dropping and recreating the publication does this, since the triggers only hear ALTER PUBLICATION. {reinstall}"
         ));
     }
     Ok(())
@@ -957,6 +973,10 @@ mod tests {
             .unwrap();
         let refused = ensure(&dsn, &config).await.unwrap_err();
         assert!(refused.contains("get_trigger_context"), "{refused}");
+        assert!(
+            refused.contains(&format!("publication `{}`", config.publication)),
+            "the configured names are shown: {refused}"
+        );
         assert!(refused.contains("server print-ddl-triggers"), "{refused}");
         let identity = crate::client::TriggerIdentity::from_lookup(&|name: &str| match name {
             "STREAMGRES_APP_ID" => Some(app.clone()),
