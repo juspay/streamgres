@@ -214,7 +214,8 @@ async fn rehydrate(
     }
     let version = CatalogVersion::of(catalog);
     let config = &shared.config;
-    let (mut loaded, mut dropped) = (0usize, 0usize);
+    let mut dropped = 0usize;
+    let mut registers = Vec::new();
     for kept in carried {
         let select = match shared
             .parsed
@@ -229,7 +230,11 @@ async fn rehydrate(
         };
         let id = {
             let mut state = shared.write();
-            if state.entry_of(&select.query).is_some() {
+            if let Some(kept_entry) = state.entry_of(&select.query) {
+                if let Some(entry) = state.entries.get_mut(&kept_entry) {
+                    entry.watched |= kept.watched;
+                    entry.touch(shared.now(), kept.usage.ttl());
+                }
                 continue;
             }
             let (id, evicted) = state.add_entry(
@@ -253,19 +258,37 @@ async fn rehydrate(
             }
             id
         };
-        let register = Command::Register {
-            query: select.query.clone(),
-            token: id,
-        };
+        registers.push((
+            id,
+            Command::Register {
+                query: select.query.clone(),
+                token: id,
+            },
+        ));
+    }
+    let loaded = register_carried(shared, registers, commands).await?;
+    shared.notify();
+    log::info!("loading {loaded} kept queries again after a restart ({dropped} no longer parse)");
+    Ok(())
+}
+
+async fn register_carried(
+    shared: &Shared,
+    registers: Vec<(u64, Command<MultiTableReadQuery>)>,
+    commands: &mpsc::Sender<Command<MultiTableReadQuery>>,
+) -> Result<usize, String> {
+    let mut loaded = 0;
+    for (id, register) in registers {
+        if !shared.read().entries.contains_key(&id) {
+            continue;
+        }
         commands
             .send(register)
             .await
             .map_err(|_| "the engine's command channel closed".to_owned())?;
         loaded += 1;
     }
-    shared.notify();
-    log::info!("loading {loaded} kept queries again after a restart ({dropped} no longer parse)");
-    Ok(())
+    Ok(loaded)
 }
 
 /// Marks the cache running on `instance` and applies its events until it fails or the cache stops.

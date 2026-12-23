@@ -27,6 +27,13 @@ const FALLBACK_CONCURRENCY: usize = 8;
 const FALLBACK_WAIT: Duration = Duration::from_secs(1);
 /// How long one fallback read may take.
 const FALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
+/// A practical stand-in for a duration too large for the platform clock.
+const FAR_FUTURE: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+pub(crate) fn deadline(after: Duration) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    now.checked_add(after).unwrap_or_else(|| now + FAR_FUTURE)
+}
 
 /// Why a read or a start failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -366,11 +373,10 @@ impl Streamgres {
     /// Starts Streamgres on `io`, which it then runs on, its own pool included.
     async fn start_on(config: Config, io: Arc<Io>) -> Result<Streamgres, Error> {
         let fallback = config.fallback;
+        let deadline = deadline(config.cache.start_timeout);
         let pool = OwnPool::new(&config.pg.dsn, config.max_connections).map_err(Error::Stopped)?;
         // A configuration that can never connect fails the start; a database that is only not up yet does not.
-        if let Ok(Some(reason)) =
-            tokio::time::timeout(config.cache.start_timeout, pool.refused_for_good()).await
-        {
+        if let Ok(Some(reason)) = tokio::time::timeout_at(deadline, pool.refused_for_good()).await {
             return Err(Error::Stopped(format!(
                 "cannot connect to Postgres: {reason}"
             )));
@@ -380,14 +386,11 @@ impl Streamgres {
             runtime: io.handle().clone(),
             io: io.clone(),
         });
-        let deadline = Instant::now()
-            .checked_add(config.cache.start_timeout)
-            .ok_or_else(|| Error::Stopped("the startup timeout is too large".to_owned()))?;
         let shutdown_wait = config.shutdown_wait;
         let engine = PgEngine::new(config.pg, connections, io.handle().clone());
         let cache = Arc::new(Cache::start(config.cache, Arc::new(engine)));
         let waiting = cache.clone();
-        let ready = tokio::task::spawn_blocking(move || waiting.wait_ready(deadline))
+        let ready = tokio::task::spawn_blocking(move || waiting.wait_ready(deadline.into_std()))
             .await
             .map_err(|error| Error::Stopped(error.to_string()))?;
         match ready {
@@ -415,7 +418,7 @@ impl Streamgres {
                 io,
             }),
         };
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         if !left.is_zero()
             && let Ok(Err(reason)) =
                 tokio::time::timeout(left, lib.load_types(left.min(TYPES_TIMEOUT))).await
@@ -449,7 +452,7 @@ impl Streamgres {
         sql: &Sql,
         label: &Arc<str>,
     ) -> Result<Arc<super::watch::Subscriber>, Error> {
-        let deadline = Instant::now() + self.inner.cache.read_wait();
+        let deadline = deadline(self.inner.cache.read_wait());
         let mut changes = self.inner.cache.changes();
         loop {
             changes.borrow_and_update();
@@ -461,7 +464,7 @@ impl Streamgres {
             if self.inner.cache.stopped() {
                 return Err(Error::Stopped("Streamgres has stopped".into()));
             }
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            let Some(left) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
                 return Err(self.watch_error(refusal));
             };
             match tokio::time::timeout(left, changes.changed()).await {
@@ -721,11 +724,47 @@ impl Streamgres {
         }
     }
 
+    /// Turns a failed degraded admission into its final read outcome, when it must not wait.
+    async fn degraded_outcome(
+        &self,
+        sql: &Sql,
+        refusal: &Refusal,
+        deadline: tokio::time::Instant,
+    ) -> Option<Outcome> {
+        if !matches!(refusal, Refusal::NotReady(_)) {
+            return None;
+        }
+        let admission = tokio::time::timeout_at(deadline, self.validate_degraded(sql))
+            .await
+            .unwrap_or_else(|_| {
+                Err(Refusal::NotReady(
+                    "the read wait expired during the admission check".into(),
+                ))
+            });
+        if let Err(admission) = admission
+            && (!self.waits(refusal) || matches!(&admission, Refusal::Unsupported(_)))
+        {
+            return Some(match self.unsupported(admission) {
+                Ok(outcome) => outcome,
+                Err(reason) => (
+                    Err(Error::NotReady(reason.to_string())),
+                    Served::Failed,
+                    Some(reason.to_string()),
+                ),
+            });
+        }
+        None
+    }
+
     /// The rest of a read, on Streamgres's runtime: the reader checked, then the wait or the fallback.
     async fn finish(self, sql: Arc<Sql>, ttl: Option<Ttl>, begun: Begun) -> Outcome {
+        let deadline = deadline(self.inner.cache.read_wait());
         let refusal = match begun {
             Begun::Done(outcome) => return outcome,
             Begun::Refused(refusal) => refusal,
+            Begun::Unchecked if self.inner.cache.stopped() => {
+                Refusal::NotReady("the engine is not running".into())
+            }
             Begun::Unchecked => match self.read_cache(&sql, ttl).await {
                 Ok(rows) => return (Ok(rows), Served::Memory, None),
                 Err(refusal) => match self.unsupported(refusal) {
@@ -734,21 +773,21 @@ impl Streamgres {
                 },
             },
         };
+        // Nothing will answer from memory again, so only the fallback is worth asking the database for.
+        if self.inner.cache.stopped() && !self.inner.fallback {
+            let reason = refusal.to_string();
+            return (
+                Err(Error::NotReady(reason.clone())),
+                Served::Failed,
+                Some(reason),
+            );
+        }
         // An engine not ready cannot classify the statement, so the database's catalog does first.
-        if matches!(refusal, Refusal::NotReady(_))
-            && let Err(admission) = self.validate_degraded(&sql).await
-        {
-            return match self.unsupported(admission) {
-                Ok(outcome) => outcome,
-                Err(reason) => (
-                    Err(Error::NotReady(reason.to_string())),
-                    Served::Failed,
-                    Some(reason.to_string()),
-                ),
-            };
+        if let Some(outcome) = self.degraded_outcome(&sql, &refusal, deadline).await {
+            return outcome;
         }
         let refusal = if self.waits(&refusal) {
-            match self.await_rows(&sql, ttl).await {
+            match self.await_rows(&sql, ttl, refusal, deadline).await {
                 Ok(rows) => return (Ok(rows), Served::Memory, None),
                 Err(refusal) => match self.unsupported(refusal) {
                     Ok(outcome) => return outcome,
@@ -758,7 +797,7 @@ impl Streamgres {
         } else {
             refusal
         };
-        if !self.inner.fallback {
+        if !self.inner.fallback || matches!(refusal, Refusal::Filling) {
             let reason = refusal.to_string();
             let error = match refusal {
                 Refusal::Unavailable(why) => Error::Unavailable(why),
@@ -849,24 +888,30 @@ impl Streamgres {
     }
 
     /// Reads from memory, waiting up to the read wait while it cannot answer yet; the last refusal when it never could.
-    async fn await_rows(&self, sql: &Sql, ttl: Option<Ttl>) -> Result<Rows, Refusal> {
-        let deadline = Instant::now() + self.inner.cache.read_wait();
+    async fn await_rows(
+        &self,
+        sql: &Sql,
+        ttl: Option<Ttl>,
+        mut last: Refusal,
+        deadline: tokio::time::Instant,
+    ) -> Result<Rows, Refusal> {
         let mut changes = self.inner.cache.changes();
         loop {
             changes.borrow_and_update();
-            let refusal = match self.read_cache(sql, ttl).await {
-                Err(refusal) if self.waits(&refusal) => refusal,
-                read => return read,
+            last = match tokio::time::timeout_at(deadline, self.read_cache(sql, ttl)).await {
+                Err(_) => return Err(last),
+                Ok(Err(refusal)) if self.waits(&refusal) => refusal,
+                Ok(read) => return read,
             };
             if self.inner.cache.stopped() {
-                return Err(refusal);
+                return Err(last);
             }
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                return Err(refusal);
+            let Some(left) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+                return Err(last);
             };
             match tokio::time::timeout(left, changes.changed()).await {
                 Ok(Ok(())) => {}
-                Ok(Err(_)) | Err(_) => return Err(refusal),
+                Ok(Err(_)) | Err(_) => return Err(last),
             }
         }
     }
@@ -1027,7 +1072,7 @@ fn ended(reason: &str) -> Outcome {
 pub struct Op<'a, T>(Pin<Box<dyn Future<Output = T> + Send + 'a>>);
 
 impl<'a, T> Op<'a, T> {
-    fn new(work: impl Future<Output = T> + Send + 'a) -> Self {
+    pub(crate) fn new(work: impl Future<Output = T> + Send + 'a) -> Self {
         Op(Box::pin(work))
     }
 

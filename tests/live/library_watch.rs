@@ -524,3 +524,37 @@ async fn applying_every_event_reproduces_the_query_under_random_writes() {
     lib.shutdown().await;
     clean(&dsn, "watch_sim").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_change_and_next_wait_on_a_thread_without_a_runtime() {
+    let Some(dsn) = dsn() else { return };
+    prepare(
+        &dsn,
+        "watch_wait",
+        "CREATE TABLE watch_wait.t (id bigint PRIMARY KEY); INSERT INTO watch_wait.t VALUES (1);",
+    )
+    .await;
+    let lib = start(&dsn, "watch_wait").await;
+    let lib = std::thread::spawn(move || {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let mut changes = lib
+            .on_change(Sql::new("SELECT id FROM watch_wait.t"))
+            .wait()
+            .expect("watch from a plain thread");
+        let event = changes
+            .next()
+            .wait()
+            .expect("the stream is open")
+            .expect("no error");
+        assert!(event.is_snapshot());
+        let Change::Entered { row, .. } = &event.changes()[0] else {
+            panic!("a snapshot enters its first row");
+        };
+        assert_eq!(int8(row, 0), 1);
+        lib
+    })
+    .join()
+    .expect("plain thread");
+    lib.shutdown().await;
+    clean(&dsn, "watch_wait").await;
+}

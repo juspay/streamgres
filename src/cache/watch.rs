@@ -21,7 +21,8 @@ pub use listener::{Flow, Listener};
 pub(crate) use registry::{Registry, Subscriber, advance, subscribe};
 pub use status::{SubscriptionKind, SubscriptionState, SubscriptionStatus, WatchStatus};
 
-use crate::cache::{Error, Sql, Streamgres};
+use crate::cache::{Error, Op, Sql, Streamgres};
+use crate::sync::pg::connections::Task;
 use registry::Taken;
 
 /// How a subscription reads each row of its events.
@@ -36,22 +37,28 @@ pub struct Changes<R = OwnedRow> {
 
 impl<R> Changes<R> {
     /// The next event, waiting for one; an error ends the subscription, and `None` means it has ended.
-    pub async fn next(&mut self) -> Option<Result<Event<R>, Error>> {
-        while !self.done {
-            match self.subscriber.take() {
-                Taken::Event(Err(reason)) => {
-                    self.finish();
-                    return Some(Err(Error::Unavailable(reason)));
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "an async stream, not an iterator"
+    )]
+    pub fn next(&mut self) -> Op<'_, Option<Result<Event<R>, Error>>> {
+        Op::new(async move {
+            while !self.done {
+                match self.subscriber.take() {
+                    Taken::Event(Err(reason)) => {
+                        self.finish();
+                        return Some(Err(Error::Unavailable(reason)));
+                    }
+                    Taken::Event(Ok(event)) => return Some(self.read(event)),
+                    Taken::Ended(error) => {
+                        self.done = true;
+                        return error.map(Err);
+                    }
+                    Taken::Nothing => self.subscriber.wake.notified().await,
                 }
-                Taken::Event(Ok(event)) => return Some(self.read(event)),
-                Taken::Ended(error) => {
-                    self.done = true;
-                    return error.map(Err);
-                }
-                Taken::Nothing => self.subscriber.wake.notified().await,
             }
-        }
-        None
+            None
+        })
     }
 
     /// The event with its rows read as `R`; a row that does not read ends the subscription, as its type no longer fits the query.
@@ -127,7 +134,16 @@ impl<'a, R> OnChange<'a, R> {
             None => self.at.to_string().into(),
         };
         let sql = self.sql.await?;
-        let subscriber = self.lib.watch_subscriber(&sql, &label).await?;
+        let lib = self.lib.clone();
+        // The wait needs a timer, so it runs on Streamgres's runtime and the caller needs none.
+        let subscribing = self
+            .lib
+            .runtime()
+            .spawn(async move { lib.watch_subscriber(&sql, &label).await });
+        let subscriber = Task::new(subscribing)
+            .join()
+            .await
+            .map_err(|error| Error::Stopped(error.to_string()))??;
         Ok(Changes {
             subscriber,
             read: self.read,
@@ -136,22 +152,29 @@ impl<'a, R> OnChange<'a, R> {
     }
 }
 
-impl<R: Send + 'static> OnChange<'_, R> {
+impl<'a, R: Send + 'static> OnChange<'a, R> {
+    /// Subscribes from synchronous code, on Streamgres's runtime.
+    pub fn wait(self) -> Result<Changes<R>, Error> {
+        super::api::block_on(self.subscribe())
+    }
+
     /// Runs `handler` on each event on Streamgres's runtime, one at a time and in order; an `Err` is logged and counted, and the handler goes on with the next event.
-    pub async fn spawn<H, F, E>(self, handler: H) -> Result<Listener, Error>
+    pub fn spawn<H, F, E>(self, handler: H) -> Op<'a, Result<Listener, Error>>
     where
         H: FnMut(Event<R>) -> F + Send + 'static,
         F: Future<Output = Result<Flow, E>> + Send + 'static,
         E: Display + Send + 'static,
     {
-        let lib = self.lib;
-        let changes = self.subscribe().await?;
-        Ok(listener::spawn(
-            lib.runtime(),
-            lib.listeners(),
-            changes,
-            handler,
-        ))
+        Op::new(async move {
+            let lib = self.lib;
+            let changes = self.subscribe().await?;
+            Ok(listener::spawn(
+                lib.runtime(),
+                lib.listeners(),
+                changes,
+                handler,
+            ))
+        })
     }
 }
 

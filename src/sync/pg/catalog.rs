@@ -10,17 +10,17 @@ use crate::model::{Catalog, Collation, DbColumn, DbTable, ValueType};
 /// What the load left out and why, one line per table or column.
 pub type Notes = Vec<String>;
 
-/// Each table's columns as the change feed describes them, by schema and name.
-pub type Shapes = std::collections::HashMap<(String, String), Vec<(String, i32)>>;
+/// Each table's column names, type OIDs and type modifiers as the change feed describes them, by schema and name.
+pub type Shapes = std::collections::HashMap<(String, String), Vec<(String, i32, i32)>>;
 
-/// Read the column names and type OIDs of every table in `schemas`, in the order the feed sends them.
+/// Read column names, type OIDs and type modifiers of every table in `schemas`, in feed order.
 pub async fn load_shapes<C: Session + ?Sized>(
     client: &mut C,
     schemas: &[String],
 ) -> Result<Shapes, StorageError> {
     let rows = client
         .query(
-            "SELECT n.nspname::text, c.relname::text, a.attname::text, a.atttypid::int8
+            "SELECT n.nspname::text, c.relname::text, a.attname::text, a.atttypid::int8, a.atttypmod::int8
              FROM pg_catalog.pg_attribute a
              JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -43,10 +43,11 @@ pub async fn load_shapes<C: Session + ?Sized>(
             .map_err(StorageError)?
             // The feed sends an OID as a signed 32-bit number, so keep the same bits.
             .map_or(0, |oid| oid as u32 as i32);
+        let type_modifier = rows.int(row, 4).map_err(StorageError)?.unwrap_or(-1) as i32;
         shapes
             .entry((text(0)?, text(1)?))
             .or_default()
-            .push((text(2)?, oid));
+            .push((text(2)?, oid, type_modifier));
     }
     Ok(shapes)
 }
@@ -90,8 +91,24 @@ pub async fn load_catalog<C: Session + ?Sized>(
                ON kcu.constraint_name = tc.constraint_name
               AND kcu.constraint_schema = tc.constraint_schema
               AND kcu.table_name = tc.table_name
+             JOIN pg_catalog.pg_namespace n ON n.nspname = tc.table_schema
+             JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = tc.table_name
+             JOIN pg_catalog.pg_index i ON i.indrelid = c.oid AND i.indisprimary
              WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = ANY($1)
+               AND (i.indimmediate OR c.relreplident <> 'd')
              ORDER BY tc.table_schema, tc.table_name, kcu.ordinal_position",
+            &schemas_bind,
+        )
+        .await
+        .map_err(StorageError::from)?;
+    let identities = client
+        .query(
+            "SELECT n.nspname::text, c.relname::text, a.attname::text
+             FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             JOIN pg_catalog.pg_index i ON i.indrelid = c.oid AND i.indisreplident
+             JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey)
+             WHERE n.nspname = ANY($1) AND c.relreplident = 'i'",
             &schemas_bind,
         )
         .await
@@ -108,6 +125,21 @@ pub async fn load_catalog<C: Session + ?Sized>(
         let column = text(&keys, row, 2)?;
         pkeys.entry((schema, table)).or_default().push(column);
     }
+    let mut identity_columns: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for row in 0..identities.rows.len() {
+        identity_columns
+            .entry((text(&identities, row, 0)?, text(&identities, row, 1)?))
+            .or_default()
+            .push(text(&identities, row, 2)?);
+    }
+    let mut incomplete_identities = std::collections::BTreeSet::new();
+    for (table, pkey) in &pkeys {
+        if identity_columns.get(table).is_some_and(|identity| {
+            pkey.iter().any(|column| !identity.contains(column))
+        }) {
+            incomplete_identities.insert(table.clone());
+        }
+    }
     let default_collation = database_collation(client).await?;
     let mut declared: BTreeMap<(String, String), Vec<DbColumn>> = BTreeMap::new();
     let mut notes = Vec::new();
@@ -118,6 +150,9 @@ pub async fn load_catalog<C: Session + ?Sized>(
         // Postgres never publishes an unlogged table, so the feed could never keep it current.
         if text(&columns, row, 10)? != "p" {
             unlogged.insert(format!("{schema}.{table}: unlogged, so never published; left out"));
+            continue;
+        }
+        if incomplete_identities.contains(&(schema.clone(), table.clone())) {
             continue;
         }
         let column = text(&columns, row, 2)?;
@@ -161,6 +196,9 @@ pub async fn load_catalog<C: Session + ?Sized>(
         }
     }
     notes.extend(unlogged);
+    notes.extend(incomplete_identities.into_iter().map(|(schema, table)| {
+        format!("{schema}.{table}: REPLICA IDENTITY index does not contain every primary key column; left out")
+    }));
     let mut tables = Vec::new();
     for ((schema, table), columns) in declared {
         let Some(pkey) = pkeys.get(&(schema.clone(), table.clone())) else {

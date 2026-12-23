@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::Value;
+use crate::model::{Numeric, Value};
 
 /// A row holding `value`, alone in its version.
 fn row(value: i64) -> RowRef {
@@ -46,9 +46,9 @@ fn shape(net: Option<Net>) -> Option<(&'static str, u128, Option<i64>, Option<i6
 }
 
 #[test]
-fn an_entry_then_a_change_is_an_entry_of_the_newer_row_at_the_first_commit() {
+fn an_entry_then_a_change_is_an_entry_of_the_newer_row_at_its_commit() {
     let net = merge(entered(1, 10), changed(2, 10, 11));
-    assert_eq!(shape(net), Some(("entered", 1, None, Some(11))));
+    assert_eq!(shape(net), Some(("entered", 2, None, Some(11))));
 }
 
 #[test]
@@ -100,4 +100,16 @@ fn pending_keeps_one_net_change_per_key() {
     let (taken_key, net) = taken.into_iter().next().expect("one");
     assert_eq!(taken_key, key(2));
     assert_eq!(shape(Some(net)), Some(("changed", 3, Some(20), Some(22))));
+}
+
+#[test]
+fn a_number_written_with_another_scale_is_a_change() {
+    let number = |text: &str| RowRef::new(vec![Value::Numeric(Numeric::parse(text).expect(text))]);
+    let to = |old: &str, new: &str| Net::Changed {
+        at: at(1),
+        old: number(old),
+        new: number(new),
+    };
+    assert!(merge(to("1.5", "2"), to("2", "1.50")).is_some());
+    assert!(merge(to("1.5", "2"), to("2", "1.5")).is_none());
 }

@@ -702,6 +702,65 @@ async fn a_read_waits_no_longer_than_its_read_wait() {
     clean(&dsn, "lib_wait").await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loading_read_never_falls_back_even_when_fallback_is_enabled() {
+    let Some(dsn) = dsn() else { return };
+    prepare(
+        &dsn,
+        "lib_loading",
+        "CREATE TABLE lib_loading.t (id bigint PRIMARY KEY);",
+    )
+    .await;
+    let lib = Streamgres::start(
+        Config::new(&dsn)
+            .schemas(["lib_loading"])
+            .fallback_to_postgres(true)
+            .read_wait(Duration::from_millis(100)),
+    )
+    .await
+    .expect("start");
+    let held = lock(&dsn, "lib_loading.t").await;
+    let reader = lib.clone();
+    let reading = tokio::spawn(async move {
+        reader
+            .load_live(Sql::new("SELECT id FROM lib_loading.t"))
+            .with_trace()
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    held.batch_execute("ROLLBACK").await.expect("unlock");
+    let (read, trace) = reading.await.expect("read task");
+    assert!(matches!(read, Err(Error::NotReady(_))), "{read:?}");
+    assert_eq!(trace.served, Served::Failed);
+    assert_eq!(
+        (lib.status().fallbacks, lib.status().fallback_errors),
+        (0, 0)
+    );
+    lib.shutdown().await;
+    clean(&dsn, "lib_loading").await;
+}
+
+/// Without the fallback nothing can answer a read after shutdown, so it fails at once rather than after its read wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_after_shutdown_fails_at_once() {
+    let Some(dsn) = dsn() else { return };
+    prepare(
+        &dsn,
+        "lib_stopped_read",
+        "CREATE TABLE lib_stopped_read.t (id bigint PRIMARY KEY);",
+    )
+    .await;
+    let lib = start(&dsn, "lib_stopped_read").await;
+    let sql = Sql::new("SELECT id FROM lib_stopped_read.t");
+    until_memory(&lib, &sql).await;
+    lib.shutdown().await;
+    let (read, trace) = lib.load_live(sql).with_trace().await;
+    assert!(matches!(read, Err(Error::NotReady(_))), "{read:?}");
+    assert_eq!(trace.served, Served::Failed);
+    assert!(trace.took < Duration::from_secs(1), "{trace}");
+    clean(&dsn, "lib_stopped_read").await;
+}
+
 /// A publication that leaves out a schema's table fails `start()` with the SQL to fix it; an engine not ready in time still starts, and a read waits for it, then fails rather than going to Postgres.
 #[tokio::test(flavor = "multi_thread")]
 async fn startup_refuses_a_partial_publication_and_does_not_wait_for_readiness() {
@@ -912,13 +971,41 @@ async fn a_hung_setup_check_is_bounded_by_the_start_timeout() {
     // TEST-NET-1: connections there hang until their own timeout.
     let unreachable = "postgresql://u:p@192.0.2.1:5432/db?connect_timeout=30";
     let started = tokio::time::timeout(
-        Duration::from_secs(5),
-        Streamgres::start(Config::new(unreachable).start_timeout(Duration::from_millis(300))),
+        Duration::from_millis(900),
+        Streamgres::start(Config::new(unreachable).start_timeout(Duration::from_millis(500))),
     )
     .await
     .expect("start() returns within its timeout");
     let lib = started.expect("a start that does not wait for the engine");
     assert!(!lib.status().running);
+    lib.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unavailable_admission_check_shares_the_reads_deadline() {
+    let Some(dsn) = dsn() else { return };
+    let _ = dsn;
+    let unreachable = "postgresql://u:p@192.0.2.1:5432/db?connect_timeout=30";
+    let lib = Streamgres::start(
+        Config::new(unreachable)
+            .start_timeout(Duration::ZERO)
+            .read_wait(Duration::from_millis(300)),
+    )
+    .await
+    .expect("a start whose origin is unavailable");
+    let (read, trace) = lib
+        .load_live(Sql::new("SELECT id FROM unavailable.t"))
+        .with_trace()
+        .await;
+    assert!(matches!(read, Err(Error::NotReady(_))), "{read:?}");
+    assert!(
+        trace.took >= Duration::from_millis(300),
+        "it waited: {trace}"
+    );
+    assert!(
+        trace.took < Duration::from_secs(2),
+        "one shared deadline: {trace}"
+    );
     lib.shutdown().await;
 }
 

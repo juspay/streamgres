@@ -371,12 +371,17 @@ impl Parser {
         }
     }
 
-    /// An identifier: a bare word as written, or a double-quoted name.
+    /// An identifier: a bare word in lower case, or a double-quoted name as written.
     fn ident(&mut self) -> Result<String, ParseError> {
         match self.peek().clone() {
-            Tok::Word(word) | Tok::Quoted(word) => {
+            // Postgres reads an unquoted name in lower case, so `Foo` is never the table `"Foo"`.
+            Tok::Word(word) => {
                 self.bump();
-                Ok(word)
+                Ok(word.to_ascii_lowercase())
+            }
+            Tok::Quoted(name) => {
+                self.bump();
+                Ok(name)
             }
             _ => self.err(format!("expected a name, found {}", self.describe())),
         }

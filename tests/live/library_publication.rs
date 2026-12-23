@@ -142,6 +142,78 @@ async fn an_unlogged_table_is_left_out_and_the_rest_is_served() {
     clean(&dsn, "pub_unlogged").await;
 }
 
+// An identity index missing a primary key column cannot identify deletes or key changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_incomplete_replica_identity_is_left_out_and_the_rest_is_served() {
+    let Some(dsn) = support::pg_dsn("publication scenario") else {
+        return;
+    };
+    let _serial = SERIAL.lock().await;
+    let tables = "CREATE TABLE pub_identity.kept (id int8 PRIMARY KEY);
+                  CREATE TABLE pub_identity.broken (id int8, tenant int8, PRIMARY KEY (id, tenant));
+                  CREATE UNIQUE INDEX broken_identity ON pub_identity.broken (id);
+                  ALTER TABLE pub_identity.broken REPLICA IDENTITY USING INDEX broken_identity;
+                  CREATE TABLE pub_identity.deferrable (id int8 PRIMARY KEY DEFERRABLE);
+                  CREATE TABLE pub_identity.full_identity (id int8 PRIMARY KEY DEFERRABLE);
+                  ALTER TABLE pub_identity.full_identity REPLICA IDENTITY FULL;
+                  INSERT INTO pub_identity.kept VALUES (1); INSERT INTO pub_identity.full_identity VALUES (1);";
+    let publish = "ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA pub_identity;";
+    prepare(&dsn, "pub_identity", tables, publish).await;
+    let lib = start(&dsn, "pub_identity").await.expect("start");
+    until_memory_count(&lib, &Sql::new("SELECT id FROM pub_identity.kept"), 1).await;
+    until_memory_count(
+        &lib,
+        &Sql::new("SELECT id FROM pub_identity.full_identity"),
+        1,
+    )
+    .await;
+    let broken = lib
+        .load_live(Sql::new("SELECT id FROM pub_identity.broken"))
+        .await;
+    assert!(
+        matches!(&broken, Err(Error::Unsupported(reason)) if reason.contains("pub_identity.broken")),
+        "{broken:?}"
+    );
+    let deferrable = lib
+        .load_live(Sql::new("SELECT id FROM pub_identity.deferrable"))
+        .await;
+    assert!(
+        matches!(&deferrable, Err(Error::Unsupported(reason)) if reason.contains("pub_identity.deferrable")),
+        "{deferrable:?}"
+    );
+    lib.shutdown().await;
+    clean(&dsn, "pub_identity").await;
+}
+
+// A publication missing any write kind would let memory go silently stale.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_kind_of_write_must_be_published() {
+    let Some(dsn) = support::pg_dsn("publication scenario") else {
+        return;
+    };
+    let _serial = SERIAL.lock().await;
+    let tables = "CREATE TABLE pub_writes.kept (id int8 PRIMARY KEY);";
+    let publish = "ALTER PUBLICATION streamgres SET (publish = 'insert, update');
+                   ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA pub_writes;";
+    prepare(&dsn, "pub_writes", tables, publish).await;
+    let started = start(&dsn, "pub_writes").await;
+    clean(&dsn, "pub_writes").await;
+    admin(&dsn)
+        .await
+        .batch_execute(
+            "ALTER PUBLICATION streamgres SET (publish = 'insert, update, delete, truncate');",
+        )
+        .await
+        .expect("restore publication");
+    let reason = setup_error(started);
+    assert!(
+        reason.contains(
+            "ALTER PUBLICATION streamgres SET (publish = 'insert, update, delete, truncate')"
+        ),
+        "{reason}"
+    );
+}
+
 // A row filter streams only some rows, so memory would hold a table that is not whole.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_row_filter_is_a_setup_error() {

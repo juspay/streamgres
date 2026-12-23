@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{Day, Time, Timestamp};
+use crate::model::{Day, Numeric, Time, Timestamp};
 
 #[test]
 fn every_value_round_trips_through_its_bytes() {
@@ -73,4 +73,16 @@ fn floats_postgres_holds_equal_make_one_key() {
     let other_nan = encode(&[Value::Float(-f64::NAN)]).expect("other nan");
     assert_eq!(zero, negative);
     assert_eq!(nan, other_nan);
+}
+
+#[test]
+fn numerics_postgres_holds_equal_make_one_key() {
+    let key =
+        |text: &str| encode(&[Value::Numeric(Numeric::parse(text).expect(text))]).expect(text);
+    assert_eq!(key("1.5"), key("1.50"));
+    assert_eq!(key("2"), key("2.00"));
+    assert_eq!(key("0"), key("0.0"));
+    assert_ne!(key("1"), key("10"));
+    assert_ne!(key("100"), key("1"));
+    assert_eq!(key("1.50").to_string(), "(1.5)");
 }

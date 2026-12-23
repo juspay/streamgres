@@ -1,4 +1,4 @@
-//! What a subscriber receives: the view once as a snapshot, then only the rows that differ, each at the commit it took effect.
+//! What a subscriber receives: the view once as a snapshot, then only the rows that differ, each with the commit it is current as of.
 
 use std::fmt;
 use std::sync::Arc;
@@ -121,7 +121,7 @@ impl<R> Change<R> {
         }
     }
 
-    /// The commit where the change took effect; with the key, what replicas deduplicate on.
+    /// The commit this change is current as of, at or after the one that made it; across replicas, skip a change not newer than the last applied for its key.
     pub fn at(&self) -> Position {
         match self {
             Change::Entered { at, .. } | Change::Changed { at, .. } | Change::Left { at, .. } => {
