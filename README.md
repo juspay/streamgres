@@ -70,7 +70,7 @@ cargo run --bin streamgres
 **1. Start a PostgreSQL to try it on,** with logical replication turned on:
 
 ```bash
-docker run -d --name streamgres-pg -p 5432:5432 \
+docker run -d --name streamgres-pg -p 127.0.0.1:5432:5432 \
   -e POSTGRES_PASSWORD=postgres postgres:17 -c wal_level=logical
 ```
 
@@ -150,7 +150,7 @@ STREAMGRES_MUTATE_URL=http://host.docker.internal:3000/api/zero/mutate
 STREAMGRES_BASE_PATH=/sync
 ```
 
-`host.docker.internal` is your own machine, seen from inside Docker.
+`host.docker.internal` is your own machine, seen from inside Docker. On Linux it can't reach a database that listens only on `127.0.0.1`, like the one in the library steps: use `localhost` in `.env` and add `--network host` to the command below.
 
 **3. Run it:**
 

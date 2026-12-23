@@ -42,7 +42,7 @@ The tests against a real PostgreSQL run when `STREAMGRES_PG_DSN` is set and
 report themselves skipped otherwise. To run them the way CI does:
 
 ```bash
-docker run -d --name pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17 \
+docker run -d --name pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5432:5432 postgres:17 \
   -c wal_level=logical -c max_replication_slots=32 -c max_wal_senders=32
 
 STREAMGRES_PG_DSN=postgresql://postgres:postgres@localhost:5432/postgres \
