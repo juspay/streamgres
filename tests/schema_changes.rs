@@ -60,6 +60,39 @@ fn owner_added(widened: &DbTable) -> SchemaChange {
     }
 }
 
+/// A migration adding `owner text DEFAULT 'nobody'` and `source text
+/// DEFAULT 'web'` together: its two changes in order, each on the layout
+/// of the columns up to it, and the table they make.
+fn owner_and_source_added() -> (Vec<SchemaChange>, DbTable) {
+    let with_owner = widened();
+    let with_both = DbTable::new(
+        "tickets",
+        ["id"],
+        vec![
+            DbColumn::new("id", ValueType::Int),
+            DbColumn::new("status", ValueType::String),
+            DbColumn::new("points", ValueType::Int),
+            DbColumn::new("owner", ValueType::String),
+            DbColumn::new("source", ValueType::String),
+        ],
+    );
+    let source = SchemaChange::ColumnAdded {
+        table: TableName::from("tickets"),
+        column: DbColumn::new("source", ValueType::String),
+        value: Value::from("web"),
+        schema: with_both.row_schema().clone(),
+    };
+    (vec![owner_added(&with_owner), source], with_both)
+}
+
+/// The `owner` and `source` of a row.
+fn owner_and_source(row: &DataFrameRow) -> (Option<Value>, Option<Value>) {
+    (
+        row.data.get("owner").cloned(),
+        row.data.get("source").cloned(),
+    )
+}
+
 fn pkey(id: i64) -> HashMap<ColumnName, Value> {
     HashMap::from([("id".into(), Value::Int(id))])
 }
@@ -293,6 +326,37 @@ fn a_memory_table_takes_the_column() {
             .all(|(_, row)| Arc::ptr_eq(row.data.schema(), after.row_schema())),
         "every row is on the new layout"
     );
+}
+
+/// Columns added together each reach the rows with their own value: those
+/// an engine holds, one routed afterwards in the old shape, and those of a
+/// memory table.
+#[test]
+fn columns_added_together_each_bring_their_value() {
+    let before = tickets();
+    let (changes, after) = owner_and_source_added();
+    let filled = (Some(Value::from("nobody")), Some(Value::from("web")));
+
+    let storage = MemoryStorage::new();
+    storage.apply(&insert(&before, 1, "OPEN", 1, None));
+    let mut engine = SingleTableIVM::new();
+    let (sub, _) = engine.subscribe(open_tickets());
+    let fetch = engine.requests().remove(0);
+    engine.land(&fetch, &storage.rows(&open_tickets()), None);
+    for change in &changes {
+        storage.alter(change);
+        engine.alter(change);
+    }
+    engine.route(&insert(&before, 2, "OPEN", 2, None));
+
+    let held = engine.rows_for(sub).unwrap_or_default();
+    assert_eq!(held.len(), 2);
+    let stored = storage.rows(&open_tickets());
+    assert_eq!(stored.len(), 1);
+    for row in held.values().chain(stored.iter().map(|(_, row)| row)) {
+        assert_eq!(owner_and_source(row), filled);
+        assert!(Arc::ptr_eq(row.data.schema(), after.row_schema()));
+    }
 }
 
 /// In-memory storage whose floor the test sets by hand, the way a

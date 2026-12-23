@@ -30,7 +30,9 @@ use crate::model::{
 /// - `ColumnAdded`: `column` joined `table`; `value` is what every row
 ///   the database already had holds for it (its default, or `NULL`), and
 ///   `schema` the table's row layout with the column in it, so rewritten
-///   rows share one layout with the rows that arrive from now on.
+///   rows share one layout with the rows that arrive from now on. When a
+///   migration adds several columns, `schema` has the ones up to this
+///   change and none of those still to come.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SchemaChange {
     TableAdded {
