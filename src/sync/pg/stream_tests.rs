@@ -243,6 +243,16 @@ fn a_watching_decoder_stops_on_a_changed_table_shape() {
     assert!(elsewhere.is_ok(), "a schema not watched is ignored");
 }
 
+/// A partition's own replica identity can send a delete without the table's key, which must not pass for a delete of nothing.
+#[test]
+fn a_delete_without_its_key_stops_the_feed() {
+    let mut decoder = Decoder::new(catalog());
+    assert!(decoder.absorb(begin()).is_ok());
+    assert!(decoder.absorb(relation(7, "probe_t", &[("id", 20)])).is_ok());
+    let delete = [&b"D"[..], &7i32.to_be_bytes(), b"K", &1i16.to_be_bytes(), b"n"].concat();
+    assert!(decoder.absorb(raw(delete)).is_err());
+}
+
 /// A truncate stops the feed only when it names a table the catalog has.
 #[test]
 fn truncate_ignores_tables_the_catalog_does_not_carry() {

@@ -35,6 +35,16 @@ pub(crate) fn deadline(after: Duration) -> tokio::time::Instant {
     now.checked_add(after).unwrap_or_else(|| now + FAR_FUTURE)
 }
 
+/// `work`, or `NotReady` once the read's `deadline` passes.
+async fn within<T>(
+    deadline: tokio::time::Instant,
+    work: impl Future<Output = Result<T, Refusal>>,
+) -> Result<T, Refusal> {
+    tokio::time::timeout_at(deadline, work)
+        .await
+        .unwrap_or_else(|_| Err(Refusal::NotReady("the read wait ran out".into())))
+}
+
 /// Why a read or a start failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -246,7 +256,7 @@ impl Config {
         }
     }
 
-    /// Whether a read memory cannot answer goes to Postgres instead of failing (default false); its answer may then be newer than the next one from memory.
+    /// Whether a read memory cannot answer goes to Postgres instead of failing (default false), except a query still loading, which always waits for memory; its answer may then be newer than the next one from memory.
     pub fn fallback_to_postgres(mut self, allowed: bool) -> Self {
         self.fallback = allowed;
         self
@@ -440,7 +450,7 @@ impl Streamgres {
         }
     }
 
-    /// Watches `sql`: await it for a [`Changes`](super::Changes) stream that yields its rows once as a snapshot, then only the rows that entered, changed or left, each at the commit it took effect; or [`spawn`](super::OnChange::spawn) a handler on it.
+    /// Watches `sql`: await it for a [`Changes`](super::Changes) stream that yields its rows once as a snapshot, then only the rows that entered, changed or left, each with the commit it is current as of; or [`spawn`](super::OnChange::spawn) a handler on it.
     #[track_caller]
     pub fn on_change(&self, sql: Sql) -> super::OnChange<'_> {
         super::OnChange::raw(self, sql, Location::caller())
@@ -456,7 +466,7 @@ impl Streamgres {
         let mut changes = self.inner.cache.changes();
         loop {
             changes.borrow_and_update();
-            let refusal = match self.subscribe(sql, label).await {
+            let refusal = match within(deadline, self.subscribe(sql, label)).await {
                 Ok(subscriber) => return Ok(subscriber),
                 Err(refusal @ (Refusal::Filling | Refusal::NotReady(_))) => refusal,
                 Err(refusal) => return Err(self.watch_error(refusal)),
@@ -726,11 +736,15 @@ impl Streamgres {
 
     /// The rest of a read, on Streamgres's runtime: the reader checked, then the wait or the fallback.
     async fn finish(self, sql: Arc<Sql>, ttl: Option<Ttl>, begun: Begun) -> Outcome {
-        let deadline = deadline(self.inner.cache.read_wait());
+        // Memory never answers after shutdown, so without the fallback there is nothing to wait for.
+        let deadline = deadline(match self.inner.cache.stopped() && !self.inner.fallback {
+            true => Duration::ZERO,
+            false => self.inner.cache.read_wait(),
+        });
         let refusal = match begun {
             Begun::Done(outcome) => return outcome,
             Begun::Refused(refusal) => refusal,
-            Begun::Unchecked => match self.read_cache(&sql, ttl).await {
+            Begun::Unchecked => match within(deadline, self.read_cache(&sql, ttl)).await {
                 Ok(rows) => return (Ok(rows), Served::Memory, None),
                 Err(refusal) => match self.unsupported(refusal) {
                     Ok(outcome) => return outcome,
@@ -740,9 +754,7 @@ impl Streamgres {
         };
         // An engine not ready cannot classify the statement, so the database's catalog does first.
         if matches!(refusal, Refusal::NotReady(_))
-            && let Err(admission) = tokio::time::timeout_at(deadline, self.validate_degraded(&sql))
-                .await
-                .unwrap_or_else(|_| Err(Refusal::NotReady("the read wait ran out".into())))
+            && let Err(admission) = within(deadline, self.validate_degraded(&sql)).await
             && (!self.waits(&refusal) || matches!(admission, Refusal::Unsupported(_)))
         {
             return match self.unsupported(admission) {

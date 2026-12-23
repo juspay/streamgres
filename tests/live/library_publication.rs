@@ -130,6 +130,14 @@ async fn a_table_the_feed_cannot_follow_is_left_out_and_the_rest_is_served() {
         CREATE TABLE kept_index (id int8 PRIMARY KEY, n int8 NOT NULL);
         CREATE UNIQUE INDEX covers ON kept_index (n, id);
         ALTER TABLE kept_index REPLICA IDENTITY USING INDEX covers;
+        CREATE TABLE dropped_index (id int8 PRIMARY KEY);
+        CREATE UNIQUE INDEX dropped ON dropped_index (id);
+        ALTER TABLE dropped_index REPLICA IDENTITY USING INDEX dropped;
+        DROP INDEX dropped;
+        CREATE TABLE parted (id int8 PRIMARY KEY, n int8 NOT NULL) PARTITION BY RANGE (id);
+        CREATE TABLE part PARTITION OF parted FOR VALUES FROM (0) TO (9);
+        CREATE UNIQUE INDEX part_lacks ON part (n);
+        ALTER TABLE part REPLICA IDENTITY USING INDEX part_lacks;
         CREATE UNLOGGED TABLE scratch (id int8 PRIMARY KEY);
         CREATE TABLE deferred_key (id int8 PRIMARY KEY DEFERRABLE);
         CREATE TABLE lacking (id int8 PRIMARY KEY, n int8 NOT NULL);
@@ -138,7 +146,8 @@ async fn a_table_the_feed_cannot_follow_is_left_out_and_the_rest_is_served() {
         CREATE TABLE including (id int8 PRIMARY KEY, n int8 NOT NULL);
         CREATE UNIQUE INDEX includes ON including (n) INCLUDE (id);
         ALTER TABLE including REPLICA IDENTITY USING INDEX includes;";
-    let publish = "ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA pub_left_out;";
+    let publish = "ALTER PUBLICATION streamgres SET (publish_via_partition_root = true);
+                   ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA pub_left_out;";
     prepare(&dsn, "pub_left_out", tables, publish).await;
     let lib = start(&dsn, "pub_left_out").await.expect("start");
     let read = |table: &str| Sql::new(format!("SELECT id FROM pub_left_out.{table}"));
@@ -146,7 +155,14 @@ async fn a_table_the_feed_cannot_follow_is_left_out_and_the_rest_is_served() {
         until_memory_count(&lib, &read(table), 0).await;
     }
     // Like a table without a primary key, a left-out table is not one Streamgres knows.
-    for table in ["scratch", "deferred_key", "lacking", "including"] {
+    for table in [
+        "scratch",
+        "deferred_key",
+        "lacking",
+        "including",
+        "dropped_index",
+        "parted",
+    ] {
         let left_out = lib.load_live(read(table)).await;
         assert!(
             matches!(&left_out, Err(Error::Unsupported(reason)) if reason.contains(table)),

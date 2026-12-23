@@ -953,6 +953,14 @@ async fn a_hung_setup_check_is_bounded_by_the_start_timeout() {
     assert!(matches!(read, Err(Error::NotReady(_))), "{read:?}");
     assert!(trace.took < Duration::from_secs(2), "{trace}");
     lib.shutdown().await;
+    let (_, trace) = lib
+        .load_live(Sql::new("SELECT id FROM t"))
+        .with_trace()
+        .await;
+    assert!(
+        trace.took < Duration::from_millis(200),
+        "nothing to wait for: {trace}"
+    );
 }
 
 /// A fallback read that outlasts its timeout is a structured timeout in the public error.

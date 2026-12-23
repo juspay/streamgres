@@ -161,7 +161,7 @@ listener.stopped().await?;
 | `.fallback_to_postgres(b)` | false | Whether a read memory cannot answer goes to Postgres instead of failing (section 7). |
 
 - Setup is an administrator's job, done once: `CREATE PUBLICATION streamgres FOR TABLES IN SCHEMA …` over every schema in `schemas([..])`, with `publish_via_partition_root = true` when a schema has partitioned tables. The library installs nothing in the database except its own replication slot, and needs no DDL event trigger.
-- A table whose changes arrive without its primary key is left out with a warning too: one with `REPLICA IDENTITY USING INDEX` on an index that lacks a primary key column, or a `DEFERRABLE` primary key and the default identity.
+- A table whose changes arrive without its primary key is left out with a warning too: one with `REPLICA IDENTITY USING INDEX` on an index that lacks a primary key column or only `INCLUDE`s it, or a `DEFERRABLE` primary key and the default identity. One such partition leaves out its whole table.
 - Unlogged tables are left out with a warning, as tables without a primary key are: Postgres never publishes them, so the feed could never keep them current, and their reads are unsupported.
 - `Streamgres::start(config)` connects, checks the publication, starts the engine and waits up to `start_timeout` for it to be ready:
   - a missing `streamgres` publication, one that leaves out a table of the schemas, one that sends a partitioned table's changes under its partitions' names (a root's result would never change), or one that streams a table through a row filter or a column list (memory would hold an incomplete table), is `Error::Setup` naming the SQL to run; no wait mends it;

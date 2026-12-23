@@ -219,7 +219,7 @@ impl Decoder {
                 let old_key = match &update.old_data_or_primary_key {
                     Some(OldDataOrPrimaryKeyTupleData::PrimaryKeyTupleData(old))
                     | Some(OldDataOrPrimaryKeyTupleData::OldTupleData(old)) => {
-                        Some(key_of(&image(table, columns, old)?, table))
+                        Some(old_key(table, columns, old)?)
                     }
                     None => None,
                 };
@@ -258,7 +258,7 @@ impl Decoder {
                 };
                 Ok(vec![WriteQuery::Delete(DeleteQuery {
                     table: table.name.clone(),
-                    pkey_value: key_of(&image(table, columns, old)?, table),
+                    pkey_value: old_key(table, columns, old)?,
                 })])
             }
             BaseEvent::Truncate(truncate) => {
@@ -936,6 +936,15 @@ fn key_of(row: &DataFrameRow, table: &DbTable) -> DataFrameKey {
             .map(|column| row.data.get(column).cloned().unwrap_or(Value::Null))
             .collect(),
     )
+}
+
+/// The primary key of a row the feed says is gone. A partition's own replica identity may leave it out, and a delete of no row would go unnoticed.
+fn old_key(table: &DbTable, columns: &[Described], old: &Columns) -> Result<DataFrameKey, StorageError> {
+    let row = image(table, columns, old)?;
+    if table.pkey.iter().any(|key| row.data.get(key).is_none_or(|value| *value == Value::Null)) {
+        return Err(StorageError(format!("a change to `{}` arrived without its old key", table.name)));
+    }
+    Ok(key_of(&row, table))
 }
 
 /// Row images decoded with a column left out as unchanged, counted only on that branch.

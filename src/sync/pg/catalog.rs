@@ -83,7 +83,7 @@ pub async fn load_catalog<C: Session + ?Sized>(
         )
         .await
         .map_err(StorageError::from)?;
-    // Only a key the feed sends with a delete counts: not a deferrable one, nor one the replica identity index lacks or only includes.
+    // Only a key the feed sends with a delete counts, from the table and from each of its partitions: not a deferrable one, nor one its replica identity index lacks or only includes.
     let keys = client
         .query(
             "SELECT tc.table_schema, tc.table_name, kcu.column_name
@@ -94,13 +94,15 @@ pub async fn load_catalog<C: Session + ?Sized>(
               AND kcu.table_name = tc.table_name
              JOIN pg_catalog.pg_namespace n ON n.nspname = tc.table_schema
              JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = tc.table_name
-             JOIN pg_catalog.pg_index i ON i.indrelid = c.oid AND i.indisprimary
              WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = ANY($1)
-               AND (i.indimmediate OR c.relreplident <> 'd')
                AND NOT EXISTS (
-                 SELECT FROM pg_catalog.pg_index r
-                 WHERE r.indrelid = c.oid AND r.indisreplident AND c.relreplident = 'i'
-                   AND NOT (i.indkey::int2[])[0:i.indnkeyatts - 1] <@ (r.indkey::int2[])[0:r.indnkeyatts - 1])
+                 SELECT FROM (SELECT c.oid UNION SELECT relid FROM pg_catalog.pg_partition_tree(c.oid)) part
+                 JOIN pg_catalog.pg_class sent ON sent.oid = part.oid
+                 JOIN pg_catalog.pg_index p ON p.indrelid = sent.oid AND p.indisprimary
+                 WHERE sent.relreplident = 'd' AND NOT p.indimmediate
+                    OR sent.relreplident = 'i' AND NOT EXISTS (
+                      SELECT FROM pg_catalog.pg_index r WHERE r.indrelid = sent.oid AND r.indisreplident
+                        AND (p.indkey::int2[])[0:p.indnkeyatts - 1] <@ (r.indkey::int2[])[0:r.indnkeyatts - 1]))
              ORDER BY tc.table_schema, tc.table_name, kcu.ordinal_position",
             &schemas_bind,
         )

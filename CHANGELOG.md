@@ -11,7 +11,7 @@
 - Environment variables no longer change the library: the per-query row limit is 100,000 whatever `STREAMGRES_ROW_LIMIT` says, and `STREAMGRES_MEMORY_TABLES` no longer mirrors tables in memory.
 - An unquoted name is read in lower case, as Postgres reads it: `SELECT ID FROM Tickets` works, and never reads a table named `"Tickets"`.
 - A publication that leaves out inserts, updates, deletes or truncates fails `start` with `Error::Setup` and the SQL that fixes it, since memory would go stale without an error.
-- A table whose deletes would arrive without its primary key is left out with a warning, as one without a primary key is: `REPLICA IDENTITY USING INDEX` on an index that lacks a key column or only `INCLUDE`s it, or a `DEFERRABLE` primary key with the default identity.
+- A table whose deletes would arrive without its primary key is left out with a warning, as one without a primary key is: `REPLICA IDENTITY USING INDEX` on an index that lacks a key column or only `INCLUDE`s it, or a `DEFERRABLE` primary key with the default identity. One such partition leaves out its whole table.
 - A `json` value is returned as stored and a `jsonb` number keeps its scale (`2.50`), as Postgres returns them.
 
 ### Added

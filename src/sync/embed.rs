@@ -515,7 +515,7 @@ async fn publication_gap(
     let in_schemas = schemas.iter().map(|schema| sql_name(schema)).collect::<Vec<_>>().join(", ");
     let found = connection
         .query(
-            "SELECT pubviaroot, pubinsert, pubupdate, pubdelete, pubtruncate
+            "SELECT pubviaroot, pubinsert AND pubupdate AND pubdelete AND pubtruncate
              FROM pg_catalog.pg_publication WHERE pubname = ANY($1)",
             &[connections::text_array(&[publication])],
         )
@@ -526,11 +526,7 @@ async fn publication_gap(
             "publication `{publication}` does not exist; as an administrator run: CREATE PUBLICATION {name} FOR TABLES IN SCHEMA {in_schemas}"
         )));
     }
-    let mut publishes_every_write = true;
-    for column in 1..=4 {
-        publishes_every_write &= found.bool(0, column)? == Some(true);
-    }
-    if !publishes_every_write {
+    if found.bool(0, 1)? != Some(true) {
         return Ok(Some(format!(
             "publication `{publication}` does not publish every kind of write; as an administrator run: ALTER PUBLICATION {name} SET (publish = 'insert, update, delete, truncate')"
         )));

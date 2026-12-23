@@ -373,18 +373,14 @@ impl Parser {
 
     /// An identifier: a bare word in lower case, or a double-quoted name as written.
     fn ident(&mut self) -> Result<String, ParseError> {
-        match self.peek().clone() {
+        let name = match self.peek().clone() {
             // Postgres reads an unquoted name in lower case, so `Foo` is never the table `"Foo"`.
-            Tok::Word(word) => {
-                self.bump();
-                Ok(word.to_ascii_lowercase())
-            }
-            Tok::Quoted(name) => {
-                self.bump();
-                Ok(name)
-            }
-            _ => self.err(format!("expected a name, found {}", self.describe())),
-        }
+            Tok::Word(word) => word.to_ascii_lowercase(),
+            Tok::Quoted(name) => name,
+            _ => return self.err(format!("expected a name, found {}", self.describe())),
+        };
+        self.bump();
+        Ok(name)
     }
 
     /// A dotted name of up to `parts` identifiers (`a`, `a.b`, `a.b.c`).
