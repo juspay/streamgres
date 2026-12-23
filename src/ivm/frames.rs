@@ -247,6 +247,11 @@ impl SingleTableIVM {
             return Vec::new();
         }
         let mut updates = self.land_rows(sub, fetch.kind, rows, worst_read);
+        if fetch.kind == FetchKind::Refill
+            && let Some(window) = self.windows.get_mut(&sub)
+        {
+            window.note_refill(updates.len(), fetch.query.limit, self.row_limit);
+        }
         let outstanding = match self.pending.get_mut(&sub) {
             Some(count) => {
                 *count = count.saturating_sub(1);
@@ -319,9 +324,6 @@ impl SingleTableIVM {
             }
             if !lookup {
                 window.note_fetch(worst_read);
-            }
-            if kind == FetchKind::Refill {
-                window.note_refill(updates.len());
             }
         }
         updates

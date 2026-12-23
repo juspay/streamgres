@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio::task::{LocalSet, spawn_local};
 use tokio_postgres::{Client, NoTls};
-use streamgres::ivm::{Delta, Engine, Fetch, MultiTableIVM, QueryPart};
+use streamgres::ivm::{Delta, Engine, Fetch, FetchKind, MultiTableIVM, QueryPart, SingleTableIVM};
 use streamgres::model::*;
 use streamgres::client::ddl_triggers::trigger_stack_sql;
 use streamgres::sync::pg::ddl::DdlSource;
@@ -202,7 +202,7 @@ fn ids(rows: Option<HashMap<DataFrameKey, DataFrameRow>>) -> BTreeSet<i64> {
 
 /// The stream moved: tell every storage and learn the floor (what the
 /// drivers do after each write and progress mark).
-fn moved(runtime: &mut Runtime<MultiTableIVM>, storages: &[&PgStorage]) {
+fn moved<E: Engine>(runtime: &mut Runtime<E>, storages: &[&PgStorage]) {
     for storage in storages {
         storage.advance(runtime.position());
     }
@@ -213,8 +213,8 @@ fn moved(runtime: &mut Runtime<MultiTableIVM>, storages: &[&PgStorage]) {
 
 /// Poll the feed and move the runtime until every storage has a current
 /// alias (the stream has passed its first consistent point).
-async fn catch_up(
-    runtime: &mut Runtime<MultiTableIVM>,
+async fn catch_up<E: Engine>(
+    runtime: &mut Runtime<E>,
     stream: &mut PgStream,
     storages: &[&PgStorage],
 ) -> Vec<Fetch> {
@@ -244,8 +244,8 @@ async fn catch_up(
 
 /// Run every read out, poll the feed to move the stream, and repeat until
 /// nothing is out; the deltas, in order.
-async fn drain(
-    runtime: &mut Runtime<MultiTableIVM>,
+async fn drain<E: Engine>(
+    runtime: &mut Runtime<E>,
     storage: &PgStorage,
     stream: &mut PgStream,
     mut pending: Vec<Fetch>,
@@ -282,6 +282,126 @@ async fn drain(
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Archive every row held by a LIMIT page and every row in its outstanding
+/// full refill in one transaction. The saved `PgStorage` snapshot is already
+/// complete before that transaction, so no delay or race determines whether
+/// catch-up removes the refill's rows.
+#[test]
+fn archived_full_refill_reaches_the_remaining_live_rows() {
+    let Some(dsn) = dsn() else { return };
+    block_on(async {
+        let names = Names::new("limitrefill");
+        let client = prepare(&dsn, &names).await;
+        client
+            .batch_execute(&format!(
+                "TRUNCATE {t};
+                 INSERT INTO {t}
+                 SELECT id, 'OPEN', 7, id FROM generate_series(1, 40) AS id;",
+                t = names.tickets
+            ))
+            .await
+            .expect("seed the limit page");
+        let catalog = Arc::new(names.catalog());
+        let mut stream = PgStream::open(&dsn, &names.slot, &names.publication, catalog.clone())
+            .await
+            .expect("open stream");
+        let storage = PgStorage::connect(&dsn, catalog.clone())
+            .await
+            .expect("connect storage");
+        let mut runtime = Runtime::new(SingleTableIVM::new());
+        catch_up(&mut runtime, &mut stream, &[&storage]).await;
+        let query = SingleTableReadQuery::new(
+            names.tickets.clone(),
+            Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+            OrderBy::new("id", Order::ASC),
+            5,
+        );
+        let (sub, step) = runtime.register(query);
+        let initial = only_fetch(step.selects);
+        let snapshot = storage.select(&initial.query).await.expect("initial snapshot");
+        assert_eq!(snapshot.rows.len(), 10);
+        let settled = runtime.fetched(initial.id, snapshot);
+        assert!(settled.selects.is_empty());
+        assert_eq!(runtime.outstanding(), 0);
+
+        let refill = loop {
+            let victim = truth(
+                &client,
+                &format!(
+                    "SELECT id FROM {} WHERE status = 'OPEN' ORDER BY id LIMIT 1",
+                    names.tickets
+                ),
+            )
+            .await;
+            let id = victim.first().expect("a live row to delete");
+            client
+                .execute(
+                    &format!("DELETE FROM {} WHERE id = {id}", names.tickets),
+                    &[],
+                )
+                .await
+                .expect("delete one live row");
+            let batch = stream.poll().await.expect("poll one delete");
+            assert_eq!(batch.writes.len(), 1);
+            let mut pending = Vec::new();
+            for (write, at) in batch.writes {
+                pending.extend(runtime.write(&write, at).selects);
+                moved(&mut runtime, &[&storage]);
+            }
+            pending.extend(runtime.progress(batch.progress).selects);
+            moved(&mut runtime, &[&storage]);
+            if !pending.is_empty() {
+                break only_fetch(pending);
+            }
+        };
+        assert_eq!(refill.kind, FetchKind::Refill);
+        let saved = storage.select(&refill.query).await.expect("save the refill");
+        assert_eq!(saved.rows.len(), refill.query.limit as usize);
+        let highest = match saved.rows.last().expect("a full refill").0.pkey_value["id"] {
+            Value::Int(id) => id,
+            _ => panic!("integer ids"),
+        };
+
+        client
+            .execute(
+                &format!(
+                    "UPDATE {} SET status = 'ARCHIVED' WHERE id <= {highest}",
+                    names.tickets
+                ),
+                &[],
+            )
+            .await
+            .expect("archive the buffer and saved refill");
+        let batch = stream.poll().await.expect("poll the archiving transaction");
+        let mut pending = Vec::new();
+        for (write, at) in batch.writes {
+            pending.extend(runtime.write(&write, at).selects);
+            moved(&mut runtime, &[&storage]);
+        }
+        pending.extend(runtime.progress(batch.progress).selects);
+        moved(&mut runtime, &[&storage]);
+        let landed = runtime.fetched(refill.id, saved);
+        pending.extend(landed.selects);
+        drain(&mut runtime, &storage, &mut stream, pending).await;
+        let expected = truth(
+            &client,
+            &format!(
+                "SELECT id FROM {} WHERE status = 'OPEN' ORDER BY id LIMIT 5",
+                names.tickets
+            ),
+        )
+        .await;
+        assert_eq!(ids(runtime.engine().rows_for(sub)), expected);
+        cleanup(&dsn, &client, &names).await;
+    });
+}
+
+/// Extract the one storage fetch a deterministic step must contain.
+fn only_fetch(mut selects: Vec<Fetch>) -> Fetch {
+    assert_eq!(selects.len(), 1, "one expected read: {selects:?}");
+    selects.pop().expect("one read")
 }
 
 /// The registration scenario: the main part's snapshot is held open while

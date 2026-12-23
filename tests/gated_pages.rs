@@ -9,12 +9,13 @@
 //! page is the best rows *that pass*, and a sub's rows are shown under
 //! the shown rows of its parent.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use streamgres::ivm::{
-    Engine, Fetch, FetchKind, MultiTableIVM, QueryPart, SubId, evaluate_with, order_rows,
+    Engine, Fetch, FetchKind, MultiTableIVM, PageSpec, QueryPart, SingleTableIVM, SubId,
+    evaluate_with, order_rows,
 };
 use streamgres::model::*;
 use streamgres::sync::{Local, Lsn, MemoryStorage, Runtime, Snapshot};
@@ -906,6 +907,43 @@ fn run_late(seed: u64, steps: usize) {
         );
         assert!(runtime.engine().hydrated(*sub), "`{name}`, seed {seed}");
     }
+}
+
+/// A batched join page advances its frontier when catch-up removes every row
+/// returned by a full refill. The next read starts beyond that frontier.
+#[test]
+fn join_page_refill_advances_after_catch_up_removes_returned_rows() {
+    let query = node("tickets", Where::AND(vec![]), &[], 1);
+    let mut engine = SingleTableIVM::new().with_row_limit(2);
+    let (sub, _) = engine.register_page(query, PageSpec::new(false, 1));
+    let pair = |id| {
+        let key = DataFrameKey::new([("id", Value::Int(id))]);
+        let row = DataFrameRow::new([("id", Value::Int(id))]);
+        (key, row)
+    };
+    let initial = engine.take_requests().pop().expect("initial page batch");
+    engine.land_read(
+        &initial,
+        &[pair(1), pair(2)],
+        Some(&DataFrameRow::new([("id", Value::Int(2))])),
+    );
+    engine.finish_round(
+        sub,
+        HashSet::from([
+            DataFrameKey::new([("id", Value::Int(1))]),
+            DataFrameKey::new([("id", Value::Int(2))]),
+        ]),
+    );
+    let refill = engine.take_requests().pop().expect("next page batch");
+    engine.land_read(
+        &refill,
+        &[],
+        Some(&DataFrameRow::new([("id", Value::Int(4))])),
+    );
+    assert!(
+        !engine.take_requests().is_empty(),
+        "rows beyond 4 remain reachable only through another refill"
+    );
 }
 
 #[test]
