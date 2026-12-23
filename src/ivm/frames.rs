@@ -94,14 +94,10 @@ impl SingleTableIVM {
     /// and window. One read per row: a subscription that needs a row
     /// already being read joins that read. No subscriptions, no read.
     pub(super) fn read_row(&mut self, table: &TableName, key: &DataFrameKey, subs: &[SubId]) {
-        let mut readers: Vec<SubId> = Vec::new();
-        let mut seen: HashSet<SubId> = HashSet::new();
-        for sub in subs {
-            if !seen.contains(sub) {
-                let twins = self.query_group(*sub);
-                readers.extend(twins.into_iter().filter(|twin| seen.insert(*twin)));
-            }
-        }
+        let groups = subs.iter().flat_map(|sub| self.query_group(*sub));
+        let mut readers: Vec<SubId> = groups.collect();
+        readers.sort_unstable();
+        readers.dedup();
         let Some(&first) = readers.first() else {
             return;
         };

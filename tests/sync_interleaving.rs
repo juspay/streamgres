@@ -1308,37 +1308,96 @@ fn a_row_brought_in_after_an_edit_is_read_again_with_the_edit() {
     assert_eq!(runtime.engine().stats().row_reads, 1);
 }
 
-/// Queries that need the column an update left out, to filter or to order
-/// by. A row the update brings in is read again and reaches each of them,
-/// whether the update came after the query's read or the read is behind it.
+/// Queries on `md`, which most updates leave out. Random writes with late
+/// reads, and a migration halfway, leave each with the rows the database has.
 #[test]
-fn a_row_is_read_again_when_a_query_needs_the_omitted_column() {
+fn queries_on_an_omitted_column_converge_with_reads_landing_late() {
     use ComparisonOperator::*;
-    let one_of = Value::List(vec!["long".into(), "other".into()]);
+    let texts = ["alpha", "beta", "gamma"];
+    let one_of = Value::List(vec!["alpha".into(), "gamma".into()]);
     let filters = [
-        Where::condition("md", EQ, "long"),
-        Where::condition("md", GT, "a"),
+        Where::condition("md", EQ, "beta"),
+        Where::condition("md", NEQ, "beta"),
+        Where::condition("md", GT, "alpha"),
         Where::condition("md", IN, one_of),
-        Where::condition("md", NEQ, "other"),
         Where::is_not_null("md"),
         Where::OR(vec![
-            Where::condition("md", EQ, "long"),
-            Where::condition("replies", EQ, 9),
+            Where::condition("md", EQ, "gamma"),
+            Where::condition("replies", EQ, 0),
         ]),
-        Where::AND(vec![]),
     ];
-    for filter in filters {
-        let pages = [(Order::ASC, "zebra", "zoo"), (Order::DESC, "c", "b")];
-        for (late, (order, next, last)) in [false, true]
-            .into_iter()
-            .flat_map(|late| pages.map(|page| (late, page)))
-        {
-            let query = SingleTableReadQuery::new(
-                "conversations",
-                Where::AND(vec![Where::condition("channel", EQ, "b"), filter.clone()]),
-                vec![OrderBy::new("md", order), OrderBy::new("id", Order::ASC)],
-                1,
-            );
+    for seed in 1..=64_u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut below = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound as u64) as usize
+        };
+        let mut db = Db::at(0);
+        let mut runtime = Runtime::new(SingleTableIVM::new());
+        let mut subs = Vec::new();
+        let mut stored = BTreeSet::new();
+        let mut out: Vec<(Fetch, Snapshot)> = Vec::new();
+        for step in 0.. {
+            assert!(step < 1_000, "seed {seed}: the reads never settle");
+            if step >= 400 && out.is_empty() {
+                break;
+            }
+            if step == 200 {
+                let names = ["author", "channel", "id", "md", "replies", "topic"];
+                runtime.engine_mut().add_column(
+                    &TableName::from("conversations"),
+                    "topic".into(),
+                    Value::from("none"),
+                    RowSchema::new(names.map(ColumnName::from)),
+                );
+            }
+            let stepped = if step % 30 == 0 && step / 30 < filters.len() {
+                let mut query = in_channel("b");
+                let filter = filters[step / 30].clone();
+                query.filter = Arc::new(Where::AND(vec![(*query.filter).clone(), filter]));
+                let (sub, stepped) = runtime.register(query.clone());
+                subs.push((sub, query));
+                stepped
+            } else if !out.is_empty() && (step >= 400 || below(3) == 0) {
+                let (read, snapshot) = out.swap_remove(below(out.len()));
+                runtime.fetched(read.id, snapshot)
+            } else {
+                let (id, md) = (below(6) as i64, texts[below(3)]);
+                let (channel, replies) = (["a", "b"][below(2)], below(3) as i64);
+                let write = match below(6) {
+                    _ if stored.insert(id) => conversation(id, channel, 7, replies, md),
+                    0 => {
+                        stored.remove(&id);
+                        delete("conversations", id)
+                    }
+                    1 => edit(id, channel, 7, replies, md),
+                    _ => reply(id, channel, 7, replies),
+                };
+                stream(&mut runtime, &mut db, &write)
+            };
+            assert_whole(&stepped.updates);
+            let selects = stepped.selects.into_iter();
+            out.extend(selects.map(|read| (read.clone(), db.snapshot(&read))));
+            for (sub, query) in subs.iter().filter(|_| out.is_empty()) {
+                let shown = ids(runtime.engine().rows_for(*sub));
+                let expected = ids(Some(db.storage.rows(query).into_iter().collect()));
+                assert_eq!(shown, expected, "seed {seed}, step {step}, {query:?}");
+            }
+        }
+    }
+}
+
+/// A page ordered by the column an update left out takes the row the update
+/// brings in, whether its read ran after the update or before.
+#[test]
+fn a_page_ordered_by_an_omitted_column_takes_the_row() {
+    for (order, next, last) in [(Order::ASC, "zebra", "zoo"), (Order::DESC, "c", "b")] {
+        for late in [false, true] {
+            let mut query = in_channel("b");
+            query.order_by.insert(0, OrderBy::new("md", order));
+            query.limit = 1;
             let rows = [
                 conversation(1, "a", 7, 0, "long"),
                 conversation(2, "b", 7, 9, next),
@@ -1355,123 +1414,13 @@ fn a_row_is_read_again_when_a_query_needs_the_omitted_column() {
             }
             let (sub, step) = runtime.register(query);
             let read = only(&step);
-            let landed = runtime.fetched(read.id, old.snapshot(&read));
-            let step = if late {
-                Step {
-                    updates: landed.updates,
-                    selects: landed.selects,
-                }
-            } else {
-                stream(&mut runtime, &mut db, &update)
-            };
-            assert_whole(&step.updates);
+            let mut step = runtime.fetched(read.id, old.snapshot(&read));
+            if !late {
+                step = stream(&mut runtime, &mut db, &update);
+            }
             assert_whole(&settle(&mut runtime, &db, step));
             let shown = ids(runtime.engine().rows_for(sub));
-            assert_eq!(
-                shown,
-                BTreeSet::from([1]),
-                "late {late}, {order:?}, {filter:?}"
-            );
-        }
-    }
-}
-
-/// Random whole and partial updates with late reads leave every query on
-/// the omitted column equal to a plain evaluation of the current rows.
-#[test]
-fn queries_on_an_omitted_column_converge_with_reads_landing_late() {
-    use ComparisonOperator::*;
-    type Row = (usize, i64, usize);
-    type Keeps = fn(&Row) -> bool;
-    let texts = ["alpha", "beta", "gamma"];
-    let queries: [(Where, Keeps); 5] = [
-        (Where::condition("md", EQ, "beta"), |row| row.2 == 1),
-        (Where::condition("md", NEQ, "beta"), |row| row.2 != 1),
-        (Where::condition("md", GT, "alpha"), |row| row.2 > 0),
-        (Where::is_not_null("md"), |_| true),
-        (
-            Where::OR(vec![
-                Where::condition("md", EQ, "gamma"),
-                Where::condition("replies", EQ, 0),
-            ]),
-            |row| row.2 == 2 || row.1 == 0,
-        ),
-    ];
-    for seed in 1..=64_u64 {
-        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let mut below = |bound: u64| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state % bound) as usize
-        };
-        let mut db = Db::at(0);
-        let mut rows: BTreeMap<i64, Row> = BTreeMap::new();
-        let mut runtime = Runtime::new(SingleTableIVM::new());
-        let mut subs = Vec::new();
-        let mut out: Vec<(Fetch, Snapshot)> = Vec::new();
-        for step in 0.. {
-            assert!(step < 1_000, "seed {seed}: the reads never settle");
-            if step >= 400 && out.is_empty() {
-                break;
-            }
-            let selects = if step % 40 == 0 && step < 200 {
-                let (filter, keeps) = &queries[step / 40];
-                let in_b = Where::condition("channel", EQ, "b");
-                let filter = Where::AND(vec![in_b, filter.clone()]);
-                let order = OrderBy::new("id", Order::ASC);
-                let query = SingleTableReadQuery::new("conversations", filter, order, u32::MAX);
-                let (sub, step) = runtime.register(query);
-                subs.push((sub, keeps));
-                step.selects
-            } else if !out.is_empty() && (step >= 400 || below(3) == 0) {
-                let (read, snapshot) = out.swap_remove(below(out.len() as u64));
-                let landed = runtime.fetched(read.id, snapshot);
-                assert_whole(&landed.updates);
-                landed.selects
-            } else {
-                let id = below(6) as i64;
-                let (channel, replies) = (below(2), below(3) as i64);
-                let name = ["a", "b"][channel];
-                let write = match (rows.get(&id).copied(), below(6)) {
-                    (Some(_), 0) => {
-                        rows.remove(&id);
-                        delete("conversations", id)
-                    }
-                    (Some((_, _, md)), 1..=4) => {
-                        rows.insert(id, (channel, replies, md));
-                        reply(id, name, 7, replies)
-                    }
-                    (before, _) => {
-                        let md = below(3);
-                        rows.insert(id, (channel, replies, md));
-                        match before {
-                            Some(_) => edit(id, name, 7, replies, texts[md]),
-                            None => conversation(id, name, 7, replies, texts[md]),
-                        }
-                    }
-                };
-                let routed = stream(&mut runtime, &mut db, &write);
-                assert_whole(&routed.updates);
-                routed.selects
-            };
-            out.extend(
-                selects
-                    .into_iter()
-                    .map(|read| (read.clone(), db.snapshot(&read))),
-            );
-            if !out.is_empty() {
-                continue;
-            }
-            for (index, (sub, keeps)) in subs.iter().enumerate() {
-                let expected: BTreeSet<i64> = rows
-                    .iter()
-                    .filter(|(_, row)| row.0 == 1 && keeps(row))
-                    .map(|(id, _)| *id)
-                    .collect();
-                let shown = ids(runtime.engine().rows_for(*sub));
-                assert_eq!(shown, expected, "seed {seed}, step {step}, query {index}");
-            }
+            assert_eq!(shown, BTreeSet::from([1]), "late {late}, {order:?}");
         }
     }
 }
@@ -1482,8 +1431,8 @@ fn queries_on_an_omitted_column_converge_with_reads_landing_late() {
 /// is held, another query behind the change takes it without a read.
 #[test]
 fn a_changed_key_is_read_until_the_row_is_whole() {
-    let by_md = |channel: &str, limit| {
-        let mut query = in_channel(channel);
+    let by_md = |limit| {
+        let mut query = in_channel("b");
         query.order_by.insert(0, OrderBy::new("md", Order::ASC));
         query.limit = limit;
         query
@@ -1496,7 +1445,11 @@ fn a_changed_key_is_read_until_the_row_is_whole() {
     ]);
     let mut runtime = Runtime::new(SingleTableIVM::new());
     runtime.progress(db.head());
-    let (sub, step) = runtime.register(by_md("b", 1));
+    let (sub, step) = runtime.register(by_md(1));
+    settle(&mut runtime, &db, step);
+    let mut only_md = in_channel("b");
+    only_md.filter = Arc::new(Where::condition("md", ComparisonOperator::EQ, "long"));
+    let (anywhere, step) = runtime.register(only_md);
     settle(&mut runtime, &db, step);
 
     let old = |db: &Db, query: &SingleTableReadQuery, at| Snapshot {
@@ -1504,7 +1457,7 @@ fn a_changed_key_is_read_until_the_row_is_whole() {
         at,
     };
     let at = db.head();
-    let other = by_md("b", 2);
+    let other = by_md(2);
     let other_rows = old(&db, &other, at);
     stream(&mut runtime, &mut db, &delete("conversations", 1));
     let WriteQuery::UPDATE(moved) = reply(2, "b", 7, 1) else {
@@ -1523,7 +1476,9 @@ fn a_changed_key_is_read_until_the_row_is_whole() {
     let again = only(&landed);
     let landed = runtime.fetched(again.id, db.snapshot(&again));
     assert_whole(&landed.updates);
-    assert_eq!(ids(runtime.engine().rows_for(sub)), BTreeSet::from([2]));
+    for sub in [sub, anywhere] {
+        assert_eq!(ids(runtime.engine().rows_for(sub)), BTreeSet::from([2]));
+    }
 
     let (sub, step) = runtime.register(other);
     let landed = runtime.fetched(only(&step).id, other_rows);
@@ -1555,33 +1510,6 @@ fn an_omitted_column_is_not_read_for_a_query_it_cannot_enter() {
     }
     let step = stream(&mut runtime, &mut db, &reply(1, "b", 7, 1));
     assert!(step.updates.is_empty() && step.selects.is_empty());
-}
-
-/// The same after a migration added a column: the row's other missing
-/// column is still unknown, not `NULL`.
-#[test]
-fn a_migration_does_not_turn_an_omitted_column_into_null() {
-    let mut db = Db::at(0);
-    db.seed(&[conversation(1, "a", 7, 0, "long")]);
-    let mut runtime = Runtime::new(SingleTableIVM::new());
-    runtime.progress(db.head());
-    let mut query = in_channel("b");
-    query.filter = Arc::new(Where::AND(vec![
-        (*query.filter).clone(),
-        Where::condition("md", ComparisonOperator::EQ, "long"),
-    ]));
-    let (sub, step) = runtime.register(query);
-    settle(&mut runtime, &db, step);
-    let names = ["author", "channel", "id", "md", "replies", "topic"];
-    runtime.engine_mut().add_column(
-        &TableName::from("conversations"),
-        "topic".into(),
-        Value::from("none"),
-        RowSchema::new(names.map(ColumnName::from)),
-    );
-    let step = stream(&mut runtime, &mut db, &reply(1, "b", 7, 1));
-    settle(&mut runtime, &db, step);
-    assert_eq!(ids(runtime.engine().rows_for(sub)), BTreeSet::from([1]));
 }
 
 /// A twin registered while the row is read again for its query waits on

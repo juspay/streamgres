@@ -52,8 +52,8 @@ type SharedCounter = Rc<RefCell<DisjunctCounter>>;
 ///
 /// - `size`: number of distinct conditions in the disjunct; the counter
 ///   fires when `satisfied` reaches it.
-/// - `needed`: what `satisfied` must reach instead for a partial row, the
-///   [`ShapeGroup`]'s.
+/// - `needed`: what `satisfied` must reach instead for a partial row, shared
+///   by every disjunct of the same [`Shape`].
 /// - `epoch`: the write that `satisfied` belongs to. A stale counter is
 ///   reset the first time the current write touches it, so no per-write
 ///   sweep is needed.
@@ -68,46 +68,30 @@ struct DisjunctCounter {
     subscribers: Vec<SubId>,
 }
 
-/// The column of each condition of a disjunct, in the disjunct's order, and
-/// whether the condition is `IS NULL`: what tells whether a row whose
-/// columns are not all known might satisfy it ([`conditions_needed`]).
+/// The column of each condition of a disjunct, and whether it is `IS NULL`.
 type Shape = Vec<(ColumnName, bool)>;
+
+/// How many conditions of `shape` a partial row must satisfy for the whole
+/// row to maybe satisfy them all: those on columns the change feed left out
+/// are not counted. An `IS NULL` on one is false, since only a value that is
+/// there is left out, so no count is enough (`usize::MAX`).
+fn conditions_needed(shape: &Shape, row: &RowData) -> usize {
+    let unknown = |(column, _): &&(ColumnName, bool)| column.unknown_in(row);
+    if shape.iter().filter(unknown).any(|(_, is_null)| *is_null) {
+        return usize::MAX;
+    }
+    shape.len() - shape.iter().filter(unknown).count()
+}
 
 /// The [`Shape`] of `disjunct`.
 fn shape_of(disjunct: &Disjunct) -> Shape {
-    disjunct
-        .conditions
-        .iter()
-        .map(|condition| {
-            let is_null = condition.comparison_operator == ComparisonOperator::IS;
-            (condition.column.clone(), is_null)
-        })
-        .collect()
+    let is_null = |c: &Condition| c.comparison_operator == ComparisonOperator::IS;
+    let conditions = disjunct.conditions.iter();
+    conditions.map(|c| (c.column.clone(), is_null(c))).collect()
 }
 
-/// How many conditions of `shape` the columns `row` has must satisfy for
-/// the whole row to maybe satisfy them all: those on columns the change
-/// feed left out are unknown and not counted. An `IS NULL` on such a column
-/// is false, since only a value that is there is left out, so no count is
-/// enough (`usize::MAX`).
-fn conditions_needed(shape: &Shape, row: &RowData) -> usize {
-    let mut needed = 0;
-    for (column, is_null) in shape {
-        match (column.unknown_in(row), is_null) {
-            (false, _) => needed += 1,
-            (true, false) => {}
-            (true, true) => return usize::MAX,
-        }
-    }
-    needed
-}
-
-/// The disjuncts of one [`Shape`].
-///
-/// - `needed`: for the partial row being routed, how many satisfied
-///   conditions fire a disjunct of this shape ([`conditions_needed`]);
-///   shared with the counters, set once per partial row.
-/// - `counters`: the shared counter of each disjunct.
+/// The counters of one [`Shape`]'s disjuncts, and the number they share as
+/// `needed`, set once per partial row.
 #[derive(Default)]
 struct ShapeGroup {
     needed: Rc<Cell<usize>>,
@@ -191,8 +175,8 @@ impl TableIndex {
             }
             return 0;
         }
-        let same_shape = self.by_disjunct.entry(shape_of(&disjunct)).or_default();
-        if let Some(existing) = same_shape.counters.get(&disjunct) {
+        let group = self.by_disjunct.entry(shape_of(&disjunct)).or_default();
+        if let Some(existing) = group.counters.get(&disjunct) {
             let mut counter = existing.borrow_mut();
             if !counter.subscribers.contains(&subscriber) {
                 counter.subscribers.push(subscriber);
@@ -209,14 +193,12 @@ impl TableIndex {
             .push(disjunct.clone());
         let counter = Rc::new(RefCell::new(DisjunctCounter {
             size: disjunct.conditions.len(),
-            needed: same_shape.needed.clone(),
+            needed: group.needed.clone(),
             epoch: 0,
             satisfied: 0,
             subscribers: vec![subscriber],
         }));
-        same_shape
-            .counters
-            .insert(disjunct.clone(), Rc::clone(&counter));
+        group.counters.insert(disjunct.clone(), counter.clone());
         let mut links = 0;
         for condition in &disjunct.conditions {
             if !self.by_condition.contains_key(condition) {
@@ -236,25 +218,6 @@ impl TableIndex {
             }
         }
         links
-    }
-
-    /// The counter of `disjunct`.
-    fn counter(&self, disjunct: &Disjunct) -> Option<&SharedCounter> {
-        self.by_disjunct
-            .get(&shape_of(disjunct))?
-            .counters
-            .get(disjunct)
-    }
-
-    /// Forget the counter of `disjunct`, returning it.
-    fn remove_counter(&mut self, disjunct: &Disjunct) -> Option<SharedCounter> {
-        let shape = shape_of(disjunct);
-        let same_shape = self.by_disjunct.get_mut(&shape)?;
-        let dead = same_shape.counters.remove(disjunct);
-        if same_shape.counters.is_empty() {
-            self.by_disjunct.remove(&shape);
-        }
-        dead
     }
 
     /// Drop `dead`'s link from `condition`; a condition no counter needs
@@ -299,7 +262,11 @@ impl TableIndex {
                 self.by_subscriber.remove(&subscriber);
             }
         }
-        let Some(shared) = self.counter(disjunct) else {
+        let shape = shape_of(disjunct);
+        let Some(group) = self.by_disjunct.get_mut(&shape) else {
+            return;
+        };
+        let Some(shared) = group.counters.get(disjunct) else {
             return;
         };
         shared
@@ -309,9 +276,12 @@ impl TableIndex {
         if !shared.borrow().subscribers.is_empty() {
             return;
         }
-        let Some(dead) = self.remove_counter(disjunct) else {
+        let Some(dead) = group.counters.remove(disjunct) else {
             return;
         };
+        if group.counters.is_empty() {
+            self.by_disjunct.remove(&shape);
+        }
         for condition in &disjunct.conditions {
             self.unlink(condition, &dead);
         }
@@ -403,26 +373,8 @@ impl TableIndex {
         self.unconditional
             .retain(|candidate| *candidate != subscriber);
         self.boundaries.remove(&subscriber);
-        let mut dead_disjuncts: Vec<Disjunct> = Vec::new();
         for disjunct in self.by_subscriber.remove(&subscriber).unwrap_or_default() {
-            let Some(counter) = self.counter(&disjunct) else {
-                continue;
-            };
-            let mut counter = counter.borrow_mut();
-            counter
-                .subscribers
-                .retain(|candidate| *candidate != subscriber);
-            if counter.subscribers.is_empty() {
-                dead_disjuncts.push(disjunct);
-            }
-        }
-        for disjunct in &dead_disjuncts {
-            let Some(dead) = self.remove_counter(disjunct) else {
-                continue;
-            };
-            for condition in &disjunct.conditions {
-                self.unlink(condition, &dead);
-            }
+            self.detach(&disjunct, subscriber);
         }
     }
 
@@ -471,13 +423,13 @@ impl TableIndex {
         }
         if row.is_partial() {
             for (shape, group) in &self.by_disjunct {
-                let needed = conditions_needed(shape, row);
-                group.needed.set(needed);
-                if needed == 0 {
-                    for counter in group.counters.values() {
-                        stats.disjuncts_fired += 1;
-                        fired.extend(counter.borrow().subscribers.iter().copied());
-                    }
+                group.needed.set(conditions_needed(shape, row));
+                if group.needed.get() > 0 {
+                    continue;
+                }
+                for counter in group.counters.values() {
+                    stats.disjuncts_fired += 1;
+                    fired.extend(counter.borrow().subscribers.iter().copied());
                 }
             }
         }
