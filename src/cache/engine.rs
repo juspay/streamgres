@@ -214,7 +214,7 @@ async fn rehydrate(
     }
     let version = CatalogVersion::of(catalog);
     let config = &shared.config;
-    let mut dropped = 0usize;
+    let (mut loaded, mut dropped) = (0usize, 0usize);
     let mut registers = Vec::new();
     for kept in carried {
         let select = match shared
@@ -258,37 +258,20 @@ async fn rehydrate(
             }
             id
         };
-        registers.push((
-            id,
-            Command::Register {
-                query: select.query.clone(),
-                token: id,
-            },
-        ));
+        registers.push((id, select.query.clone()));
     }
-    let loaded = register_carried(shared, registers, commands).await?;
+    // Every query is kept before any is sent, so an engine lost on the way leaves them all for the next.
+    for (token, query) in registers {
+        if shared.read().entries.contains_key(&token) {
+            let register = Command::Register { query, token };
+            let sent = commands.send(register).await;
+            sent.map_err(|_| "the engine's command channel closed".to_owned())?;
+            loaded += 1;
+        }
+    }
     shared.notify();
     log::info!("loading {loaded} kept queries again after a restart ({dropped} no longer parse)");
     Ok(())
-}
-
-async fn register_carried(
-    shared: &Shared,
-    registers: Vec<(u64, Command<MultiTableReadQuery>)>,
-    commands: &mpsc::Sender<Command<MultiTableReadQuery>>,
-) -> Result<usize, String> {
-    let mut loaded = 0;
-    for (id, register) in registers {
-        if !shared.read().entries.contains_key(&id) {
-            continue;
-        }
-        commands
-            .send(register)
-            .await
-            .map_err(|_| "the engine's command channel closed".to_owned())?;
-        loaded += 1;
-    }
-    Ok(loaded)
 }
 
 /// Marks the cache running on `instance` and applies its events until it fails or the cache stops.

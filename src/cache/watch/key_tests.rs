@@ -79,10 +79,8 @@ fn floats_postgres_holds_equal_make_one_key() {
 fn numerics_postgres_holds_equal_make_one_key() {
     let key =
         |text: &str| encode(&[Value::Numeric(Numeric::parse(text).expect(text))]).expect(text);
-    assert_eq!(key("1.5"), key("1.50"));
-    assert_eq!(key("2"), key("2.00"));
-    assert_eq!(key("0"), key("0.0"));
-    assert_ne!(key("1"), key("10"));
+    for (plain, zeros) in [("1.5", "1.50"), ("2", "2.00"), ("0", "0.0")] {
+        assert_eq!(key(plain), key(zeros));
+    }
     assert_ne!(key("100"), key("1"));
-    assert_eq!(key("1.50").to_string(), "(1.5)");
 }

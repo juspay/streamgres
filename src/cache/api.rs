@@ -724,47 +724,12 @@ impl Streamgres {
         }
     }
 
-    /// Turns a failed degraded admission into its final read outcome, when it must not wait.
-    async fn degraded_outcome(
-        &self,
-        sql: &Sql,
-        refusal: &Refusal,
-        deadline: tokio::time::Instant,
-    ) -> Option<Outcome> {
-        if !matches!(refusal, Refusal::NotReady(_)) {
-            return None;
-        }
-        let admission = tokio::time::timeout_at(deadline, self.validate_degraded(sql))
-            .await
-            .unwrap_or_else(|_| {
-                Err(Refusal::NotReady(
-                    "the read wait expired during the admission check".into(),
-                ))
-            });
-        if let Err(admission) = admission
-            && (!self.waits(refusal) || matches!(&admission, Refusal::Unsupported(_)))
-        {
-            return Some(match self.unsupported(admission) {
-                Ok(outcome) => outcome,
-                Err(reason) => (
-                    Err(Error::NotReady(reason.to_string())),
-                    Served::Failed,
-                    Some(reason.to_string()),
-                ),
-            });
-        }
-        None
-    }
-
     /// The rest of a read, on Streamgres's runtime: the reader checked, then the wait or the fallback.
     async fn finish(self, sql: Arc<Sql>, ttl: Option<Ttl>, begun: Begun) -> Outcome {
         let deadline = deadline(self.inner.cache.read_wait());
         let refusal = match begun {
             Begun::Done(outcome) => return outcome,
             Begun::Refused(refusal) => refusal,
-            Begun::Unchecked if self.inner.cache.stopped() => {
-                Refusal::NotReady("the engine is not running".into())
-            }
             Begun::Unchecked => match self.read_cache(&sql, ttl).await {
                 Ok(rows) => return (Ok(rows), Served::Memory, None),
                 Err(refusal) => match self.unsupported(refusal) {
@@ -773,18 +738,21 @@ impl Streamgres {
                 },
             },
         };
-        // Nothing will answer from memory again, so only the fallback is worth asking the database for.
-        if self.inner.cache.stopped() && !self.inner.fallback {
-            let reason = refusal.to_string();
-            return (
-                Err(Error::NotReady(reason.clone())),
-                Served::Failed,
-                Some(reason),
-            );
-        }
         // An engine not ready cannot classify the statement, so the database's catalog does first.
-        if let Some(outcome) = self.degraded_outcome(&sql, &refusal, deadline).await {
-            return outcome;
+        if matches!(refusal, Refusal::NotReady(_))
+            && let Err(admission) = tokio::time::timeout_at(deadline, self.validate_degraded(&sql))
+                .await
+                .unwrap_or_else(|_| Err(Refusal::NotReady("the read wait ran out".into())))
+            && (!self.waits(&refusal) || matches!(admission, Refusal::Unsupported(_)))
+        {
+            return match self.unsupported(admission) {
+                Ok(outcome) => outcome,
+                Err(reason) => (
+                    Err(Error::NotReady(reason.to_string())),
+                    Served::Failed,
+                    Some(reason.to_string()),
+                ),
+            };
         }
         let refusal = if self.waits(&refusal) {
             match self.await_rows(&sql, ttl, refusal, deadline).await {

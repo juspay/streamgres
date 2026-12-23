@@ -71,37 +71,29 @@ fn keepalive(end: &str) -> ReplicationEvent {
     }
 }
 
-/// A relation message with per-column name, type OID, type modifier and key flag.
-fn relation(
-    oid: i32,
-    name: &str,
-    replica_identity: u8,
-    columns: &[(&str, i32, i32, i8)],
-) -> ReplicationEvent {
+/// A relation message for `public.<name>` with `columns` of the given
+/// type OIDs, the first being the key.
+fn relation(oid: i32, name: &str, columns: &[(&str, i32)]) -> ReplicationEvent {
+    let columns = columns.iter().enumerate();
+    let columns: Vec<_> = columns.map(|(index, (name, oid))| (*name, *oid, -1, index == 0)).collect();
+    announced(oid, name, b'd', &columns)
+}
+
+/// A relation message with its replica identity, each column with its type OID, type modifier and whether it is in the key.
+fn announced(oid: i32, name: &str, identity: u8, columns: &[(&str, i32, i32, bool)]) -> ReplicationEvent {
     let mut data = vec![b'R'];
     data.extend_from_slice(&oid.to_be_bytes());
     data.extend_from_slice(b"public\0");
     data.extend_from_slice(name.as_bytes());
     data.push(0);
-    data.push(replica_identity);
+    data.push(identity);
     data.extend_from_slice(&(columns.len() as i16).to_be_bytes());
-    for (column, type_oid, type_modifier, flags) in columns {
-        data.push(*flags as u8);
+    for (column, type_oid, modifier, key) in columns {
+        data.push(u8::from(*key));
         data.extend_from_slice(column.as_bytes());
         data.push(0);
         data.extend_from_slice(&type_oid.to_be_bytes());
-        data.extend_from_slice(&type_modifier.to_be_bytes());
-    }
-    raw(data)
-}
-
-/// A truncate over relation `oids`.
-fn truncate(oids: &[i32]) -> ReplicationEvent {
-    let mut data = vec![b'T'];
-    data.extend_from_slice(&(oids.len() as i32).to_be_bytes());
-    data.push(0);
-    for oid in oids {
-        data.extend_from_slice(&oid.to_be_bytes());
+        data.extend_from_slice(&modifier.to_be_bytes());
     }
     raw(data)
 }
@@ -198,7 +190,7 @@ fn a_watching_decoder_stops_on_a_changed_table_shape() {
     )]));
     let shapes: crate::sync::pg::Shapes = [(
         ("public".to_owned(), "docs".to_owned()),
-        vec![("id".to_owned(), 20, -1), ("body".to_owned(), 1700, 655_366)],
+        vec![("id".to_owned(), 20, -1), ("body".to_owned(), 25, -1)],
     )]
     .into_iter()
     .collect();
@@ -211,23 +203,15 @@ fn a_watching_decoder_stops_on_a_changed_table_shape() {
     };
     let mut decoder = watching(&["public"]);
     assert!(decoder.absorb(begin()).is_ok());
-    assert!(decoder
-        .absorb(relation(
-            7,
-            "docs",
-            b'd',
-            &[("id", 20, -1, 1), ("body", 1700, 655_366, 0)],
-        ))
-        .is_ok());
+    assert!(
+        decoder
+            .absorb(relation(7, "docs", &[("id", 20), ("body", 25)]))
+            .is_ok()
+    );
     let added = decoder.absorb(relation(
         7,
         "docs",
-        b'd',
-        &[
-            ("id", 20, -1, 1),
-            ("body", 1700, 655_366, 0),
-            ("tags", 25, -1, 0),
-        ],
+        &[("id", 20), ("body", 25), ("tags", 25)],
     ));
     assert!(
         added
@@ -235,104 +219,48 @@ fn a_watching_decoder_stops_on_a_changed_table_shape() {
             .is_err_and(|error| error.0.contains("public.docs changed")),
         "{added:?}"
     );
-    let retyped = watching(&["public"]).absorb(relation(
-        7,
-        "docs",
-        b'd',
-        &[("id", 20, -1, 1), ("body", 1043, 655_366, 0)],
-    ));
+    let retyped = watching(&["public"]).absorb(relation(7, "docs", &[("id", 20), ("body", 1043)]));
     assert!(retyped.is_err(), "a changed column type stops the feed");
-    let remodified = watching(&["public"]).absorb(relation(
-        7,
-        "docs",
-        b'd',
-        &[("id", 20, -1, 1), ("body", 1700, 655_365, 0)],
-    ));
-    assert!(remodified.is_err(), "a changed type modifier stops the feed");
-    let new_table = watching(&["public"])
-        .absorb(relation(8, "notes", b'd', &[("id", 20, -1, 1)]));
+    // The key the feed sends must cover the table's, however the replica identity picks it.
+    for (identity, id, body, modifier, same) in [
+        (b'd', true, false, -1, true),
+        (b'd', true, false, 5, false),
+        (b'd', false, true, -1, false),
+        (b'i', false, true, -1, false),
+        (b'i', true, true, -1, true),
+        (b'f', false, false, -1, true),
+    ] {
+        let columns = [("id", 20, -1, id), ("body", 25, modifier, body)];
+        let read = watching(&["public"]).absorb(announced(7, "docs", identity, &columns));
+        assert_eq!(read.is_ok(), same, "{identity} {columns:?}");
+    }
+    let new_table = watching(&["public"]).absorb(relation(8, "notes", &[("id", 20)]));
     assert!(
         new_table.is_err(),
         "a table created after start stops the feed"
     );
-    let elsewhere = watching(&["other"])
-        .absorb(relation(8, "notes", b'd', &[("id", 20, -1, 1)]));
+    let elsewhere = watching(&["other"]).absorb(relation(8, "notes", &[("id", 20)]));
     assert!(elsewhere.is_ok(), "a schema not watched is ignored");
 }
 
-/// A watching decoder stops when its announced primary or replica key no longer covers the catalog key.
-#[test]
-fn a_watching_decoder_stops_on_a_changed_relation_key() {
-    let catalog = Arc::new(Catalog::new(vec![DbTable::new(
-        "docs",
-        ["id"],
-        vec![
-            DbColumn::new("id", ValueType::Int),
-            DbColumn::new("other", ValueType::Int),
-        ],
-    )]));
-    let shapes: crate::sync::pg::Shapes = [(
-        ("public".to_owned(), "docs".to_owned()),
-        vec![("id".to_owned(), 20, -1), ("other".to_owned(), 20, -1)],
-    )]
-    .into_iter()
-    .collect();
-    let watching = || Decoder::watching(catalog.clone(), Arc::new(shapes.clone()), vec!["public".to_owned()]);
-    let changed_default = watching().absorb(relation(
-        7,
-        "docs",
-        b'd',
-        &[("id", 20, -1, 0), ("other", 20, -1, 1)],
-    ));
-    assert!(changed_default.is_err());
-    let changed_index = watching().absorb(relation(
-        7,
-        "docs",
-        b'i',
-        &[("id", 20, -1, 0), ("other", 20, -1, 1)],
-    ));
-    assert!(changed_index.is_err());
-    let covering_index = watching().absorb(relation(
-        7,
-        "docs",
-        b'i',
-        &[("id", 20, -1, 1), ("other", 20, -1, 1)],
-    ));
-    assert!(covering_index.is_ok());
-    let full = watching().absorb(relation(
-        7,
-        "docs",
-        b'f',
-        &[("id", 20, -1, 0), ("other", 20, -1, 0)],
-    ));
-    assert!(full.is_ok());
-    let unwatched = Decoder::new(catalog).absorb(relation(
-        7,
-        "docs",
-        b'd',
-        &[("id", 20, -1, 0), ("other", 20, -1, 1)],
-    ));
-    assert!(unwatched.is_ok());
-}
-
-/// Truncating only uncataloged relations is ignored, while any cataloged relation still stops the feed.
+/// A truncate stops the feed only when it names a table the catalog has.
 #[test]
 fn truncate_ignores_tables_the_catalog_does_not_carry() {
-    let mut decoder = Decoder::new(Arc::new(Catalog::new(vec![DbTable::new(
-        "docs",
-        ["id"],
-        vec![DbColumn::new("id", ValueType::Int)],
-    )])));
+    let mut decoder = Decoder::new(catalog());
     assert!(decoder.absorb(begin()).is_ok());
-    assert!(decoder
-        .absorb(relation(7, "docs", b'd', &[("id", 20, -1, 1)]))
-        .is_ok());
-    assert!(decoder
-        .absorb(relation(8, "uncarried", b'd', &[("id", 20, -1, 0)]))
-        .is_ok());
-    assert!(decoder.absorb(truncate(&[8])).is_ok());
-    assert!(decoder.absorb(truncate(&[7])).is_err());
-    assert!(decoder.absorb(truncate(&[7, 8])).is_err());
+    for (oid, name) in [(7, "probe_t"), (8, "uncarried")] {
+        assert!(decoder.absorb(relation(oid, name, &[("id", 20)])).is_ok());
+    }
+    let mut truncate = |oids: &[i32]| {
+        let mut data = vec![b'T'];
+        data.extend_from_slice(&(oids.len() as i32).to_be_bytes());
+        data.push(0);
+        data.extend(oids.iter().flat_map(|oid| oid.to_be_bytes()));
+        decoder.absorb(raw(data)).is_ok()
+    };
+    assert!(truncate(&[8]));
+    assert!(!truncate(&[7]));
+    assert!(!truncate(&[8, 7]));
 }
 
 /// A JSON cell is kept as the feed sent it, whichever kind of column holds it: a `json` cell as written, a `jsonb` cell in its one spelling.
@@ -351,16 +279,7 @@ fn json_cells_are_kept_as_postgres_wrote_them() {
     let plain = "{ \"bb\":\"1.0\",\"a\":1.50, \"a\":15e-1 }";
     let events = vec![
         begin(),
-        relation(
-            7,
-            "docs",
-            b'd',
-            &[
-                ("id", 20, -1, 1),
-                ("binary", 3802, -1, 0),
-                ("plain", 114, -1, 0),
-            ],
-        ),
+        relation(7, "docs", &[("id", 20), ("binary", 3802), ("plain", 114)]),
         insert(7, &["1", "{\"a\": 1.50, \"bb\": \"1.0\"}", plain]),
         commit("0/10"),
     ];

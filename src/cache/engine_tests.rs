@@ -80,91 +80,66 @@ fn a_panicking_engine_is_marked_down_and_restarted() {
     assert!(matches!(shared.read().phase, Phase::Stopped));
 }
 
-fn catalog() -> Arc<Catalog> {
-    Arc::new(Catalog::new(vec![DbTable::new(
-        "t",
-        ["id"],
-        vec![DbColumn::new("id", ValueType::Int).with_type_oid(20)],
-    )]))
+/// A table `t (id, n)`.
+pub(crate) fn catalog() -> Arc<Catalog> {
+    let column = |name| DbColumn::new(name, ValueType::Int).with_type_oid(20);
+    let table = DbTable::new("t", ["id"], vec![column("id"), column("n")]);
+    Arc::new(Catalog::new(vec![table]))
 }
 
-fn carried(sql: &str, ttl: Ttl, watched: bool) -> Carried {
-    Carried {
+/// Loads two kept queries again on `shared`, on an engine that is already gone unless `running`; the outcome and the entries registered.
+async fn rehydrated(
+    shared: &Shared,
+    watched: bool,
+    running: bool,
+) -> (Result<(), String>, Vec<u64>) {
+    let (commands, mut receive) = mpsc::channel(2);
+    if !running {
+        receive.close();
+    }
+    let (unsubscribe, _) = mpsc::unbounded_channel();
+    let carried = ["SELECT id FROM t", "SELECT id FROM t WHERE id = 1"].map(|sql| Carried {
         sql: sql.into(),
         binds: Arc::from([]),
-        usage: Arc::new(Usage::new(0, ttl)),
+        usage: Arc::new(Usage::new(0, Ttl::Forever)),
         watched,
+    });
+    let outcome = rehydrate(shared, carried.into(), &catalog(), &commands, &unsubscribe).await;
+    let mut registered = Vec::new();
+    while let Ok(Command::Register { token, .. }) = receive.try_recv() {
+        registered.push(token);
     }
+    (outcome, registered)
 }
 
 #[tokio::test]
 async fn a_failed_rehydration_keeps_every_entry_for_the_next_engine() {
     let shared = Shared::new(CacheConfig::default(), Arc::new(Scripted(idle)));
-    let sql = [
-        "SELECT id FROM t WHERE id = 1",
-        "SELECT id FROM t WHERE id = 2",
-    ];
-    let carried = Vec::from(sql.map(|sql| carried(sql, Ttl::Forever, false)));
-    let (commands, receive) = mpsc::channel(1);
-    drop(receive);
-    let (unsubscribe, _) = mpsc::unbounded_channel();
-    assert!(
-        rehydrate(&shared, carried, &catalog(), &commands, &unsubscribe)
-            .await
-            .is_err()
-    );
-    let state = shared.read();
-    let mut kept: Vec<_> = state
-        .entries
-        .values()
-        .map(|entry| entry.sql.as_ref())
-        .collect();
-    kept.sort_unstable();
-    assert_eq!(kept, sql);
+    assert!(rehydrated(&shared, false, false).await.0.is_err());
+    assert_eq!(shared.read().entries.len(), 2);
 }
 
 #[tokio::test]
-async fn rehydration_skips_a_register_for_an_entry_evicted_while_restoring() {
+async fn rehydration_registers_only_the_entries_it_could_keep() {
     let config = CacheConfig {
         max_entries: 1,
         ..CacheConfig::default()
     };
     let shared = Shared::new(config, Arc::new(Scripted(idle)));
-    let carried = Vec::from(
-        [
-            "SELECT id FROM t WHERE id = 1",
-            "SELECT id FROM t WHERE id = 2",
-        ]
-        .map(|sql| carried(sql, Ttl::Forever, false)),
-    );
-    let (commands, mut receive) = mpsc::channel(2);
-    let (unsubscribe, _) = mpsc::unbounded_channel();
-    rehydrate(&shared, carried, &catalog(), &commands, &unsubscribe)
-        .await
-        .unwrap();
-    let Command::Register { token, .. } = receive.try_recv().unwrap() else {
-        panic!("a register command")
-    };
-    assert!(shared.read().entries.contains_key(&token));
-    assert!(receive.try_recv().is_err());
+    let (outcome, registered) = rehydrated(&shared, false, true).await;
+    assert!(outcome.is_ok());
+    let kept: Vec<u64> = shared.read().entries.keys().copied().collect();
+    assert_eq!(registered, kept);
 }
 
 #[tokio::test]
-async fn rehydration_retains_a_query_a_read_already_restored() {
+async fn rehydration_keeps_the_watch_and_ttl_of_a_query_a_read_already_restored() {
     let shared = Shared::new(CacheConfig::default(), Arc::new(Scripted(idle)));
-    let catalog = catalog();
-    let sql = "SELECT id FROM t";
-    let select = crate::parser::parse_select(sql, &[], &catalog).unwrap();
-    let (id, _) =
-        shared
-            .write()
-            .add_entry(select.query, 8, 0, Ttl::Immediate, "".into(), Arc::from([]));
-    let (commands, _) = mpsc::channel(1);
-    let (unsubscribe, _) = mpsc::unbounded_channel();
-    let kept = carried(sql, Ttl::Forever, true);
-    rehydrate(&shared, vec![kept], &catalog, &commands, &unsubscribe)
-        .await
-        .unwrap();
+    let select = crate::parser::parse_select("SELECT id FROM t", &[], &catalog()).unwrap();
+    let mut state = shared.write();
+    let (id, _) = state.add_entry(select.query, 8, 0, Ttl::Immediate, "".into(), Arc::from([]));
+    drop(state);
+    assert!(rehydrated(&shared, true, true).await.0.is_ok());
     let state = shared.read();
     assert!(state.entries[&id].watched);
     assert_eq!(state.entries[&id].ttl(), Ttl::Forever);

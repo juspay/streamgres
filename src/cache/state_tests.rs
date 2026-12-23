@@ -295,9 +295,5 @@ fn changes_held_back_while_settling_are_weighed() {
     };
     state.apply(&row, &tight, &shared.counters);
     assert!(matches!(state.entries[&id].fill, Fill::Settling(_, None)));
-    assert_eq!(
-        state.bytes, settled,
-        "applied, the changes of one row weigh as that row"
-    );
-    assert_eq!(state.entries[&id].bytes, settled);
+    assert_eq!((state.bytes, state.entries[&id].bytes), (settled, settled));
 }
