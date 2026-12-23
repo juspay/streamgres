@@ -73,13 +73,15 @@ impl fmt::Display for SchemaChange {
 /// their values, or `None` when it already carries them all: the fast
 /// path is one pointer comparison (a row decoded on the table's current
 /// layout shares the layout's allocation), the slow one a lookup per
-/// added column, and a rebuild only for a row from before the change.
+/// added column, and a rebuild only for a row from before the change. A
+/// partial image stays as it is: its other missing columns are unknown.
 pub fn conform(
     image: &DataFrameRow,
     schema: &Arc<RowSchema>,
     added: &[(ColumnName, Value)],
 ) -> Option<DataFrameRow> {
-    if Arc::ptr_eq(image.data.schema(), schema)
+    if image.data.is_partial()
+        || Arc::ptr_eq(image.data.schema(), schema)
         || added
             .iter()
             .all(|(column, _)| image.data.contains_key(column))
