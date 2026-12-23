@@ -381,9 +381,10 @@ impl SingleTableIVM {
     /// they bring are the rows `sub` lacks too.
     fn join_reads(&mut self, sub: SubId, twin: SubId) {
         let mut joined = 0u32;
-        for readers in self.readers.values_mut() {
+        for (id, readers) in self.readers.iter_mut() {
             if readers.contains(&twin) && !readers.contains(&sub) {
                 readers.push(sub);
+                self.joined.push((*id, vec![sub]));
                 joined += 1;
             }
         }

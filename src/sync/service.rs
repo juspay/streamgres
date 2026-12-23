@@ -164,7 +164,7 @@ impl Transaction {
 ///   finished with it. A consumer serves once the position covers the
 ///   floor. With several consumers, one already serving hears only the
 ///   commits with deltas, watched writes or opened reads for it.
-///   `opened` lists the reads its rows wait on, each later closed by a `Landed`.
+///   `opened` lists the reads its rows wait on, new or already out, each later closed by a `Landed`.
 /// - `Hydrated`: subscriptions whose first rows have all arrived (every
 ///   part of their tree is live), each named once.
 /// - `Capped`: a page of the subscription stopped reaching past the rows
@@ -843,32 +843,40 @@ where
         }
     }
 
-    /// Track the step's new reads when `fenced`, returning per sink the reads its subscriptions wait on.
+    /// Track the step's new reads, and the open ones it joined, when `fenced`, returning per sink the reads its subscriptions wait on.
     fn open(&mut self, selects: &[Fetch], fenced: bool) -> Vec<Vec<Opened>> {
         let mut opened: Vec<Vec<Opened>> = (0..self.sinks.len()).map(|_| Vec::new()).collect();
+        let joined = self.runtime.take_joined();
         let unseen = self.unseen;
+        let mut waits: Vec<Opened> = Vec::new();
         for fetch in selects {
             if fetch.id.0 < unseen {
                 continue;
             }
             self.unseen = self.unseen.max(fetch.id.0 + 1);
-            if !fenced {
-                continue;
+            if fenced {
+                waits.push((fetch.id, self.runtime.waiting_on(fetch.id)));
             }
-            let mut told = Vec::new();
-            for sub in self.runtime.waiting_on(fetch.id) {
+        }
+        if !fenced {
+            return opened;
+        }
+        // A read new in this step already names everyone who joined it.
+        waits.extend(joined.into_iter().filter(|(id, _)| id.0 < unseen));
+        for (id, subs) in waits {
+            let told = self.open_reads.entry(id).or_default();
+            for sub in subs {
                 let Some(&sink) = self.owners.get(&sub) else {
                     continue;
                 };
                 match opened[sink].last_mut() {
-                    Some((id, subs)) if *id == fetch.id => subs.push(sub),
-                    _ => {
-                        opened[sink].push((fetch.id, vec![sub]));
-                        told.push(sink);
-                    }
+                    Some((last, subs)) if *last == id => subs.push(sub),
+                    _ => opened[sink].push((id, vec![sub])),
+                }
+                if !told.contains(&sink) {
+                    told.push(sink);
                 }
             }
-            self.open_reads.insert(fetch.id, told);
         }
         opened
     }

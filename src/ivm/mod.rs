@@ -198,6 +198,7 @@ pub struct SingleTableUpdate {
 /// - `rows_out`: the rows being read again by primary key
 ///   ([`FetchKind::Row`]), by table and key: one read per row, which a
 ///   subscription needing the row meanwhile joins instead of asking again.
+/// - `joined`: the reads already out that a row reader or a new twin joined since the runtime last took them, each with who joined.
 /// - `write_epoch`: monotonic write number; disjunct counters are lazily
 ///   invalidated by comparing against it, so no per-write reset sweep is
 ///   needed.
@@ -228,6 +229,7 @@ pub struct SingleTableIVM {
     readers: IdMap<FetchId, Vec<SubId>>,
     requests: Vec<Fetch>,
     rows_out: HashMap<(TableName, DataFrameKey), FetchId>,
+    joined: Vec<(FetchId, Vec<SubId>)>,
     write_epoch: u64,
     next_sub: u64,
     next_fetch: u64,
@@ -279,6 +281,7 @@ impl SingleTableIVM {
             readers: IdMap::default(),
             requests: Vec::new(),
             rows_out: HashMap::new(),
+            joined: Vec::new(),
             write_epoch: 0,
             next_sub: 0,
             next_fetch: 0,
@@ -304,6 +307,11 @@ impl SingleTableIVM {
     /// Take the storage reads recorded since the last call, oldest first.
     pub fn take_requests(&mut self) -> Vec<Fetch> {
         std::mem::take(&mut self.requests)
+    }
+
+    /// Take the reads already out that subscriptions joined since the last call, each with who joined.
+    pub fn take_joined(&mut self) -> Vec<(FetchId, Vec<SubId>)> {
+        std::mem::take(&mut self.joined)
     }
 
     /// Whether a storage read `sub` is waiting on is still out.
@@ -769,6 +777,11 @@ impl Engine for SingleTableIVM {
     /// [`SingleTableIVM::take_requests`].
     fn requests(&mut self) -> Vec<Fetch> {
         self.take_requests()
+    }
+
+    /// [`SingleTableIVM::take_joined`].
+    fn joined(&mut self) -> Vec<(FetchId, Vec<SubId>)> {
+        self.take_joined()
     }
 
     /// [`SingleTableIVM::add_column`] for a column added; nothing for a

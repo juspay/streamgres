@@ -15,7 +15,7 @@ use tokio::task::{LocalSet, spawn_local};
 use streamgres::ivm::MultiTableIVM;
 use streamgres::model::*;
 use streamgres::sync::{
-    Command, Event, Lsn, MemoryStorage, Service, Storage, StorageError, SubId, Transaction,
+    Command, Event, Lsn, MemoryStorage, Opened, Service, Storage, StorageError, SubId, Transaction,
 };
 
 /// Run `body` on a current-thread runtime with a local task set (the
@@ -62,8 +62,8 @@ fn open_tickets() -> MultiTableReadQuery {
 
 /// A driver over `storage`, with the events it sends and the commands it
 /// takes; the driver runs as a task of the caller's local set.
-fn start(
-    storage: Rc<MemoryStorage>,
+fn start<S: Storage + 'static>(
+    storage: Rc<S>,
 ) -> (
     mpsc::Sender<Command<MultiTableReadQuery>>,
     mpsc::UnboundedReceiver<Event>,
@@ -866,6 +866,296 @@ fn a_commit_names_the_reads_its_rows_wait_on() {
                 Event::Landed { closed: Some(closed), updates, .. } if closed == read && !updates.is_empty()
             )),
             "the landing that brings the conversation closes the read, got {seen:?}"
+        );
+    });
+}
+
+/// Every ticket whose `column` equals `value`.
+fn tickets_where(column: &str, value: &str) -> MultiTableReadQuery {
+    MultiTableReadQuery::single(SingleTableReadQuery::new(
+        "tickets",
+        Where::condition(column, ComparisonOperator::EQ, value),
+        OrderBy::new("id", Order::ASC),
+        u32::MAX,
+    ))
+}
+
+/// An update of ticket 5 whose image lacks the large `body`, as the feed sends it.
+fn partial_ticket(status: &str, owner: &str) -> WriteQuery {
+    WriteQuery::UPDATE(UpdateQuery {
+        table: TableName::from("tickets"),
+        pkey_value: DataFrameKey::new(pkey(5)),
+        record: DataFrameRow::partial([
+            ("id", Value::Int(5)),
+            ("status", Value::from(status)),
+            ("owner", Value::from(owner)),
+        ]),
+    })
+}
+
+/// The reads the commits among `events` say their rows wait on.
+fn reads_named(events: &[Event]) -> Vec<Opened> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Committed { opened, .. } => Some(opened.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// A commit whose row is already being read for another subscription names that read for the subscriptions that joined, on their own sink, and the landing closes it on both sinks.
+#[test]
+fn a_commit_names_the_open_read_it_joins() {
+    block_on(async {
+        let inner = MemoryStorage::new();
+        inner.apply(&row_of(
+            "tickets",
+            5,
+            &[
+                ("status", Value::from("OPEN")),
+                ("owner", Value::from("bob")),
+                ("body", Value::from("big")),
+            ],
+        ));
+        let open = Rc::new(std::cell::Cell::new(true));
+        let storage = Rc::new(Gated {
+            inner,
+            open: open.clone(),
+        });
+        let (first_tx, mut first) = mpsc::unbounded_channel();
+        let (second_tx, mut second) = mpsc::unbounded_channel();
+        let (service, commands) =
+            Service::new(MultiTableIVM::new(), storage, first_tx.clone());
+        spawn_local(service.with_sinks(vec![first_tx, second_tx]).run());
+        for (sink, query) in [
+            (0, tickets_where("status", "ACTIVE")),
+            (1, tickets_where("owner", "alice")),
+        ] {
+            commands
+                .send(Command::Register {
+                    sink,
+                    query,
+                    token: sink as u64,
+                })
+                .await
+                .expect("send");
+        }
+        let (_, active) = registered(&drain(&mut first).await).expect("registered");
+        let (_, alices) = registered(&drain(&mut second).await).expect("registered");
+
+        open.set(false);
+        for (at, owner) in [(100, "bob"), (101, "alice")] {
+            commands
+                .send(Command::Transaction(Transaction::new(
+                    vec![partial_ticket("ACTIVE", owner)],
+                    Lsn(at),
+                )))
+                .await
+                .expect("send");
+        }
+        let on_first = reads_named(&drain(&mut first).await);
+        let on_second = reads_named(&drain(&mut second).await);
+        assert_eq!(on_first.len(), 1, "named once to the sink that asked");
+        let read = on_first[0].0;
+        assert_eq!(on_first, vec![(read, vec![active])]);
+        assert_eq!(on_second, vec![(read, vec![alices])], "named to the joiner");
+
+        open.set(true);
+        for events in [&mut first, &mut second] {
+            let landed = drain(events).await;
+            assert!(
+                landed.iter().any(|event| matches!(
+                    event,
+                    Event::Landed { closed: Some(closed), updates, .. }
+                        if *closed == read && !updates.is_empty()
+                )),
+                "the row and the close arrive together, got {landed:?}"
+            );
+        }
+    });
+}
+
+/// A store whose list reads come back empty from before every write, and whose reads by key wait for the gate.
+struct Behind {
+    rows: Gated,
+}
+
+impl Storage for Behind {
+    /// The gated row for a read by key; an empty snapshot at location zero for any other.
+    async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError> {
+        if query.order_by.is_empty() {
+            return self.rows.select(query).await;
+        }
+        Ok(Snapshot {
+            at: Lsn(0),
+            rows: Vec::new(),
+        })
+    }
+
+    /// Nothing to advance: the store stays behind.
+    fn advance(&self, _feed: Lsn) {}
+
+    /// Always zero, so every write is kept for the reads.
+    fn floor(&self) -> Lsn {
+        Lsn(0)
+    }
+
+    /// [`MemoryStorage::absorb`].
+    fn absorb(&self, write: &WriteQuery, at: Lsn) {
+        self.rows.absorb(write, at)
+    }
+}
+
+/// A commit that joins a read a first load started names it for the joiner alone, and its landing is then reported as a close.
+#[test]
+fn a_commit_that_joins_a_first_loads_read_hears_it_close() {
+    block_on(async {
+        let inner = MemoryStorage::new();
+        inner.apply(&row_of(
+            "tickets",
+            5,
+            &[
+                ("status", Value::from("OPEN")),
+                ("owner", Value::from("bob")),
+                ("body", Value::from("big")),
+            ],
+        ));
+        let open = Rc::new(std::cell::Cell::new(false));
+        let storage = Rc::new(Behind {
+            rows: Gated {
+                inner,
+                open: open.clone(),
+            },
+        });
+        let (commands, mut events) = start(storage);
+        let register = |token, query| Command::Register {
+            sink: 0,
+            query,
+            token,
+        };
+        let commit = |at, owner| {
+            Command::Transaction(Transaction::new(
+                vec![partial_ticket("ACTIVE", owner)],
+                Lsn(at),
+            ))
+        };
+
+        let alices_query = tickets_where("owner", "alice");
+        commands.send(register(1, alices_query)).await.expect("send");
+        let (_, alices) = registered(&drain(&mut events).await).expect("registered");
+        commands.send(commit(100, "bob")).await.expect("send");
+        assert!(reads_named(&drain(&mut events).await).is_empty());
+
+        // Its first load finds the partial write and reads the row again.
+        let active = tickets_where("status", "ACTIVE");
+        commands.send(register(2, active)).await.expect("send");
+        let loading = drain(&mut events).await;
+        assert_eq!(shapes(&loading), vec!["registered"], "still loading");
+
+        commands.send(commit(101, "alice")).await.expect("send");
+        let named = reads_named(&drain(&mut events).await);
+        assert_eq!(named.len(), 1, "got {named:?}");
+        assert_eq!(named[0].1, vec![alices], "only the joiner is named");
+
+        open.set(true);
+        let landed = drain(&mut events).await;
+        assert!(
+            landed.iter().any(|event| matches!(
+                event,
+                Event::Landed { closed: Some(closed), updates, .. }
+                    if *closed == named[0].0 && !updates.is_empty()
+            )),
+            "got {landed:?}"
+        );
+    });
+}
+
+/// The members whose `column` equals `value`, each with the first two messages of its conversation.
+fn members_with_messages(column: &str, value: &str) -> MultiTableReadQuery {
+    let members = SingleTableReadQuery::new(
+        "members",
+        Where::condition(column, ComparisonOperator::EQ, value),
+        OrderBy::new("id", Order::ASC),
+        u32::MAX,
+    );
+    let messages = SingleTableReadQuery::new(
+        "messages",
+        Where::AND(Vec::new()),
+        OrderBy::new("id", Order::ASC),
+        2,
+    );
+    MultiTableReadQuery::new(
+        members,
+        vec![Join::left(
+            MultiTableReadQuery::single(messages),
+            "conv",
+            "conv",
+        )],
+    )
+}
+
+/// A commit whose child window is the twin of another query's, still being read, names that read for its own subscription.
+#[test]
+fn a_commit_names_the_read_its_window_shares() {
+    block_on(async {
+        let inner = MemoryStorage::new();
+        inner.apply(&row_of("messages", 70, &[("conv", Value::Int(7))]));
+        let open = Rc::new(std::cell::Cell::new(true));
+        let storage = Rc::new(Gated {
+            inner,
+            open: open.clone(),
+        });
+        let (commands, mut events) = start(storage);
+        let mut subs = Vec::new();
+        for (token, query) in [
+            (1, members_with_messages("user", "me")),
+            (2, members_with_messages("role", "admin")),
+        ] {
+            commands
+                .send(Command::Register {
+                    sink: 0,
+                    query,
+                    token,
+                })
+                .await
+                .expect("send");
+            subs.push(registered(&drain(&mut events).await).expect("registered").1);
+        }
+
+        open.set(false);
+        for (id, user, role) in [(1, "me", "guest"), (2, "you", "admin")] {
+            let member = row_of(
+                "members",
+                id,
+                &[
+                    ("conv", Value::Int(7)),
+                    ("user", Value::from(user)),
+                    ("role", Value::from(role)),
+                ],
+            );
+            let at = Lsn(100 + id as u64);
+            commands
+                .send(Command::Transaction(Transaction::new(vec![member], at)))
+                .await
+                .expect("send");
+        }
+        let named = reads_named(&drain(&mut events).await);
+        assert_eq!(named.len(), 2, "each commit names the read, got {named:?}");
+        assert_eq!(named[0].0, named[1].0, "one read serves both windows");
+        assert_eq!(named[0].1, vec![subs[0]]);
+        assert_eq!(named[1].1, vec![subs[1]]);
+
+        open.set(true);
+        let landed = drain(&mut events).await;
+        assert!(
+            landed.iter().any(|event| matches!(
+                event,
+                Event::Landed { closed: Some(closed), updates, .. }
+                    if *closed == named[1].0 && !updates.is_empty()
+            )),
+            "got {landed:?}"
         );
     });
 }

@@ -217,6 +217,9 @@ pub trait Engine {
     /// asked for.
     fn requests(&mut self) -> Vec<Fetch>;
 
+    /// Take the reads already out that a step's rows also wait on, since the last call, each with the subscriptions that joined it.
+    fn joined(&mut self) -> Vec<(FetchId, Vec<SubId>)>;
+
     /// A migration grew the schema: a table the engine may see rows of
     /// from now on (nothing to do for it, its frame is made on first use),
     /// or a column added to a table, which every row the engine holds of

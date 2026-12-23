@@ -3526,6 +3526,28 @@ impl Engine for MultiTableIVM {
         self.take_requests()
     }
 
+    /// The reads joined, each with every subscription of the trees whose parts joined it.
+    fn joined(&mut self) -> Vec<(FetchId, Vec<SubId>)> {
+        let mut joined = Vec::new();
+        for (id, parts) in self.single.take_joined() {
+            let mut trees: Vec<TreeId> = Vec::new();
+            for part in parts {
+                if let Some((tree_id, _)) = self.parts.get(&part)
+                    && !trees.contains(tree_id)
+                {
+                    trees.push(*tree_id);
+                }
+            }
+            let subs = trees
+                .iter()
+                .filter_map(|tree_id| self.trees.get(tree_id))
+                .flat_map(|tree| tree.subscribers.iter().copied())
+                .collect();
+            joined.push((id, subs));
+        }
+        joined
+    }
+
     /// Every part of the subscription's tree is live, with no read out.
     fn hydrated(&self, sub: SubId) -> bool {
         let Some(tree) = self

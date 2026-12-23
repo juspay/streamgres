@@ -110,6 +110,9 @@ impl SingleTableIVM {
                 let waiting = self.readers.entry(id).or_default();
                 readers.retain(|reader| !waiting.contains(reader));
                 waiting.extend(readers.iter().copied());
+                if !readers.is_empty() {
+                    self.joined.push((id, readers.clone()));
+                }
             }
             None => {
                 let id = FetchId(self.next_fetch);

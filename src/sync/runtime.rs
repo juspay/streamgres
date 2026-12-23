@@ -280,6 +280,11 @@ impl<E: Engine> Runtime<E> {
         step
     }
 
+    /// [`Engine::joined`]: the reads already out that subscriptions joined since the last call.
+    pub fn take_joined(&mut self) -> Vec<(FetchId, Vec<SubId>)> {
+        self.engine.joined()
+    }
+
     /// [`Engine::take_capped`]: the subscriptions one of whose pages
     /// stopped reaching past its rejected rows since the last call.
     pub fn take_capped(&mut self) -> Vec<SubId> {
