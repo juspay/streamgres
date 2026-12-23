@@ -2,10 +2,11 @@
 import FontPreload from '../components/FontPreload.astro';
 import SiteFooter from '../components/SiteFooter.astro';
 import Mark from '../assets/mark.svg';
+import { discord, repo } from '../data/links.mjs';
 import '../styles/fonts.css';
 import '../styles/site.css';
 
-// The page around the homepage and the demos: yellow bar, content, footer.
+// The page around the homepage and the demos: orange bar, content, footer.
 interface Props {
 	title: string;
 	description: string;
@@ -13,7 +14,6 @@ interface Props {
 }
 
 const { title, description, current } = Astro.props;
-const repo = 'https://github.com/juspay/streamgres';
 ---
 
 <!doctype html>
@@ -25,7 +25,7 @@ const repo = 'https://github.com/juspay/streamgres';
 		<meta name="description" content={description} />
 		<meta property="og:title" content={title} />
 		<meta property="og:description" content={description} />
-		<meta name="theme-color" content="#ffd000" />
+		<meta name="theme-color" content="#ff6a13" />
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 		<FontPreload />
 	</head>
@@ -37,7 +37,8 @@ const repo = 'https://github.com/juspay/streamgres';
 				<a href="/demos/" aria-current={current === 'demos' ? 'page' : undefined}>Demos</a>
 				<a href="/docs/project/benchmarks/">Benchmarks</a>
 				<a href="/docs/project/changelog/">Roadmap</a>
-				<a class="end" href={repo}>GitHub</a>
+				{discord && <a class="end" href={discord}>Discord</a>}
+				<a class:list={{ end: !discord }} href={repo}>GitHub</a>
 			</nav>
 			<button class="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false">Menu</button>
 		</header>

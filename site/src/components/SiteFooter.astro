@@ -1,90 +1,26 @@
 ---
 import Mark from '../assets/mark.svg';
-import Flaps from './Flaps.astro';
+import { discord, repo } from '../data/links.mjs';
 
-const repo = 'https://github.com/juspay/streamgres';
-const groups = [
-	{
-		name: 'Learn',
-		links: [
-			['What is Streamgres', '/docs/'],
-			['Why Streamgres', '/docs/why/'],
-			['How it works', '/docs/concepts/how-it-works/'],
-			['Benchmarks', '/docs/project/benchmarks/'],
-		],
-	},
-	{
-		name: 'Build',
-		links: [
-			['Rust library', '/docs/start/library/'],
-			['Sync server', '/docs/start/server/'],
-			['Zero clients', '/docs/build/zero-clients/'],
-			['Supported SQL', '/docs/reference/queries/'],
-		],
-	},
-	{
-		name: 'Project',
-		links: [
-			['Demos', '/demos/'],
-			['Add a demo', '/docs/project/add-a-demo/'],
-			['Roadmap', '/docs/project/changelog/'],
-			['Contributing', '/docs/project/contributing/'],
-		],
-	},
-	{
-		name: 'Elsewhere',
-		links: [
-			['GitHub', repo],
-			['Issues', `${repo}/issues`],
-			['crates.io', 'https://crates.io/crates/streamgres'],
-			['docs.rs', 'https://docs.rs/streamgres/latest/streamgres/'],
-		],
-	},
+const lines: [string, [string, string][]][] = [
+	['Start', [['Rust library', '/docs/start/library/'], ['Sync server', '/docs/start/server/'], ['Zero clients', '/docs/build/zero-clients/'], ['Migrate from zero-cache', '/docs/build/migrate-from-zero-cache/']]],
+	['Read', [['Why Streamgres', '/docs/why/'], ['How it works', '/docs/concepts/how-it-works/'], ['Benchmarks', '/docs/project/benchmarks/']]],
+	['Look up', [['Supported SQL', '/docs/reference/queries/'], ['Limits', '/docs/reference/limits/'], ['Configuration', '/docs/reference/configuration/'], ['Troubleshooting', '/docs/operate/troubleshooting/'], ['docs.rs', 'https://docs.rs/streamgres/latest/streamgres/']]],
+	['Take part', [...(discord ? [['Discord', discord] as [string, string]] : []), ['GitHub', repo], ['Issues', `${repo}/issues`], ['Contributing', '/docs/project/contributing/'], ['Add a demo', '/docs/project/add-a-demo/']]],
 ];
 ---
 
 <footer class="foot">
-	<div class="foot-main">
-		<div class="foot-clock" id="foot-clock" hidden>
-			<Flaps press cols={[{ n: 8 }]} rows={[['00:00:00']]} />
-			<p>Your clock. Only the digits that change, flip.</p>
-		</div>
-		<nav aria-label="Footer">
-			{groups.map((group) => (
-				<div>
-					<h2>{group.name}</h2>
-					<ul>{group.links.map(([name, href]) => <li><a href={href}>{name}</a></li>)}</ul>
-				</div>
-			))}
-		</nav>
-	</div>
-	<div class="foot-end">
+	<div class="foot-mark">
 		<a class="brand" href="/" aria-label="Streamgres home"><Mark aria-hidden="true" />streamgres</a>
-		<span>A live query and sync engine for PostgreSQL. <a href={`${repo}/blob/main/LICENSE`}>Apache-2.0</a></span>
+		<a href={`${repo}/blob/main/LICENSE`}>Apache-2.0 license</a>
 	</div>
+	<nav aria-label="Footer">
+		{lines.map(([name, links]) => (
+			<div>
+				<h2>{name}</h2>
+				<ul>{links.map(([text, href]) => <li><a href={href}>{text}</a></li>)}</ul>
+			</div>
+		))}
+	</nav>
 </footer>
-
-<script>
-	import { Board } from '../scripts/flaps';
-
-	// The visitor's clock: runs while it is on screen, and pressing it stops it.
-	const box = document.getElementById('foot-clock')!;
-	const board = new Board(box.querySelector<HTMLElement>('.flaps')!);
-	let running = !matchMedia('(prefers-reduced-motion: reduce)').matches;
-	let seen = false;
-	const show = () => {
-		const time = new Date().toTimeString().slice(0, 8);
-		// The name stays the same each second, so a screen reader isn't interrupted.
-		board.set(0, [time], { spins: 0 }, running ? 'Your clock. Stop it' : `${time}. Start your clock`);
-	};
-	show();
-	box.hidden = false;
-	board.rows[0].el.addEventListener('click', () => {
-		running = !running;
-		show();
-	});
-	new IntersectionObserver(([entry]) => (seen = entry.isIntersecting)).observe(box);
-	setInterval(() => {
-		if (running && seen && !document.hidden) show();
-	}, 1000);
-</script>

@@ -59,7 +59,7 @@ const cols = lanes.length;
 		font-size: 0.85rem;
 		font-weight: 600;
 		text-align: center;
-		background: #ffd000;
+		background: #ff6a13;
 		color: #111110;
 		z-index: 1;
 	}
@@ -122,6 +122,24 @@ const cols = lanes.length;
 		margin-top: 0.2rem;
 		font-size: 0.72rem;
 		color: var(--sl-color-gray-3);
+	}
+	/* Phones: every lane fits, so nothing hides past the edge. */
+	@media (max-width: 480px) {
+		.seq {
+			padding-inline: 0.5rem;
+		}
+		.seq-grid {
+			grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+			min-width: 0;
+		}
+		.seq-lane {
+			padding-inline: 0.45rem;
+			font-size: 0.8rem;
+		}
+		.seq-label {
+			padding: 0 0.2rem;
+			font-size: 0.8rem;
+		}
 	}
 	figcaption {
 		margin-top: 0.75rem;

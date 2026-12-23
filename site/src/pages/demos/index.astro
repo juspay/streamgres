@@ -14,7 +14,7 @@ const guide = '/docs/project/add-a-demo/';
 <SiteLayout title="Demos · Streamgres" description="Apps built on Streamgres, by the team and the community." current="demos">
 	<section class="sign page-head">
 		<h1>Demos</h1>
-		<p class="lead">Real apps under real load.</p>
+		<p class="lead">Apps that keep their screens current with Streamgres.</p>
 	</section>
 
 	<section class="demos-row">
@@ -24,11 +24,6 @@ const guide = '/docs/project/add-a-demo/';
 					<DemoThumb demo={d.data} eager />
 					<b>{d.data.name}</b>
 					<span>{d.data.pitch}</span>
-					{d.data.stats && (
-						<span class="tile-stats">
-							{d.data.stats.map((st) => <span><strong>{st.value}</strong>{st.label}</span>)}
-						</span>
-					)}
 				</a>
 			))}
 		</div>
@@ -56,12 +51,12 @@ const guide = '/docs/project/add-a-demo/';
 						<span class="by">By {d.data.by}</span>
 					</a>
 				))}
-				<a class="tile yours" href={guide}><b>Add your demo</b><span>One pull request: a Markdown file and a screenshot.</span></a>
+				<a class="tile yours" href={guide}><b>Add your demo</b><span>Open a pull request with a Markdown file and a screenshot.</span></a>
 			</div>
 		) : (
 			<a class="first" href={guide}>
-				<b>Be the first.</b>
-				<span>Built something live on Streamgres? One pull request puts it here: a short Markdown file and a screenshot.</span>
+				<b>No community demos yet</b>
+				<span>Yours would be the first. Open a pull request with a short Markdown file and a screenshot.</span>
 				<span class="btn">Add your demo</span>
 			</a>
 		)}

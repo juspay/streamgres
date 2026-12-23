@@ -1,11 +1,12 @@
 ---
 // A split-flap board. The letters are in the HTML, so it reads without scripts;
-// src/scripts/flaps.ts flips the ones that change.
+// src/scripts/flaps.ts flips the ones that change. A letter at rest is one plain
+// element: a page holds hundreds, and only a flipping one is worth more.
 interface Column {
 	/** How many flaps wide, including the blank one that separates columns. */
 	n: number;
 	name?: string;
-	/** Yellow letters: the part of the row that is live. */
+	/** Orange letters: the part of the row that is live. */
 	lit?: boolean;
 	/** Left out on phones. */
 	wide?: boolean;
@@ -41,7 +42,7 @@ const letters = (text: string, n: number) => [...text.toUpperCase().slice(0, n).
 			<span class="sr-only">{labels?.[y] ?? row.join(' ').trim()}</span>
 			{cols.map((c, x) =>
 				letters(row[x] ?? '', c.n).map((ch) => (
-					<span class:list={['flap', { lit: c.lit, wide: c.wide, bar: c.bar }]} aria-hidden="true"><i class:list={['t', { on: ch.trim() }]}><b>{ch}</b></i><i class:list={['b', { on: ch.trim() }]}><b>{ch}</b></i></span>
+					<i class:list={['flap', { lit: c.lit, wide: c.wide, bar: c.bar, on: c.bar && ch.trim() }]} aria-hidden="true">{ch}</i>
 				)),
 			)}
 		</Row>

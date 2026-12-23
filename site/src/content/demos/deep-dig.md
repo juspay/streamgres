@@ -6,10 +6,6 @@ tags: [multiplayer, shared state]
 added: 2026-11-01
 featured: true
 preview: dig
-stats:
-  - { value: 1 write, label: 'per tap, straight to PostgreSQL' }
-  - { value: ms, label: from a tap to every phone and the big screen }
-  - { value: Taps/s, label: counted live on the big screen }
 proves:
   - title: Live shared state
     body: Every tap is a write, and every phone and the big screen see it within milliseconds.

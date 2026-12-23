@@ -80,4 +80,7 @@ Check `trace.served` with `.with_trace()`:
 
 ## Still stuck
 
-Open an issue on [GitHub](https://github.com/juspay/streamgres/issues) with the log lines around the problem, the query involved, and your PostgreSQL version.
+- **A question:** ask in the help channel on [Discord](https://discord.gg/BXGjTwPUHh).
+- **A bug:** open an issue on [GitHub](https://github.com/juspay/streamgres/issues).
+
+Either way, include the log lines around the problem, the query involved, and your PostgreSQL version.

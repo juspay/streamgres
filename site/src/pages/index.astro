@@ -1,20 +1,20 @@
 ---
 import { execSync } from 'node:child_process';
 import { getCollection } from 'astro:content';
+import { repo } from '../data/links.mjs';
+import { LINES, sides } from '../data/uses';
 import { writeRate } from '../data/write-rate';
 import DemoThumb from '../components/DemoThumb.astro';
 import Flaps from '../components/Flaps.astro';
 import SiteLayout from '../layouts/SiteLayout.astro';
-import { fullRow, mine, openCount, phoneRow, seedTickets } from '../scripts/tickets';
+import { fullRow, GATE, gateRows, MINE, phoneRows, seedFlights } from '../scripts/flights';
 
-const repo = 'https://github.com/juspay/streamgres';
-
-// The latest commits on main, read from git when the site builds.
+// The last five commits on main, read from git when the site builds.
 type Commit = { sha: string; subject: string; pr?: string; date: string };
 const commits: Commit[] = (() => {
 	for (const ref of ['origin/main', 'main']) {
 		try {
-			return execSync(`git log ${ref} -1 --format=%h%x09%s%x09%cs`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+			return execSync(`git log ${ref} -5 --format=%h%x09%s%x09%cs`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
 				.trim()
 				.split('\n')
 				.filter(Boolean)
@@ -29,10 +29,17 @@ const commits: Commit[] = (() => {
 	}
 	return [];
 })();
+const day = (date: string) => new Date(date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+// A board has a fixed width: a longer subject ends at its last whole word.
+const SUBJECT = 56;
+const fit = (text: string) =>
+	text.length <= SUBJECT ? text : text.slice(0, SUBJECT + 1).replace(/\s+\S*$/, '').replace(/\s+(a|an|and|as|from|in|of|only|the|to|with)$/i, '');
+
 const title = 'Streamgres: a live query and sync engine for PostgreSQL';
 const description =
 	'Live SQL results on the PostgreSQL you already run. Streamgres follows every commit and updates only the queries it changes. A Rust crate, or a server for Zero clients.';
-const tickets = seedTickets();
+const flights = seedFlights();
+const flightCols = [{ n: 6, name: 'Time', wide: true }, { n: 5, name: 'Flight', wide: true }, { n: 15, name: 'To' }, { n: 5, name: 'Gate', lit: true }, { n: 8, name: 'Status', lit: true }];
 
 // The benchmark board: one row per write rate, its bar as long as its 99th percentile.
 const last = writeRate[writeRate.length - 1];
@@ -58,7 +65,7 @@ const ways = [
 			'let sg = Streamgres::start(Config::new(url)).await?;',
 			'',
 			'let rows = sg.load_live(Sql::new(',
-			'    "SELECT * FROM tickets WHERE team = 3",',
+			'    "SELECT * FROM flights WHERE terminal = 2",',
 			')).await?;',
 		],
 	},
@@ -79,7 +86,7 @@ const ways = [
 			'  // the rest of your options are unchanged',
 			'});',
 			'',
-			'const [tickets] = useQuery(queries.tickets.byTeam(3));',
+			'const [flights] = useQuery(queries.flights.byTerminal(2));',
 		],
 	},
 ];
@@ -91,6 +98,9 @@ const paint = (text: string) =>
 			note ? `${pad}<span class="cm">${note}</span>` : str ? `<span class="st">${str}</span>` : `<span class="kw">${kw}</span>`,
 		);
 
+const uses = sides.flatMap((side) => side.uses);
+const first = uses[0];
+
 const featured = (await getCollection('demos'))
 	.filter((d) => d.data.featured)
 	.sort((a, b) => b.data.added.getTime() - a.data.added.getTime())
@@ -100,37 +110,32 @@ const featured = (await getCollection('demos'))
 <SiteLayout title={title} description={description}>
 	<!-- hero: one write, and only what shows it changes -->
 	<section class="sign hero">
-		<h1>Your PostgreSQL, live.</h1>
+		<h1>Your data, live</h1>
 		<div class="hero-under">
-			<p>The live query and sync engine for the database you already run. Change a row, and every screen showing it changes too. Nothing else moves.</p>
+			<p>The live query and sync engine for the PostgreSQL you already run. Change a row, and every screen showing it changes too.</p>
 			<div class="acts">
-				<a class="btn" href="/docs/start/library/">Get started</a>
-				<a class="btn line" href="/docs/start/server/">Run the server</a>
+				<a class="btn" href="/docs/start/library/">Add the Rust crate</a>
+				<a class="link" href="/docs/start/server/">or run the server</a>
 			</div>
 		</div>
 		<div class="boards">
 			<div class="case">
-				<p class="case-head"><span>Every ticket</span><span class="hint">Press a row to change it</span></p>
-				<Flaps
-					id="all"
-					press
-					cols={[{ n: 5, name: 'No.', wide: true }, { n: 20, name: 'Ticket' }, { n: 5, name: 'Owner', wide: true }, { n: 5, name: 'Status', lit: true }, { n: 1, wide: true }, { n: 8, name: 'Changed', wide: true }]}
-					rows={tickets.map(fullRow)}
-				/>
+				<p class="case-head"><span>Departures</span><code>SELECT * FROM flights</code><span class="hint">Press a row to change it</span></p>
+				<Flaps id="all" press cols={flightCols} rows={flights.map(fullRow)} />
 			</div>
 			<div class="boards-side">
 				<div class="case">
-					<p class="case-head"><span>Maya’s phone</span></p>
-					<Flaps id="phone" cols={[{ n: 14 }, { n: 5, lit: true }]} rows={mine(tickets).map(phoneRow)} />
+					<p class="case-head"><span>Your phone</span><code>WHERE id = {MINE}</code></p>
+					<Flaps id="phone" cols={[{ n: 8 }, { n: 8, lit: true }]} rows={phoneRows(flights)} />
 				</div>
-				<div class="case tally">
-					<p class="case-head"><span>Open tickets</span></p>
-					<Flaps id="open-count" cols={[{ n: 2, lit: true }]} rows={[[openCount(tickets)]]} />
+				<div class="case">
+					<p class="case-head"><span>Gate {GATE}</span><code>WHERE gate = '{GATE}'</code></p>
+					<Flaps id="gate" cols={[{ n: 8 }, { n: 8, lit: true }]} rows={gateRows(flights)} />
 				</div>
 			</div>
 		</div>
 		<div class="hero-said">
-			<p><code id="hero-sql">UPDATE tickets SET status = 'done' WHERE id = 1836;</code><span id="hero-hit">One write changes only the boards that show it.</span></p>
+			<p><code id="hero-sql">UPDATE flights SET gate = 'B3' WHERE id = 214;</code><span id="hero-hit">Changes only the boards that show it.</span></p>
 			<button type="button" id="hero-pause" hidden>Pause</button>
 			<a href="https://xyne.ai" target="_blank" rel="noopener">In production in Xyne Spaces</a>
 		</div>
@@ -141,7 +146,7 @@ const featured = (await getCollection('demos'))
 		<div class="replaces-in">
 			<div class="cut-text">
 				<h2><span class="r-cut">Delete the plumbing.</span> <span class="r-keep">Keep the SQL.</span></h2>
-				<p>Polling, change hints, cache rules and refetches all exist to answer one question: is this result still right? Streamgres keeps it right.</p>
+				<p>Polling, change hints and cache rules keep a result fresh by running its query again. Streamgres follows each commit and updates the result it already has.</p>
 				<p class="cut-next">Your data stays in PostgreSQL. Add a crate to your Rust service, or run one server beside your database.</p>
 				<div class="cut-stat" aria-hidden="true">
 					<div><Flaps id="cut-count" cols={[{ n: 3 }]} rows={[['−22']]} /><span>lines of plumbing</span></div>
@@ -149,15 +154,16 @@ const featured = (await getCollection('demos'))
 				</div>
 			</div>
 			<div class="case editor">
-				<p class="case-head"><span id="cut-file">tickets.ts</span><button type="button" class="way-copy" id="way-copy">Copy</button></p>
+				<p class="case-head"><span id="cut-file">flights.ts</span><button type="button" class="way-copy" id="way-copy">Copy</button></p>
 				<div class="code">
-					<div class="kept-line">SELECT * FROM tickets WHERE team = 3</div>
-							<div class="cut" style="--n:4"><span class="ln"><span class="cm">// poll, in case we miss something</span></span><span class="ln"><span class="kw">const</span> timer = setInterval(refetch, <span class="nu">2000</span>);</span><span class="ln">onUnmount(() =&gt; clearInterval(timer));</span><span class="ln"> </span></div>
-							<div class="cut" style="--n:8"><span class="ln"><span class="cm">// wake up when anything changes</span></span><span class="ln"><span class="kw">await</span> db.query(<span class="st">'LISTEN ticket_changes'</span>);</span><span class="ln">db.on(<span class="st">'notification'</span>, <span class="kw">async</span> (msg) =&gt; &#123;</span><span class="ln">  <span class="kw">const</span> &#123; team &#125; = JSON.parse(msg.payload);</span><span class="ln">  <span class="kw">await</span> cache.del(<span class="st">`tickets:$&#123;team&#125;`</span>);</span><span class="ln">  <span class="kw">await</span> refetch(team);</span><span class="ln">&#125;);</span><span class="ln"> </span></div>
-							<div class="cut" style="--n:9"><span class="ln"><span class="cm">// and hope the cache expires in time</span></span><span class="ln"><span class="kw">async</span> <span class="kw">function</span> load(team) &#123;</span><span class="ln">  <span class="kw">const</span> hit = <span class="kw">await</span> cache.get(<span class="st">`tickets:$&#123;team&#125;`</span>);</span><span class="ln">  <span class="kw">if</span> (hit) <span class="kw">return</span> JSON.parse(hit);</span><span class="ln">  <span class="kw">const</span> rows = <span class="kw">await</span> db.query(SQL, [team]);</span><span class="ln">  <span class="kw">await</span> cache.set(<span class="st">`tickets:$&#123;team&#125;`</span>, rows, &#123; ttl: <span class="nu">30</span> &#125;);</span><span class="ln">  <span class="kw">return</span> rows;</span><span class="ln">&#125;</span><span class="ln"> </span></div>
-							<div class="cut" style="--n:5"><span class="ln"><span class="cm">// then tell every open screen</span></span><span class="ln"><span class="kw">for</span> (<span class="kw">const</span> screen <span class="kw">of</span> screens.get(team)) &#123;</span><span class="ln">  screen.send(<span class="kw">await</span> load(team));</span><span class="ln">&#125;</span><span class="ln"> </span></div>
+					<div class="kept-line">SELECT * FROM flights WHERE terminal = 2</div>
+							<div class="cut" style="--n:4"><span class="ln"><span class="cm">// poll, in case we miss something</span></span><span class="ln"><span class="kw">const</span> timer = setInterval(refetch, <span class="nu">2000</span>);</span><span class="ln">onUnmount(() =&gt; clearInterval(timer));</span><span class="ln gap"> </span></div>
+							<div class="cut" style="--n:8"><span class="ln"><span class="cm">// wake up when anything changes</span></span><span class="ln"><span class="kw">await</span> db.query(<span class="st">'LISTEN flight_changes'</span>);</span><span class="ln">db.on(<span class="st">'notification'</span>, <span class="kw">async</span> (msg) =&gt; &#123;</span><span class="ln">  <span class="kw">const</span> &#123; terminal &#125; = JSON.parse(msg.payload);</span><span class="ln">  <span class="kw">await</span> cache.del(<span class="st">`flights:$&#123;terminal&#125;`</span>);</span><span class="ln">  <span class="kw">await</span> refetch(terminal);</span><span class="ln">&#125;);</span><span class="ln gap"> </span></div>
+							<div class="cut" style="--n:9"><span class="ln"><span class="cm">// and hope the cache expires in time</span></span><span class="ln"><span class="kw">async</span> <span class="kw">function</span> load(terminal) &#123;</span><span class="ln">  <span class="kw">const</span> hit = <span class="kw">await</span> cache.get(<span class="st">`flights:$&#123;terminal&#125;`</span>);</span><span class="ln">  <span class="kw">if</span> (hit) <span class="kw">return</span> JSON.parse(hit);</span><span class="ln">  <span class="kw">const</span> rows = <span class="kw">await</span> db.query(SQL, [terminal]);</span><span class="ln">  <span class="kw">await</span> cache.set(<span class="st">`flights:$&#123;terminal&#125;`</span>, rows, &#123; ttl: <span class="nu">30</span> &#125;);</span><span class="ln">  <span class="kw">return</span> rows;</span><span class="ln">&#125;</span><span class="ln gap"> </span></div>
+							<div class="cut" style="--n:5"><span class="ln"><span class="cm">// then tell every open screen</span></span><span class="ln"><span class="kw">for</span> (<span class="kw">const</span> screen <span class="kw">of</span> screens.get(terminal)) &#123;</span><span class="ln">  screen.send(<span class="kw">await</span> load(terminal));</span><span class="ln">&#125;</span><span class="ln gap"> </span></div>
 						</div>
 				<div class="after" id="after">
+					<div class="new">
 					<div class="ways" role="tablist" aria-label="Ways to use Streamgres">
 								{ways.map((w, i) => (
 									<button type="button" role="tab" id={`way-${w.id}`} aria-controls={`way-${w.id}-code`} aria-selected={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1} data-file={w.file}>{w.name}</button>
@@ -166,11 +172,48 @@ const featured = (await getCollection('demos'))
 							{ways.map((w, i) => (
 								<div class="way" role="tabpanel" id={`way-${w.id}-code`} aria-labelledby={`way-${w.id}`} hidden={i > 0}>
 									<pre class="mono" tabindex="0" aria-label={`${w.name} code`}>{w.code.map((line) => <span class:list={['ln', { add: line.trim(), same: line.includes('SELECT') }]} set:html={paint(line) || ' '} />)}</pre>
-									<p class="way-foot"><span>{w.result}</span><a href={w.href}>{w.guide} <i>→</i></a></p>
+									<p class="way-foot"><span>{w.result}</span><a href={w.href}>{w.guide}</a></p>
 								</div>
 							))}
-					<p class="case-head result-head"><span>The result, still live</span></p>
-					<Flaps id="cut-rows" class="result" cols={[{ n: 5, wide: true }, { n: 20 }, { n: 5, wide: true }, { n: 5, lit: true }]} rows={tickets.map((t) => fullRow(t).slice(0, 4))} />
+					</div>
+					<div class="res">
+						<p class="case-head result-head"><span>The live result</span></p>
+						<Flaps id="cut-rows" class="result" cols={flightCols.map((c) => ({ ...c, name: undefined }))} rows={flights.map(fullRow)} />
+					</div>
+				</div>
+			</div>
+		</div>
+	</section>
+
+	<!-- what to use it for: the app on one side, the database on the other -->
+	<section class="sign uses" id="uses">
+		<div class="section-head">
+			<h2>What to use it for</h2>
+			<a class="link" href="/docs/why/#when-you-dont-need-it">And when you don’t need it</a>
+		</div>
+		<div class="uses-in">
+			{sides.map((side) => (
+				<div class={`uses-${side.id}`} role="group" aria-labelledby={`uses-${side.id}`}>
+					<h3 id={`uses-${side.id}`}>{side.name}</h3>
+					{side.uses.map((use) => <button type="button" data-use={use.id} aria-pressed={use === first ? 'true' : 'false'}>{use.name}</button>)}
+				</div>
+			))}
+			<div class="case use">
+				<p class="case-head stack">
+					{sides.map((side) => <span class:list={{ on: side.uses.includes(first) }} data-for={side.uses.map((u) => u.id).join(' ')}>{side.where}</span>)}
+				</p>
+				<p class="stack use-sql">
+					{uses.map((use) => <code class:list={{ on: use === first }} data-for={use.id}>{use.sql}</code>)}
+				</p>
+				<Flaps id="use-board" cols={[{ n: 14 }, { n: 9, lit: true }]} rows={Array.from({ length: LINES }, (_, y) => first.rows[y] ?? ['', ''])} />
+				<p class="use-write"><code id="use-write"></code></p>
+				<div class="use-foot">
+					<p class="stack" aria-live="polite">
+						{uses.map((use) => <span class:list={{ on: use === first }} data-for={use.id}>{use.say}</span>)}
+					</p>
+					<p class="stack">
+						{sides.map((side) => <a class:list={['link', { on: side.uses.includes(first) }]} data-for={side.uses.map((u) => u.id).join(' ')} href={side.href}>{side.guide}</a>)}
+					</p>
 				</div>
 			</div>
 		</div>
@@ -178,16 +221,16 @@ const featured = (await getCollection('demos'))
 
 	<!-- benchmarks -->
 	<section class="night bench" id="measure">
-		<h2>28,000 writes a second, delivered within 7&nbsp;ms.</h2>
+		<h2>28,000 writes a second, delivered within 7&nbsp;ms</h2>
 		<p class="lead">99 of 100 changes were in the client that fast after PostgreSQL’s commit, for two minutes at a time, on two cores of an Apple M1 Pro. Half arrived within 0.8&nbsp;ms. Every client’s copy matched the database.</p>
 		<p class="bench-name">Commit to client, 99th percentile</p>
 		<Flaps id="bench-wide" class="only-wide" cols={benchCols(30, 2)} rows={bench(30)} labels={benchLabels} />
 		<Flaps id="bench-small" class="only-small" cols={benchCols(10, 1)} rows={bench(10)} labels={benchLabels} />
-		<dl class="facts">
-			<div><dt>2,800 viewers</dt><dd>of one busy channel, kept up to date at 100 writes a second, 99% within 60 ms. 3,200 did not hold on two cores.</dd></div>
-			<div><dt>4,800 viewers</dt><dd>of the same channel with one more core.</dd></div>
-			<div><dt>2.0 ms</dt><dd>to the first 500 rows of a query that is already live. 3.9 ms when it is new.</dd></div>
-			<div><dt>4× the work</dt><dd>to route a write with 100× the live queries: 0.9 µs with 100, 3.7 µs with 10,000. Single run, Apple M4 Max.</dd></div>
+		<dl class="times">
+			<div><dt>Viewers of one busy channel, two cores</dt><dd>100 writes a second, 99% within 60 ms. 3,200 viewers did not hold.</dd><dd class="num">2,800</dd></div>
+			<div><dt>The same channel, one more core</dt><dd>100 writes a second.</dd><dd class="num">4,800</dd></div>
+			<div><dt>First 500 rows of a query that is already live</dt><dd>3.9 ms when the query is new.</dd><dd class="num">2.0 ms</dd></div>
+			<div><dt>Routing a write among 10,000 live queries</dt><dd>0.9 µs among 100. Single run, Apple M4 Max.</dd><dd class="num">3.7 µs</dd></div>
 		</dl>
 		<div class="bench-end">
 			<a class="btn" href="/docs/project/benchmarks/">Every result, setup and limit</a>
@@ -201,7 +244,7 @@ const featured = (await getCollection('demos'))
 			<h2>Built with Streamgres</h2>
 			<a class="link" href="/demos/">All demos</a>
 		</div>
-		<div class="tiles">
+		<div class="tiles lead-tile">
 			{featured.map((d) => (
 				<a class="tile" href={`/demos/${d.id}/`}><DemoThumb demo={d.data} /><b>{d.data.name}</b><span>{d.data.pitch}</span></a>
 			))}
@@ -209,21 +252,30 @@ const featured = (await getCollection('demos'))
 		</div>
 	</section>
 
-	<!-- close -->
+	<!-- close: what was merged last, read from git -->
 	<section class="sign close">
-		<h2>Built in the open.</h2>
-		<p class="lead">Apache-2.0. Every change lands as a pull request, reviewed in public.</p>
-		<div class="acts">
-			<a class="btn" href="/docs/start/library/">Add the Rust crate</a>
-			<a class="btn line" href="/docs/start/server/">Run the server</a>
+		<div class="section-head">
+			<h2>Latest on main</h2>
+			<p>Every change is a pull request, reviewed in public.</p>
 		</div>
-		{commits[0] && (
-			<a class="latest" href={`${repo}/commits/main`}>
-				<span>Latest on main</span>
-				<Flaps cols={[{ n: commits[0].sha.length, lit: true }]} rows={[[commits[0].sha]]} />
-				<span>{commits[0].subject}</span>
-			</a>
+		{commits.length > 0 && (
+			<>
+				<div class="case only-wide">
+					<Flaps
+						cols={[{ n: 7, name: 'Merged' }, { n: 5, name: 'PR', lit: true }, { n: SUBJECT, name: 'Change' }]}
+						rows={commits.map((c) => [day(c.date), c.pr ? `#${c.pr}` : '', fit(c.subject)])}
+						labels={commits.map((c) => `${day(c.date)}: ${c.subject}`)}
+					/>
+				</div>
+				<ul class="merged only-small">
+					{commits.map((c) => <li><span>{day(c.date)}</span>{c.subject}</li>)}
+				</ul>
+			</>
 		)}
+		<div class="acts">
+			<a class="btn" href={repo}>Read the code on GitHub</a>
+			<a class="link" href="/docs/project/contributing/">Send a change</a>
+		</div>
 	</section>
 </SiteLayout>
 
@@ -231,8 +283,10 @@ const featured = (await getCollection('demos'))
 	import { Board, whenSeen } from '../scripts/flaps';
 	import { startHero } from '../scripts/hero';
 	import { startPlumbing } from '../scripts/plumbing';
+	import { startUses } from '../scripts/uses';
 	startHero();
 	startPlumbing();
+	startUses();
 	for (const id of ['bench-wide', 'bench-small']) {
 		const root = document.getElementById(id)!;
 		const board = new Board(root);

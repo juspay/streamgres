@@ -1,26 +1,26 @@
-/* The docs, in the same three materials as the homepage: a yellow bar, white
-   paper (black in dark mode), and black cases for code. Yellow marks one thing
+/* The docs, in the same three materials as the homepage: an orange bar, white
+   paper (black in dark mode), and black cases for code. Orange marks one thing
    at a time, like a highlighter: the page and the section you are on. */
 
 :root {
-	--sl-font: 'Archivo Variable', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+	--sl-font: 'Archivo Variable', 'Archivo Fallback', 'Helvetica Neue', Helvetica, Arial, sans-serif;
 	--sl-font-mono: 'Fira Code Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
 	--sl-text-h1: clamp(2.4rem, 11vw, 3.5rem);
 	--sl-text-h2: 2.1rem;
 	--sl-text-h3: 1.4rem;
 	--sl-text-body: 1.0625rem;
 	--sl-line-height: 1.65;
-	--sign: #ffd000;
+	--sign: #ff6a13;
 	--ink: #111110;
 }
 
-/* The search dialog sits inside the yellow bar, so it takes the page's colours
+/* The search dialog sits inside the orange bar, so it takes the page's colours
    back. */
 :root,
 :root[data-theme='dark'] header.header dialog {
-	--sl-color-accent-low: #3a3000;
-	--sl-color-accent: #ffd000;
-	--sl-color-accent-high: #ffd000;
+	--sl-color-accent-low: #43200a;
+	--sl-color-accent: #ff6a13;
+	--sl-color-accent-high: #ff6a13;
 	--sl-color-white: #ffffff;
 	--sl-color-gray-1: #f1f0ea;
 	--sl-color-gray-2: #dcdad2;
@@ -31,11 +31,11 @@
 	--sl-color-black: #111110;
 	--code-bg: #1e1e1c;
 	--ink-code-bg: #2a2a27;
-	--tone-danger: #ff6b5e;
+	--tone-danger: #ff5c8a;
 }
 :root[data-theme='light'],
 :root[data-theme='light'] header.header dialog {
-	--sl-color-accent-low: #ffd000;
+	--sl-color-accent-low: #ff6a13;
 	--sl-color-accent: #111110;
 	--sl-color-accent-high: #111110;
 	--sl-color-white: #111110;
@@ -52,7 +52,7 @@
 	--tone-danger: #c4200f;
 }
 
-/* The bar: yellow with black type, in both modes. */
+/* The bar: orange with black type, in both modes. */
 header.header {
 	--sl-color-white: #111110;
 	--sl-color-gray-1: #111110;
@@ -60,8 +60,8 @@ header.header {
 	--sl-color-gray-3: #111110;
 	--sl-color-gray-4: #111110;
 	--sl-color-gray-5: #111110;
-	--sl-color-gray-6: #ffd000;
-	--sl-color-black: #ffd000;
+	--sl-color-gray-6: #ff6a13;
+	--sl-color-black: #ff6a13;
 	--sl-color-accent: #111110;
 	--sl-color-accent-high: #111110;
 	border: 0;
@@ -113,7 +113,7 @@ h1#_top {
 	text-wrap: balance;
 }
 h1#_top {
-	letter-spacing: -0.045em;
+	letter-spacing: -0.035em;
 	line-height: 0.98;
 }
 .sl-markdown-content h2 {
@@ -198,7 +198,7 @@ starlight-toc a[aria-current='true'] {
 	text-underline-offset: 5px;
 }
 
-/* Notes: a flat box. Cautions are yellow, dangers are ruled in red. */
+/* Notes: a flat box. Cautions are orange, dangers are ruled in red. */
 .starlight-aside {
 	padding: 1.1rem 1.25rem;
 	border: 0;

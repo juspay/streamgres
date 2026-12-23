@@ -1,11 +1,11 @@
 // Live mini previews drawn in code: an order book that ticks and a mountain
-// being dug, in the board's black, white and yellow. Each runs at a low frame
+// being dug, in the board's black, white and orange. Each runs at a low frame
 // rate and only while it is on screen.
 
 type Draw = (ctx: CanvasRenderingContext2D, w: number, h: number, t: number) => void;
 
 const BG = '#0a0a09';
-const SIGN = '#ffd000';
+const SIGN = '#ff6a13';
 const FONT = '600 12px "Archivo Variable", Helvetica, Arial, sans-serif';
 const WHITE = '#ffffff';
 
@@ -129,12 +129,15 @@ export function startPreviews() {
 			ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 		};
 		size();
-		window.addEventListener('resize', size);
 		let visible = false;
 		new IntersectionObserver(([e]) => (visible = e.isIntersecting)).observe(canvas);
 		let t = 0;
 		// A canvas with no size (inside a closed dialog) is skipped until it has one.
-		if (w > 0 && h > 0) draw(ctx, w, h, t);
+		// Setting a canvas's size clears it, so it is drawn again at once.
+		new ResizeObserver(() => {
+			size();
+			if (w > 0 && h > 0) draw(ctx, w, h, t);
+		}).observe(canvas);
 		if (reduced) return;
 		setInterval(() => {
 			if (!visible || document.hidden || w <= 0 || h <= 0) return;

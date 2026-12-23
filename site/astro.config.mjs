@@ -2,10 +2,9 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { satteri } from '@astrojs/markdown-satteri';
+import { discord, repo } from './src/data/links.mjs';
 import { boardCode } from './src/plugins/board-code.mjs';
 import { cellBullets } from './src/plugins/cell-bullets.mjs';
-
-const repo = 'https://github.com/juspay/streamgres';
 
 export default defineConfig({
 	markdown: { processor: satteri({ hastPlugins: [cellBullets] }) },
@@ -15,7 +14,10 @@ export default defineConfig({
 			logo: { src: './src/assets/mark.svg', alt: '' },
 			description:
 				'An open-source live query and sync engine for PostgreSQL, written in Rust. Subscribe to a query and receive only the rows that change.',
-			social: [{ icon: 'github', label: 'GitHub', href: repo }],
+			social: [
+				...(discord ? [{ icon: /** @type {const} */ ('discord'), label: 'Discord', href: discord }] : []),
+				{ icon: 'github', label: 'GitHub', href: repo },
+			],
 			editLink: { baseUrl: `${repo}/edit/main/site/` },
 			lastUpdated: true,
 			customCss: ['./src/styles/fonts.css', './src/styles/theme.css'],
@@ -25,7 +27,7 @@ export default defineConfig({
 					borderRadius: '5px',
 					borderWidth: '0px',
 					codeBackground: 'var(--code-bg)',
-					focusBorder: '#ffd000',
+					focusBorder: '#ff6a13',
 					frames: {
 						editorTabBarBackground: 'var(--code-bg)',
 						editorActiveTabBackground: 'var(--code-bg)',
@@ -41,6 +43,7 @@ export default defineConfig({
 				},
 			},
 			components: {
+				Head: './src/components/Head.astro',
 				PageTitle: './src/components/PageTitle.astro',
 				SocialIcons: './src/components/SocialIcons.astro',
 			},

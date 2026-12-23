@@ -40,7 +40,7 @@ Say someone closes a ticket that belongs to team 3:
 | All tickets of team 3 | The ticket is updated |
 | Open tickets of team 5 | Nothing |
 
-A write costs what it affects, not how many queries are open. In the benchmark, 100 times more live queries made this lookup about 4 times slower: 3.7 µs instead of 0.9 µs. See [Performance](/docs/project/benchmarks/).
+The number of open queries hardly changes the cost of a write. In the benchmark, 100 times more live queries made this lookup about 4 times slower: 3.7 µs instead of 0.9 µs. See [Performance](/docs/project/benchmarks/).
 
 ## 4. Send only the difference
 

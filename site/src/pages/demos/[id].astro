@@ -39,15 +39,15 @@ const links = [
 		</div>
 		<div class="demo-body">
 			<div class="demo-about"><Content /></div>
-			<p class="by">By {d.byUrl ? <a class="link" href={d.byUrl}>{d.by}</a> : d.by} · {d.tags.join(', ')}</p>
+			<p class="by">By {d.byUrl ? <a class="link" href={d.byUrl}>{d.by}</a> : d.by}</p>
 			{links.length > 0 && (
 				<div class="acts">
 					{links.map((l) => <a class:list={['btn', { line: !l.primary }]} href={l.href}>{l.label}</a>)}
 				</div>
 			)}
 			{d.stats && (
-				<dl class="facts">
-					{d.stats.map((st) => <div><dt>{st.value}</dt><dd>{st.label}</dd></div>)}
+				<dl class="times">
+					{d.stats.map((st) => <div><dt>{st.label}</dt><dd class="num">{st.value}</dd></div>)}
 				</dl>
 			)}
 			{d.proves && (

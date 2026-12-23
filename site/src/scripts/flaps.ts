@@ -7,17 +7,15 @@ const still = matchMedia('(prefers-reduced-motion: reduce)');
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 class Flap {
-	private top: HTMLElement;
-	private bottom: HTMLElement;
+	private face: Text;
 	private shown: string;
 	private want: string;
 	private spins = 0; // random letters still to pass on the way
 	private busy = false;
 
 	constructor(private el: HTMLElement) {
-		this.top = el.querySelector('.t')!;
-		this.bottom = el.querySelector('.b')!;
-		this.shown = this.want = this.top.textContent || ' ';
+		this.face = el.firstChild as Text;
+		this.shown = this.want = this.face.data || ' ';
 	}
 
 	to(ch: string, delay = 0, spins = 3) {
@@ -34,8 +32,7 @@ class Flap {
 		this.want = ch;
 		if (still.matches || document.hidden) {
 			this.spins = 0;
-			this.put(this.top, ch);
-			this.put(this.bottom, ch);
+			this.put(ch);
 			this.shown = ch;
 			return;
 		}
@@ -57,31 +54,38 @@ class Flap {
 		this.busy = false;
 	}
 
-	private put(half: HTMLElement, ch: string) {
-		half.firstElementChild!.textContent = ch;
-		half.classList.toggle('on', ch !== ' ');
+	private put(ch: string) {
+		this.face.data = ch;
+		if (this.el.classList.contains('bar')) this.el.classList.toggle('on', ch !== ' ');
 	}
 
-	// The old top half falls to the middle, then the new bottom half falls on.
+	/** One half of the flap, showing `ch`. It exists only while the flap turns. */
+	private half(side: 't' | 'b', ch: string) {
+		const half = document.createElement('i');
+		half.className = ch === ' ' ? side : `${side} on`;
+		half.append(document.createElement('b'));
+		half.firstElementChild!.textContent = ch;
+		return half;
+	}
+
+	// The new letter goes underneath. The old top half falls to the middle, then
+	// the new bottom half falls over the old one.
 	private async flip(ch: string, ms: number) {
-		const falling = this.top.cloneNode(true) as HTMLElement;
-		const landing = this.bottom.cloneNode(true) as HTMLElement;
-		this.put(landing, ch);
-		falling.classList.add('moving');
-		landing.classList.add('moving');
-		this.put(this.top, ch);
-		this.el.append(falling);
+		const old = this.half('b', this.shown);
+		const falling = this.half('t', this.shown);
+		this.put(ch);
+		this.el.append(old, falling);
 		await falling.animate(
-			[{ transform: 'rotateX(0)' }, { transform: 'rotateX(-90deg)', filter: 'brightness(.5)' }],
-			{ duration: ms / 2, easing: 'ease-in' },
+			[{ transform: 'perspective(300px) rotateX(0)' }, { transform: 'perspective(300px) rotateX(-90deg)' }],
+			{ duration: ms / 2, easing: 'ease-in', fill: 'forwards' },
 		).finished;
-		falling.remove();
-		this.el.append(landing);
+		const landing = this.half('b', ch);
+		falling.replaceWith(landing);
 		await landing.animate(
-			[{ transform: 'rotateX(90deg)', filter: 'brightness(1.5)' }, { transform: 'rotateX(0)' }],
+			[{ transform: 'perspective(300px) rotateX(90deg)' }, { transform: 'perspective(300px) rotateX(0)' }],
 			{ duration: ms / 2, easing: 'ease-out' },
 		).finished;
-		this.put(this.bottom, ch);
+		old.remove();
 		landing.remove();
 	}
 }
@@ -99,6 +103,18 @@ export class Board {
 			label: el.querySelector<HTMLElement>('.sr-only')!,
 			flaps: [...el.querySelectorAll<HTMLElement>('.flap')].map((flap) => new Flap(flap)),
 		}));
+		// The stylesheet sizes flaps from their board. Browsers work that out again
+		// for the whole board at every flip, so a moving board is given the same
+		// sizes in pixels, renewed when the board itself changes size.
+		new ResizeObserver(([entry]) => {
+			const width = entry.contentRect.width;
+			if (!width) return;
+			const count = Number(getComputedStyle(root).getPropertyValue('--count'));
+			const height = this.rows[0].el.getBoundingClientRect().height;
+			root.style.setProperty('--lock-w', `${width / (count || this.widths.reduce((a, b) => a + b))}px`);
+			root.style.setProperty('--lock-h', `${height}px`);
+			root.classList.add('locked');
+		}).observe(root);
 	}
 
 	/** Shows one string per column in row `y`. */
@@ -111,7 +127,7 @@ export class Board {
 
 	/** Fills the board from the top, as when its rows first arrive. */
 	fill() {
-		this.rows.forEach((row, y) => row.flaps.forEach((flap, x) => flap.spin(y * 70 + x * 10, 3)));
+		this.rows.forEach((row, y) => row.flaps.forEach((flap, x) => flap.spin(y * 70 + x * 10, 2)));
 	}
 }
 

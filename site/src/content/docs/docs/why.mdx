@@ -30,13 +30,13 @@ UPDATE tickets SET status = 'closed' WHERE id = 1842;
 | Closed high-priority tickets | - The ticket is added |
 | The other five | - Nothing |
 
-No query runs again, and the five screens that don't care do no work.
+No query runs again, and the other five screens do no work.
 
-## What makes it different
+## What you get
 
 - **It works with the PostgreSQL you have.** Your tables, backups and tools stay as they are. Writes from `psql`, a cron job or another service count too.
-- **Cost follows what changed, not who is connected.** Two hundred people on the same queue share one result. With 100 times more live queries, finding the ones a write affects took about 4 times longer ([Performance](/docs/project/benchmarks/)).
-- **It says no instead of slowing down.** A query it can't keep live is refused by name, so you find it in development, not in production.
+- **Many people cost little more than one.** Two hundred people on the same queue share one result. With 100 times more live queries, finding the ones a write affects took about 4 times longer ([Performance](/docs/project/benchmarks/)).
+- **Unsupported queries are refused.** The error names the reason, so you find it while developing.
 - **It is written in Rust and open source.** Run it as a server, or put the library inside your own service.
 
 <LiveCounters />

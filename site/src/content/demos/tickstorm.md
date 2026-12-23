@@ -9,7 +9,7 @@ preview: book
 stats:
   - { value: '1,000–2,500', label: row writes a second }
   - { value: '10,000', label: alerts held open }
-  - { value: '~5,000', label: 'engine queries: identical alerts share one' }
+  - { value: '~5,000', label: 'live queries, as identical alerts share one' }
 proves:
   - title: Write cost independent of subscribers
     body: A write reaches only the alerts it matches; the screen shows wakes per write from Streamgres's own counters.

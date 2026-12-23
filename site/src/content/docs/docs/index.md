@@ -6,7 +6,7 @@ description: An open-source live query and sync engine for PostgreSQL, written i
 Streamgres is an open-source **live query and sync engine for PostgreSQL**, written in Rust. Subscribe to a SQL query: you get its rows once, then only the rows that change, moments after each commit.
 
 - **Your PostgreSQL stays the source of truth.** Write to it as you do today, from your app, a job or `psql`. Every live query that the write affects updates.
-- **No polling, and no cache to expire.** Streamgres follows PostgreSQL's logical replication stream instead of re-running queries.
+- **Updates come from PostgreSQL's logical replication stream.** You don't poll, and there is no cache to expire.
 - **Many people, one query.** Clients watching the same thing share one result.
 
 It runs in production in [Xyne Spaces](https://xyne.ai). It is young, so read its [limits](/docs/reference/limits/) before you rely on it.

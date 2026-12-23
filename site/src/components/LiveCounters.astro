@@ -1,6 +1,4 @@
 ---
-import Pending from './Pending.astro';
-
 // Live numbers from a running Streamgres server. Set PUBLIC_DEMO_STATS_URL at
 // build time to a URL returning JSON of this shape, polled every 2 s. Each
 // field is read from the server's own metrics (default `xyne_sync` prefix):
@@ -15,7 +13,7 @@ import Pending from './Pending.astro';
 //     "workload": "Tickstorm: Binance, Coinbase and Kraken order books"
 //   }
 //
-// Without it, the panel shows its shape with dashes and a Pending note.
+// Without it, the panel is left out of the page.
 const url = import.meta.env.PUBLIC_DEMO_STATS_URL as string | undefined;
 const cells = [
 	{ key: 'subscriptions', label: 'live subscriptions', format: 'int' },
@@ -27,8 +25,8 @@ const cells = [
 ];
 ---
 
-<section class="live-counters" data-src={url ?? ''}>
-	<p class="lc-head"><span class="lc-dot"></span><span class="lc-workload">{url ? 'connecting…' : 'A running server'}</span></p>
+{url && <section class="live-counters" data-src={url}>
+	<p class="lc-head"><span class="lc-dot"></span><span class="lc-workload">connecting…</span></p>
 	<dl>
 		{cells.map((c) => (
 			<div>
@@ -37,8 +35,7 @@ const cells = [
 			</div>
 		))}
 	</dl>
-	{!url && <Pending what="These six numbers, live from a hosted demo server under load. The panel fills in once PUBLIC_DEMO_STATS_URL points at it." />}
-</section>
+</section>}
 
 <script>
 	const fmt: Record<string, (v: number) => string> = {
@@ -90,7 +87,7 @@ const cells = [
 		background: #5b5a54;
 	}
 	.is-live .lc-dot {
-		background: #ffd000;
+		background: #ff6a13;
 	}
 	dl {
 		display: grid;
@@ -107,7 +104,7 @@ const cells = [
 		font-size: 1.9rem;
 		font-weight: 700;
 		letter-spacing: -0.03em;
-		color: #ffd000;
+		color: #ff6a13;
 		font-variant-numeric: tabular-nums;
 	}
 	.live-counters dl > div > dd {

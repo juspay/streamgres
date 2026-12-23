@@ -4,6 +4,16 @@
 @import '@fontsource-variable/archivo/wdth.css';
 @import '@fontsource-variable/fira-code';
 
+/* Arial at Archivo's proportions, so text does not move when Archivo arrives. */
+@font-face {
+	font-family: 'Archivo Fallback';
+	src: local('Arial');
+	size-adjust: 98.1%;
+	ascent-override: 89.7%;
+	descent-override: 21.4%;
+	line-gap-override: 0%;
+}
+
 /* Show code as it is typed: no joined-up "=>" or "&&". Important because
    every "font:" shorthand would otherwise switch it back on. */
 * {
