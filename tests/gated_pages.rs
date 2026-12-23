@@ -14,7 +14,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use streamgres::ivm::{
-    Engine, Fetch, FetchKind, MultiTableIVM, QueryPart, SubId, evaluate_with, order_rows,
+    Engine, Fetch, FetchKind, MultiTableIVM, PageSpec, QueryPart, SingleTableIVM, SubId,
+    evaluate_with, order_rows,
 };
 use streamgres::model::*;
 use streamgres::sync::{Local, Lsn, MemoryStorage, Runtime, Snapshot};
@@ -906,6 +907,28 @@ fn run_late(seed: u64, steps: usize) {
         );
         assert!(runtime.engine().hydrated(*sub), "`{name}`, seed {seed}");
     }
+}
+
+/// A batched page reads on past a full batch whose rows later writes all
+/// removed.
+#[test]
+fn an_emptied_batch_asks_for_the_next_one() {
+    let key = |id| DataFrameKey::new([("id", Value::Int(id))]);
+    let row = |id| DataFrameRow::new([("id", Value::Int(id))]);
+    let mut engine = SingleTableIVM::new().with_row_limit(2);
+    let (sub, _) = engine.register_page(
+        node("tickets", Where::AND(vec![]), &[], 1),
+        PageSpec::new(false, 1),
+    );
+    let first = engine.take_requests().remove(0);
+    engine.land_read(&first, &[1, 2].map(|id| (key(id), row(id))), Some(&row(2)));
+    engine.finish_round(sub, [1, 2].map(key).into());
+    let second = engine.take_requests().remove(0);
+    engine.land_read(&second, &[], Some(&row(4)));
+    assert!(
+        !engine.take_requests().is_empty(),
+        "rows after 4 are never read"
+    );
 }
 
 #[test]

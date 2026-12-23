@@ -699,6 +699,139 @@ fn late_writes_respect_a_full_window() {
     );
 }
 
+/// Every refill is answered from before a bulk delete that then removes all
+/// its rows. The page still reaches the one row left, in a few growing
+/// reads, whether the sort values are distinct, tied or NULL.
+#[test]
+fn refills_emptied_by_later_deletes_reach_the_remaining_row() {
+    let points: [fn(i64) -> Value; 3] = [Value::Int, |_| Value::Int(10), |_| Value::Null];
+    for (case, points) in points.into_iter().enumerate() {
+        let rows: Vec<WriteQuery> = (1..=2_002)
+            .map(|id| insert("tickets", id, &[("points", points(id))]))
+            .collect();
+        let (mut db, mut old) = (Db::at(0), Db::at(0));
+        db.seed(&rows);
+        old.seed(&rows);
+        let mut runtime = Runtime::new(SingleTableIVM::new());
+        runtime.progress(db.head());
+        let order = OrderBy::new("points", Order::ASC);
+        let query = SingleTableReadQuery::new("tickets", Where::AND(vec![]), order, 1);
+        let (sub, step) = runtime.register(query);
+        settle(&mut runtime, &db, step);
+        old.commit(&delete("tickets", 1));
+        let mut reads: Vec<Fetch> = (1..=2_001)
+            .flat_map(|id| stream(&mut runtime, &mut db, &delete("tickets", id)).selects)
+            .collect();
+        let mut landed = 0;
+        while let Some(refill) = reads.pop() {
+            landed += 1;
+            assert!(landed <= 20, "case {case}: still reading");
+            reads.extend(runtime.fetched(refill.id, old.snapshot(&refill)).selects);
+        }
+        let shown = ids(runtime.engine().rows_for(sub));
+        assert_eq!(shown, BTreeSet::from([2_002]), "case {case}");
+    }
+}
+
+/// Random writes and late reads leave every LIMIT page, and a twin sharing
+/// its reads, equal to the best live rows whenever no read is out. A page is
+/// compared by the sort keys of its rows, since tied rows may stand in for
+/// each other. No row that left a page comes back.
+#[test]
+fn limit_pages_converge_with_reads_landing_late() {
+    let open = open_tickets().filter;
+    let page = |order: &[(&str, Order)], limit| {
+        let order: Vec<OrderBy> = order
+            .iter()
+            .map(|(by, to)| OrderBy::new(*by, *to))
+            .collect();
+        SingleTableReadQuery::new("tickets", (*open).clone(), order, limit)
+    };
+    type SortKey = fn(&(i64, i64)) -> (i64, i64);
+    let queries: [(SingleTableReadQuery, SortKey); 4] = [
+        (page(&[("id", Order::ASC)], 2), |row| (row.0, 0)),
+        (
+            page(&[("points", Order::ASC), ("id", Order::ASC)], 3),
+            |row| (row.1, row.0),
+        ),
+        (page(&[("id", Order::DESC)], 3), |row| (-row.0, 0)),
+        (page(&[("points", Order::ASC)], 3), |row| (row.1, 0)),
+    ];
+    for seed in 1..=32_u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut below = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound as u64) as usize
+        };
+        let mut db = Db::at(0);
+        let mut live: Vec<(i64, i64)> = (0..16).map(|n| (n * 60_000, below(12) as i64)).collect();
+        db.seed(
+            &live
+                .iter()
+                .map(|(id, points)| ticket(*id, "OPEN", 7, *points))
+                .collect::<Vec<_>>(),
+        );
+        let mut runtime = Runtime::new(SingleTableIVM::new());
+        runtime.progress(db.head());
+        let mut out: Vec<(Fetch, Snapshot)> = Vec::new();
+        let mut subs = Vec::new();
+        for (query, key) in queries.iter().chain(&queries) {
+            let (sub, step) = runtime.register(query.clone());
+            subs.push((query, key, sub));
+            out.extend(
+                step.selects
+                    .into_iter()
+                    .map(|read| (read.clone(), db.snapshot(&read))),
+            );
+        }
+        for step in 0.. {
+            assert!(step < 10_000, "seed {seed}: the reads never settle");
+            let writing = step < 1_200;
+            let selects = if !out.is_empty() && (!writing || below(8) == 0) {
+                let (read, snapshot) = out.swap_remove(below(out.len()));
+                runtime.fetched(read.id, snapshot).selects
+            } else if writing {
+                let write = if live.is_empty() || below(2) == 0 {
+                    let (id, points) = (below(1_000) as i64 * 10_000 + step + 1, below(12) as i64);
+                    live.push((id, points));
+                    ticket(id, "OPEN", 7, points)
+                } else {
+                    let (id, points) = live.swap_remove(below(live.len()));
+                    match below(3) {
+                        0 => ticket_update(id, "DONE", 7, points),
+                        _ => delete("tickets", id),
+                    }
+                };
+                stream(&mut runtime, &mut db, &write).selects
+            } else {
+                break;
+            };
+            out.extend(
+                selects
+                    .into_iter()
+                    .map(|read| (read.clone(), db.snapshot(&read))),
+            );
+            if !out.is_empty() {
+                continue;
+            }
+            for (query, key, sub) in &subs {
+                let shown = ids(runtime.engine().rows_for(*sub));
+                let mut best: Vec<_> = live.iter().map(key).collect();
+                best.sort_unstable();
+                best.truncate(query.limit as usize);
+                let held = live.iter().filter(|row| shown.contains(&row.0));
+                let mut page: Vec<_> = held.map(key).collect();
+                page.sort_unstable();
+                let context = format!("seed {seed}, step {step}, {:?}", query.order_by);
+                assert_eq!(page, best, "{context}");
+                assert_eq!(shown.len(), page.len(), "a removed row is shown: {context}");
+            }
+        }
+    }
+}
+
 /// Registration walks the tree as reads land: a RIGHT child's read comes
 /// first, and only once it has landed does the parent register, with the
 /// child's join values already in its set, so the parent costs one read;
