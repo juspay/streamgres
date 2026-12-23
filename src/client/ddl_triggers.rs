@@ -478,15 +478,22 @@ CREATE EVENT TRIGGER @END@
 mod tests {
     use super::*;
 
-    /// The copy checked in for app `xyne`, shard 0 and the publication used
-    /// by the CI smoke (`scripts/sql/ddl-triggers.sql`, what the CI smoke
-    /// and a lab run through `psql`) is the generator's output, so the two
-    /// cannot drift: regenerate it from `trigger_stack_sql` with the same
-    /// app, shard and publication, then check the output in.
+    /// The generator's output for app `streamgres`, shard 0 and publication
+    /// `streamgres_pub` is the checked-in copy beside this file
+    /// (`ddl_triggers.expected.sql`), so a change to the stack every
+    /// deployment validates at startup shows in review as a diff of that
+    /// file. It is a test fixture, not an install script: setup installs
+    /// the stack, and `server print-ddl-triggers` prints it for the
+    /// configured names. After changing the generator, regenerate it with
+    /// `STREAMGRES_APP_ID=streamgres STREAMGRES_PUBLICATION=streamgres_pub
+    /// cargo run --bin server -- print-ddl-triggers`.
     #[test]
     fn the_checked_in_stack_is_the_generators() {
-        let checked_in = include_str!("../../scripts/sql/ddl-triggers.sql");
-        assert_eq!(checked_in, trigger_stack_sql("xyne", 0, &["xyne_sync_pub"]));
+        let checked_in = include_str!("ddl_triggers.expected.sql");
+        assert_eq!(
+            checked_in,
+            trigger_stack_sql("streamgres", 0, &["streamgres_pub"])
+        );
     }
 
     /// The stack is named after the app and the shard the way zero-cache

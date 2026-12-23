@@ -132,6 +132,8 @@ mod tests {
             "STREAMGRES_PG_DSN" | "STREAMGRES_MASTER_PG_DSN" => Some("postgresql://db/app".into()),
             "STREAMGRES_QUERY_URL" => Some(url.clone()),
             "STREAMGRES_MUTATE_URL" => Some("http://app/".into()),
+            "STREAMGRES_APP_ID" => Some("app".into()),
+            "STREAMGRES_PUBLICATION" => Some("app_pub".into()),
             _ => None,
         })
         .unwrap();

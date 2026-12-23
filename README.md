@@ -108,9 +108,8 @@ The server listens on `0.0.0.0:4848`. Point the client's `server` option at
 queries.
 
 Configuration uses `STREAMGRES_*` environment variables, each documented in
-[`.env.example`](.env.example). Existing `XYNE_SYNC_*` variables are still
-accepted as fallbacks; a `STREAMGRES_*` value takes precedence when both are
-set. For production setup see
+[`.env.example`](.env.example). The old `XYNE_SYNC_*` and
+`STREAMGRES_SYNC_*` names are no longer read. For production setup see
 [`docs/deploy.md`](docs/deploy.md): sizing, PostgreSQL roles and replicas,
 probes and routing. For metrics, logs and alerts see
 [`docs/observability.md`](docs/observability.md).
@@ -209,14 +208,14 @@ its name, whose tables it drops and makes again:
 
 ```bash
 cargo build --release --bin server
-XYNE_SYNC_PG_DSN=postgresql://postgres@localhost:5432/xyne_bench \
+STREAMGRES_PG_DSN=postgresql://postgres@localhost:5432/streamgres_bench \
   cargo run --release --bin load -- --connections 200 --duration 60
 ```
 
 The options (clients, users, channels, write rate, rows per transaction, push
 rate, churn, body sizes) are listed at the top of `src/bin/load.rs`.
 
-Tests against a real PostgreSQL run when `XYNE_SYNC_PG_DSN` is set, and report
+Tests against a real PostgreSQL run when `STREAMGRES_PG_DSN` is set, and report
 themselves skipped otherwise:
 
 ```bash

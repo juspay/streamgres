@@ -1993,6 +1993,8 @@ mod tests {
                 ("STREAMGRES_MASTER_PG_DSN", "postgresql://none/none"),
                 ("STREAMGRES_QUERY_URL", "http://none/query"),
                 ("STREAMGRES_MUTATE_URL", "http://none/push"),
+                ("STREAMGRES_APP_ID", "app"),
+                ("STREAMGRES_PUBLICATION", "app_pub"),
                 ("STREAMGRES_GROUP_LOG_BYTES", log_bytes),
             ]);
             let config = Config::from_lookup(|name| vars.get(name).map(|v| (*v).to_owned()))
@@ -3413,6 +3415,8 @@ mod tests {
             ("STREAMGRES_MASTER_PG_DSN", "postgresql://none/none"),
             ("STREAMGRES_QUERY_URL", "http://none/query"),
             ("STREAMGRES_MUTATE_URL", "http://none/push"),
+            ("STREAMGRES_APP_ID", "app"),
+            ("STREAMGRES_PUBLICATION", "app_pub"),
         ]);
         let config = Config::from_lookup(|name| vars.get(name).map(|v| (*v).to_owned()))
             .expect("a configuration");
@@ -4098,6 +4102,8 @@ mod tests {
             ("STREAMGRES_MASTER_PG_DSN", "postgresql://none/none"),
             ("STREAMGRES_QUERY_URL", "http://none/query"),
             ("STREAMGRES_MUTATE_URL", "http://none/push"),
+            ("STREAMGRES_APP_ID", "app"),
+            ("STREAMGRES_PUBLICATION", "app_pub"),
         ]);
         let config = Config::from_lookup(|name| vars.get(name).map(|v| (*v).to_owned()))
             .expect("a configuration");

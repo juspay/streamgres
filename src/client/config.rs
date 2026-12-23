@@ -1,9 +1,8 @@
 //! The server's configuration, read from the environment: where to
 //! listen, which database the engine side follows, where the application
 //! server answers query and mutation requests, and the timings of the
-//! connection protocol. Every setting has a `STREAMGRES_` name; the
-//! database and application-server URLs also accept the `ZERO_` names a
-//! zero-cache deployment already sets, so one `.env` serves both.
+//! connection protocol. Every setting has one name, starting
+//! `STREAMGRES_`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -21,7 +20,7 @@ pub struct Config {
     /// `STREAMGRES_BASE_PATH`: the path prefix the client connects under
     /// (`/zero`, so the connect route is `/zero/sync/v51/connect`).
     pub base_path: String,
-    /// `STREAMGRES_PG_DSN` (or `ZERO_UPSTREAM_DB`): the database, with the
+    /// `STREAMGRES_PG_DSN`: the database, with the
     /// user and password in the URL. This direct connection is used for
     /// catalog/replication/snapshot minting.
     pub dsn: String,
@@ -32,7 +31,7 @@ pub struct Config {
     /// because reads import snapshots minted through the direct connection.
     pub read_dsn: String,
     /// `STREAMGRES_SCHEMAS`: the schemas whose tables the catalog carries
-    /// (`public` plus the app's `zero_<shard>` schema by default).
+    /// (`public` plus the app's `<app>_<shard>` schema by default).
     pub schemas: Vec<String>,
     /// The replication slot of the change feed, not configurable: each
     /// process names its own using the existing compatible naming scheme.
@@ -86,10 +85,10 @@ pub struct Config {
     /// `STREAMGRES_GROUP_THREADS`: how many threads keep the client groups'
     /// views and build their pokes, each owning a share of the groups (1).
     pub group_threads: usize,
-    /// `STREAMGRES_QUERY_URL` (or `ZERO_QUERY_URL`): the application
+    /// `STREAMGRES_QUERY_URL`: the application
     /// server's query endpoint, which turns query names into ASTs.
     pub query_url: String,
-    /// `STREAMGRES_MUTATE_URL` (or `ZERO_MUTATE_URL`): the application
+    /// `STREAMGRES_MUTATE_URL`: the application
     /// server's mutation endpoint.
     pub mutate_url: String,
     /// `STREAMGRES_REVALIDATE_INTERVAL_MS`: how often the query endpoint is
@@ -105,15 +104,15 @@ pub struct Config {
     /// mutations, a revalidation) may take before it is given up; a call that timed out is
     /// not tried again (30000; 0 sets no limit).
     pub backend_timeout: Duration,
-    /// `STREAMGRES_FORWARD_COOKIES` (or `ZERO_QUERY_FORWARD_COOKIES`):
+    /// `STREAMGRES_FORWARD_COOKIES`:
     /// whether the connection's cookies go along to those endpoints
     /// (true).
     pub forward_cookies: bool,
-    /// `STREAMGRES_APP_ID` (or `ZERO_APP_ID`): Zero's application id
-    /// (`zero`); with the shard it names the schema the application
+    /// `STREAMGRES_APP_ID` (required): Zero's application id; with the
+    /// shard it names the schema the application
     /// server records mutations in.
     pub app_id: String,
-    /// `STREAMGRES_SHARD` (or `ZERO_SHARD_NUM`): the shard number (0).
+    /// `STREAMGRES_SHARD`: the shard number (0).
     pub shard: u32,
     /// `STREAMGRES_PING_INTERVAL_MS`: how often a WebSocket ping frame goes
     /// to an idle connection (30000).
@@ -146,7 +145,6 @@ pub struct Config {
     /// planner reads whole no side of a join past it, driving that side
     /// from the other when the other fits and refusing the query when
     /// neither does, and a storage read returning more is refused.
-    /// `STREAMGRES_JOIN_LIMIT`, the planner's older name, is still read.
     pub row_limit: u64,
     /// `STREAMGRES_JOIN_PREFERRED_SIDE`: which side of an INNER join drives
     /// it when reading the node whole and having its subs drive it would
@@ -188,7 +186,7 @@ pub struct Config {
     /// sixth sample.
     pub metrics_interval: Duration,
     /// `STREAMGRES_METRICS_PREFIX`: prefix of exported metric names
-    /// the default preserves existing series names.
+    /// (`streamgres`).
     pub metrics_prefix: String,
     /// `STREAMGRES_ENABLE_ADMIN_ENDPOINTS`: whether `/stats` and `/metrics`
     /// are served (false). Enable only for deployments that need the
@@ -197,21 +195,9 @@ pub struct Config {
 }
 
 /// A variable's value from `lookup`, as every setting reads it: an empty
-/// value is unset, and a `STREAMGRES_*` name falls back to its
-/// `STREAMGRES_SYNC_*` and `XYNE_SYNC_*` spellings.
+/// value is unset.
 fn setting(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> Option<String> {
-    lookup(name)
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            name.strip_prefix("STREAMGRES_")
-                .and_then(|suffix| lookup(&format!("STREAMGRES_SYNC_{suffix}")))
-                .filter(|value| !value.is_empty())
-        })
-        .or_else(|| {
-            name.strip_prefix("STREAMGRES_")
-                .and_then(|suffix| lookup(&format!("XYNE_SYNC_{suffix}")))
-                .filter(|value| !value.is_empty())
-        })
+    lookup(name).filter(|value| !value.is_empty())
 }
 
 /// What the DDL trigger stack is installed for: the app and shard that
@@ -219,11 +205,11 @@ fn setting(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> Option<Strin
 /// `server print-ddl-triggers`, which needs nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriggerIdentity {
-    /// `STREAMGRES_APP_ID` (or `ZERO_APP_ID`), default `zero`.
+    /// `STREAMGRES_APP_ID`, required.
     pub app_id: String,
-    /// `STREAMGRES_SHARD` (or `ZERO_SHARD_NUM`), default 0.
+    /// `STREAMGRES_SHARD`, default 0.
     pub shard: u32,
-    /// `STREAMGRES_PUBLICATION`, default `xyne_sync_pub`.
+    /// `STREAMGRES_PUBLICATION`, required.
     pub publication: String,
 }
 
@@ -233,13 +219,18 @@ impl TriggerIdentity {
         Self::from_lookup(&|name: &str| std::env::var(name).ok())
     }
 
-    /// The identity `lookup` describes, with the server's defaults.
+    /// The identity `lookup` describes. The app id and the publication
+    /// have no default: both name objects in the database that every
+    /// process of a deployment shares and that the installed triggers are
+    /// built for, so a deployment names them itself.
     pub fn from_lookup(
         lookup: &impl Fn(&str) -> Option<String>,
     ) -> Result<TriggerIdentity, String> {
         let first = |names: &[&str]| names.iter().find_map(|name| setting(lookup, name));
-        let app_id =
-            first(&["STREAMGRES_APP_ID", "ZERO_APP_ID"]).unwrap_or_else(|| "zero".to_owned());
+        let app_id = first(&["STREAMGRES_APP_ID"]).ok_or(
+            "STREAMGRES_APP_ID must name the application id (lowercase letters, digits and `_`); \
+             with STREAMGRES_SHARD it names the `<app>_<shard>` schema of the mutation tables and the DDL triggers",
+        )?;
         if !app_id
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
@@ -248,14 +239,16 @@ impl TriggerIdentity {
                 "STREAMGRES_APP_ID must consist of lowercase letters, digits and `_`, as in Zero, got `{app_id}`"
             ));
         }
-        let shard = match first(&["STREAMGRES_SHARD", "ZERO_SHARD_NUM"]) {
+        let shard = match first(&["STREAMGRES_SHARD"]) {
             Some(text) => text
                 .parse::<u32>()
                 .map_err(|_| format!("STREAMGRES_SHARD must be a number, got `{text}`"))?,
             None => 0,
         };
-        let publication =
-            first(&["STREAMGRES_PUBLICATION"]).unwrap_or_else(|| "xyne_sync_pub".to_owned());
+        let publication = first(&["STREAMGRES_PUBLICATION"]).ok_or(
+            "STREAMGRES_PUBLICATION must name the publication the change feed streams; \
+             startup creates it if it does not exist",
+        )?;
         Ok(TriggerIdentity {
             app_id,
             shard,
@@ -290,15 +283,15 @@ impl Config {
                 None => Ok(Duration::from_millis(default)),
             }
         };
-        let dsn = first(&["STREAMGRES_PG_DSN", "ZERO_UPSTREAM_DB"])
-            .ok_or("STREAMGRES_PG_DSN (or ZERO_UPSTREAM_DB) must name the database")?;
+        let dsn =
+            first(&["STREAMGRES_PG_DSN"]).ok_or("STREAMGRES_PG_DSN must name the database")?;
         let master_dsn = first(&["STREAMGRES_MASTER_PG_DSN"])
             .ok_or("STREAMGRES_MASTER_PG_DSN must name the writable primary database")?;
         let read_dsn = first(&["STREAMGRES_READ_PG_DSN"]).unwrap_or_else(|| dsn.clone());
-        let query_url = first(&["STREAMGRES_QUERY_URL", "ZERO_QUERY_URL"])
-            .ok_or("STREAMGRES_QUERY_URL (or ZERO_QUERY_URL) must name the query endpoint")?;
-        let mutate_url = first(&["STREAMGRES_MUTATE_URL", "ZERO_MUTATE_URL"])
-            .ok_or("STREAMGRES_MUTATE_URL (or ZERO_MUTATE_URL) must name the mutate endpoint")?;
+        let query_url = first(&["STREAMGRES_QUERY_URL"])
+            .ok_or("STREAMGRES_QUERY_URL must name the query endpoint")?;
+        let mutate_url = first(&["STREAMGRES_MUTATE_URL"])
+            .ok_or("STREAMGRES_MUTATE_URL must name the mutate endpoint")?;
         let TriggerIdentity {
             app_id,
             shard,
@@ -314,13 +307,9 @@ impl Config {
                 .collect(),
             None => vec!["public".to_owned(), format!("{app_id}_{shard}")],
         };
-        let forward_cookies = first(&["STREAMGRES_FORWARD_COOKIES", "ZERO_QUERY_FORWARD_COOKIES"])
+        let forward_cookies = first(&["STREAMGRES_FORWARD_COOKIES"])
             .is_none_or(|value| value != "false" && value != "0");
-        let row_limit = match first(&[
-            "STREAMGRES_ROW_LIMIT",
-            "STREAMGRES_READ_ROW_LIMIT",
-            "STREAMGRES_JOIN_LIMIT",
-        ]) {
+        let row_limit = match first(&["STREAMGRES_ROW_LIMIT"]) {
             Some(text) => text
                 .parse::<u64>()
                 .ok()
@@ -359,8 +348,8 @@ impl Config {
                 ));
             }
         };
-        let metrics_prefix =
-            first(&["STREAMGRES_METRICS_PREFIX"]).unwrap_or_else(|| "xyne_sync".to_owned());
+        let metrics_prefix = first(&["STREAMGRES_METRICS_PREFIX"])
+            .unwrap_or_else(|| crate::stats::DEFAULT_METRICS_PREFIX.to_owned());
         if !Self::valid_metrics_prefix(&metrics_prefix) {
             return Err(format!(
                 "STREAMGRES_METRICS_PREFIX must start with an ASCII letter or underscore and contain only ASCII letters, digits, or underscores, got `{metrics_prefix}`"
@@ -522,7 +511,7 @@ impl Config {
     }
 
     /// The schema the application server records mutations in,
-    /// `<app>_<shard>` (`zero_0`).
+    /// `<app>_<shard>` (`streamgres_0`).
     pub fn upstream_schema(&self) -> String {
         format!("{}_{}", self.app_id, self.shard)
     }
@@ -575,19 +564,57 @@ impl Config {
 mod tests {
     use super::*;
 
-    /// The configuration `vars` describe, over the three variables that
-    /// have no default.
+    /// The variables that have no default, as the tests set them.
+    const REQUIRED: [(&str, &str); 6] = [
+        ("STREAMGRES_PG_DSN", "postgresql://u:p@db/app"),
+        ("STREAMGRES_MASTER_PG_DSN", "postgresql://admin:p@db/app"),
+        ("STREAMGRES_QUERY_URL", "http://app/query"),
+        ("STREAMGRES_MUTATE_URL", "http://app/push"),
+        ("STREAMGRES_APP_ID", "app"),
+        ("STREAMGRES_PUBLICATION", "app_pub"),
+    ];
+
+    /// The configuration `vars` describe, over [`REQUIRED`] (which `vars`
+    /// may override).
     fn config(vars: &[(&str, &str)]) -> Result<Config, String> {
-        Config::from_lookup(|name| match name {
-            "STREAMGRES_PG_DSN" => Some("postgresql://u:p@db/app".to_owned()),
-            "STREAMGRES_MASTER_PG_DSN" => Some("postgresql://admin:p@db/app".to_owned()),
-            "STREAMGRES_QUERY_URL" => Some("http://app/query".to_owned()),
-            "STREAMGRES_MUTATE_URL" => Some("http://app/push".to_owned()),
-            _ => vars
-                .iter()
+        Config::from_lookup(|name| {
+            vars.iter()
+                .chain(REQUIRED.iter())
                 .find(|(key, _)| *key == name)
-                .map(|(_, value)| (*value).to_owned()),
+                .map(|(_, value)| (*value).to_owned())
         })
+    }
+
+    /// The configuration [`REQUIRED`] describes, less `missing`.
+    fn config_without(missing: &str) -> Result<Config, String> {
+        Config::from_lookup(|name| {
+            REQUIRED
+                .iter()
+                .find(|(key, _)| *key == name && *key != missing)
+                .map(|(_, value)| (*value).to_owned())
+        })
+    }
+
+    /// The app id and the publication have no default: a deployment that
+    /// leaves one out is refused at startup, naming the variable.
+    #[test]
+    fn the_app_id_and_the_publication_are_required() {
+        for missing in ["STREAMGRES_APP_ID", "STREAMGRES_PUBLICATION"] {
+            let error = config_without(missing).unwrap_err();
+            assert!(error.starts_with(missing), "{error}");
+            let error = TriggerIdentity::from_lookup(&|name: &str| {
+                REQUIRED
+                    .iter()
+                    .find(|(key, _)| *key == name && *key != missing)
+                    .map(|(_, value)| (*value).to_owned())
+            })
+            .unwrap_err();
+            assert!(error.starts_with(missing), "{error}");
+        }
+        assert!(
+            config(&[("STREAMGRES_APP_ID", "")]).is_err(),
+            "blank is unset"
+        );
     }
 
     /// The mutation tables are watched under the names the catalog gives
@@ -659,7 +686,7 @@ mod tests {
         let first = config(&[("STREAMGRES_SLOT", "ignored")]).unwrap();
         let second = config(&[]).unwrap();
         for slot in [&first.slot, &second.slot] {
-            let id = slot.strip_prefix("xyne_sync_slot_").expect("the prefix");
+            let id = slot.strip_prefix("streamgres_slot_").expect("the prefix");
             assert_eq!(id.len(), 32);
             assert!(
                 id.chars()
@@ -699,34 +726,45 @@ mod tests {
 
     #[test]
     fn the_publication_is_read_not_derived() {
-        assert_eq!(config(&[]).unwrap().publication, "xyne_sync_pub");
+        assert_eq!(config(&[]).unwrap().publication, "app_pub");
         let config = config_with(&[("STREAMGRES_PUBLICATION", "sdlc_feed")]);
         assert_eq!(config.publication, "sdlc_feed");
         assert_eq!(config.engine_settings().publication, "sdlc_feed");
     }
 
     #[test]
-    fn streamgres_names_take_precedence_and_xyne_names_remain_compatible() {
-        let legacy = config_with(&[("XYNE_SYNC_ADDR", "127.0.0.1:4848")]);
-        assert_eq!(legacy.bind, "127.0.0.1:4848");
+    fn only_streamgres_names_are_read() {
+        let default = config(&[]).unwrap();
+        for (legacy, value) in [("ZERO_APP_ID", "other"), ("ZERO_SHARD_NUM", "3")] {
+            let config = config_with(&[(legacy, value)]);
+            assert_eq!(
+                (config.app_id.as_str(), config.shard),
+                ("app", 0),
+                "{legacy} is no longer read"
+            );
+        }
+        for legacy in ["XYNE_SYNC_ADDR", "STREAMGRES_SYNC_ADDR"] {
+            let config = config_with(&[(legacy, "127.0.0.1:5000")]);
+            assert_eq!(config.bind, default.bind, "{legacy} is no longer read");
+        }
+        for legacy in ["STREAMGRES_READ_ROW_LIMIT", "STREAMGRES_JOIN_LIMIT"] {
+            let config = config_with(&[(legacy, "7")]);
+            assert_eq!(
+                config.row_limit, default.row_limit,
+                "{legacy} is no longer read"
+            );
+        }
 
-        let transitional = config_with(&[("STREAMGRES_SYNC_ADDR", "127.0.0.1:5000")]);
-        assert_eq!(transitional.bind, "127.0.0.1:5000");
-
-        let preferred = config_with(&[
-            ("STREAMGRES_ADDR", "0.0.0.0:5000"),
-            ("STREAMGRES_SYNC_ADDR", "127.0.0.1:5000"),
-            ("XYNE_SYNC_ADDR", "127.0.0.1:4848"),
-        ]);
+        let preferred = config_with(&[("STREAMGRES_ADDR", "0.0.0.0:5000")]);
         assert_eq!(preferred.bind, "0.0.0.0:5000");
     }
 
     #[test]
     fn metrics_prefix_is_configurable_and_validated() {
-        assert_eq!(config(&[]).unwrap().metrics_prefix, "xyne_sync");
+        assert_eq!(config(&[]).unwrap().metrics_prefix, "streamgres");
         assert_eq!(
-            config_with(&[("STREAMGRES_METRICS_PREFIX", "streamgres")]).metrics_prefix,
-            "streamgres"
+            config_with(&[("STREAMGRES_METRICS_PREFIX", "xyne_sync")]).metrics_prefix,
+            "xyne_sync"
         );
         let error = config(&[("STREAMGRES_METRICS_PREFIX", "bad-prefix")]).unwrap_err();
         assert!(error.contains("STREAMGRES_METRICS_PREFIX"), "{error}");
@@ -746,8 +784,8 @@ mod tests {
     #[test]
     fn ddl_trigger_and_prefix_follow_the_app_and_shard() {
         let config = config(&[]).unwrap();
-        assert_eq!(config.ddl_trigger, "zero_ddl_end_0");
-        assert_eq!(config.ddl_prefix, "zero/0/ddl");
+        assert_eq!(config.ddl_trigger, "app_ddl_end_0");
+        assert_eq!(config.ddl_prefix, "app/0/ddl");
         let config = config_with(&[("STREAMGRES_APP_ID", "zero02"), ("STREAMGRES_SHARD", "3")]);
         assert_eq!(config.ddl_trigger, "zero02_ddl_end_3");
         assert_eq!(config.ddl_prefix, "zero02/3/ddl");

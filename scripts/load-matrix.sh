@@ -28,6 +28,8 @@ THREADS=${THREADS:-3}
 RATE=${RATE:-20}
 DURATION=${DURATION:-30}
 REPLY_SHARE=${REPLY_SHARE:-0.3}
+# These runs target a local Xyne Spaces backend: APP_ID defaults to `xyne`,
+# that app's id, whose mutation tables are in the `xyne_0` schema.
 PG_DSN=${PG_DSN:-postgresql://postgres@127.0.0.1:5499/xyne_dev_db}
 QUERY_URL=${QUERY_URL:-http://127.0.0.1:3001/api/sync/query}
 MUTATE_URL=${MUTATE_URL:-http://127.0.0.1:3001/api/sync/push}
@@ -45,7 +47,7 @@ for cpus in $CPUS; do
   [ -n "${LINUX_BIN:-}" ] || { echo "LINUX_BIN is required for the container runs"; exit 2; }
   docker rm -f xs-load >/dev/null 2>&1 || true
   docker run -d --name xs-load --network host --cpus "$cpus" -v "$LINUX_BIN:/server:ro" \
-    -e STREAMGRES_ADDR=0.0.0.0:$PORT -e STREAMGRES_PUBLICATION=xyne_load_pub -e STREAMGRES_PG_DSN="$PG_DSN" \
+    -e STREAMGRES_ADDR=0.0.0.0:$PORT -e STREAMGRES_PUBLICATION=streamgres_load_pub -e STREAMGRES_PG_DSN="$PG_DSN" \
     -e STREAMGRES_BASE_PATH=/sync -e STREAMGRES_APP_ID="${APP_ID:-xyne}" \
     -e STREAMGRES_QUERY_URL="$QUERY_URL" -e STREAMGRES_MUTATE_URL="$MUTATE_URL" -e STREAMGRES_LOG=info \
     debian:bookworm-slim /server >/dev/null

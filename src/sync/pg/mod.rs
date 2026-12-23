@@ -95,9 +95,7 @@ const DEFAULT_READ_CONNECTIONS: usize = 16;
 const DEFAULT_READ_IDLE_CONNECTIONS: usize = 16;
 
 /// The most rows one read may bring back before it is refused, unless
-/// `STREAMGRES_ROW_LIMIT` says otherwise. Older `STREAMGRES_READ_ROW_LIMIT`,
-/// `STREAMGRES_JOIN_LIMIT`, and `XYNE_SYNC_ROW_LIMIT`/`XYNE_SYNC_READ_ROW_LIMIT`/
-/// `XYNE_SYNC_JOIN_LIMIT` names remain accepted: a query
+/// `STREAMGRES_ROW_LIMIT` says otherwise: a query
 /// without a `LIMIT` over a large table would otherwise be buffered whole,
 /// and one such query is enough to take the process down. The planner reads
 /// whole no side of a join past the same number, so a side it calls small is
@@ -106,19 +104,8 @@ const DEFAULT_READ_ROW_LIMIT: usize = 100_000;
 
 /// [`DEFAULT_READ_ROW_LIMIT`], or the environment's override.
 pub fn read_row_limit() -> usize {
-    [
-        "STREAMGRES_ROW_LIMIT",
-        "STREAMGRES_SYNC_ROW_LIMIT",
-        "XYNE_SYNC_ROW_LIMIT",
-        "STREAMGRES_READ_ROW_LIMIT",
-        "STREAMGRES_SYNC_READ_ROW_LIMIT",
-        "XYNE_SYNC_READ_ROW_LIMIT",
-        "STREAMGRES_JOIN_LIMIT",
-        "STREAMGRES_SYNC_JOIN_LIMIT",
-        "XYNE_SYNC_JOIN_LIMIT",
-    ]
-        .iter()
-        .find_map(|name| std::env::var(name).ok())
+    std::env::var("STREAMGRES_ROW_LIMIT")
+        .ok()
         .and_then(|value| value.trim().parse().ok())
         .filter(|limit| *limit > 0)
         .unwrap_or(DEFAULT_READ_ROW_LIMIT)
@@ -200,7 +187,7 @@ fn base36(mut number: u64) -> String {
 fn snapshot_slot_name() -> String {
     let count = MINTED.fetch_add(1, Ordering::Relaxed);
     format!(
-        "xyne_sync_snap_{}_{}",
+        "streamgres_snap_{}_{}",
         base36(count),
         uuid::Uuid::new_v4().simple()
     )
@@ -1343,14 +1330,16 @@ mod tests {
         assert!(first.len() <= 63, "PostgreSQL caps slot names at 63 bytes");
         assert_ne!(first, second);
         let fields: Vec<_> = first.split('_').collect();
-        assert_eq!(fields.len(), 5, "xyne, sync, snap, count and UUID");
-        assert_eq!(fields[..3], ["xyne", "sync", "snap"]);
-        assert!(u64::from_str_radix(fields[3], 36).is_ok());
+        assert_eq!(fields.len(), 4, "streamgres, snap, count and UUID");
+        assert_eq!(fields[..2], ["streamgres", "snap"]);
+        assert!(u64::from_str_radix(fields[2], 36).is_ok());
         assert!(
-            fields[3].len() <= 13,
+            fields[2].len() <= 13,
             "a u64 takes at most 13 base-36 digits"
         );
-        assert_eq!(fields[4].len(), 32);
+        assert_eq!(fields[3].len(), 32);
+        let longest = format!("streamgres_snap_{}_{}", base36(u64::MAX), fields[3]);
+        assert!(longest.len() <= 63, "even the last count fits: {longest}");
     }
     use crate::model::DbColumn;
 
