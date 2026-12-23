@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/banner.svg" alt="Streamgres: your PostgreSQL, live. One UPDATE moves flight 214 to another gate, and only the three boards showing it change." width="100%">
+  <img src="docs/images/banner.svg" alt="Streamgres: your data, live. One UPDATE moves flight 214 to another gate, and only the three boards showing it change." width="100%">
 </p>
 
 <p align="center">
