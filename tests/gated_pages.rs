@@ -9,7 +9,7 @@
 //! page is the best rows *that pass*, and a sub's rows are shown under
 //! the shown rows of its parent.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -909,40 +909,25 @@ fn run_late(seed: u64, steps: usize) {
     }
 }
 
-/// A batched join page advances its frontier when catch-up removes every row
-/// returned by a full refill. The next read starts beyond that frontier.
+/// A batched page reads on past a full batch whose rows later writes all
+/// removed.
 #[test]
-fn join_page_refill_advances_after_catch_up_removes_returned_rows() {
-    let query = node("tickets", Where::AND(vec![]), &[], 1);
+fn an_emptied_batch_asks_for_the_next_one() {
+    let key = |id| DataFrameKey::new([("id", Value::Int(id))]);
+    let row = |id| DataFrameRow::new([("id", Value::Int(id))]);
     let mut engine = SingleTableIVM::new().with_row_limit(2);
-    let (sub, _) = engine.register_page(query, PageSpec::new(false, 1));
-    let pair = |id| {
-        let key = DataFrameKey::new([("id", Value::Int(id))]);
-        let row = DataFrameRow::new([("id", Value::Int(id))]);
-        (key, row)
-    };
-    let initial = engine.take_requests().pop().expect("initial page batch");
-    engine.land_read(
-        &initial,
-        &[pair(1), pair(2)],
-        Some(&DataFrameRow::new([("id", Value::Int(2))])),
+    let (sub, _) = engine.register_page(
+        node("tickets", Where::AND(vec![]), &[], 1),
+        PageSpec::new(false, 1),
     );
-    engine.finish_round(
-        sub,
-        HashSet::from([
-            DataFrameKey::new([("id", Value::Int(1))]),
-            DataFrameKey::new([("id", Value::Int(2))]),
-        ]),
-    );
-    let refill = engine.take_requests().pop().expect("next page batch");
-    engine.land_read(
-        &refill,
-        &[],
-        Some(&DataFrameRow::new([("id", Value::Int(4))])),
-    );
+    let first = engine.take_requests().remove(0);
+    engine.land_read(&first, &[1, 2].map(|id| (key(id), row(id))), Some(&row(2)));
+    engine.finish_round(sub, [1, 2].map(key).into());
+    let second = engine.take_requests().remove(0);
+    engine.land_read(&second, &[], Some(&row(4)));
     assert!(
         !engine.take_requests().is_empty(),
-        "rows beyond 4 remain reachable only through another refill"
+        "rows after 4 are never read"
     );
 }
 

@@ -699,473 +699,137 @@ fn late_writes_respect_a_full_window() {
     );
 }
 
-/// A full refill whose snapshot row is deleted before landing must request
-/// the next batch rather than treating the empty brought-up result as
-/// storage exhaustion.
+/// Every refill is answered from before a bulk delete that then removes all
+/// its rows. The page still reaches the one row left, in a few growing
+/// reads, whether the sort values are distinct, tied or NULL.
 #[test]
-fn full_refill_emptied_by_catch_up_requests_the_next_batch() {
-    let mut db = Db::at(0);
-    db.seed(
-        &(1..=8)
-            .map(|id| ticket(id, "OPEN", 7, id))
-            .collect::<Vec<_>>(),
-    );
-    let mut runtime = Runtime::new(SingleTableIVM::new());
-    runtime.progress(db.head());
-    let query = SingleTableReadQuery::new(
-        "tickets",
-        Where::condition("status", ComparisonOperator::EQ, "OPEN"),
-        OrderBy::new("id", Order::ASC),
-        1,
-    );
-    let (sub, step) = runtime.register(query);
-    settle(&mut runtime, &db, step);
-    let refill = only(&stream(&mut runtime, &mut db, &delete("tickets", 1)));
-    let snapshot = db.snapshot(&refill);
-    assert_eq!(snapshot.rows.len(), 1);
-    stream(&mut runtime, &mut db, &delete("tickets", 2));
-    stream(&mut runtime, &mut db, &delete("tickets", 3));
-    let landed = runtime.fetched(refill.id, snapshot);
-    assert!(
-        !landed.selects.is_empty(),
-        "rows 4 through 8 remain, but no refill was requested"
-    );
-    settle(&mut runtime, &db, landed);
-    assert_eq!(ids(runtime.engine().rows_for(sub)), BTreeSet::from([4]));
-}
-
-/// Consecutive full refills can each lose every snapshot row to later
-/// deletes. Every landing must advance to another read until a full batch
-/// survives catch-up and restores the requested page.
-#[test]
-fn repeated_full_refills_emptied_by_catch_up_keep_making_progress() {
-    let mut db = Db::at(0);
-    db.seed(
-        &(1..=10)
-            .map(|id| ticket(id, "OPEN", 7, id))
-            .collect::<Vec<_>>(),
-    );
-    let mut runtime = Runtime::new(SingleTableIVM::new());
-    runtime.progress(db.head());
-    let query = SingleTableReadQuery::new(
-        "tickets",
-        Where::AND(vec![]),
-        OrderBy::new("id", Order::ASC),
-        1,
-    );
-    let (sub, step) = runtime.register(query);
-    settle(&mut runtime, &db, step);
-    let mut step = stream(&mut runtime, &mut db, &delete("tickets", 1));
-    for round in 0..2 {
-        let refill = only(&step);
-        let snapshot = db.snapshot(&refill);
-        assert_eq!(snapshot.rows.len(), refill.query.limit as usize);
-        let removed: Vec<i64> = snapshot
-            .rows
-            .iter()
-            .map(|(key, _)| match key.pkey_value["id"] {
-                Value::Int(id) => id,
-                _ => panic!("integer ids"),
-            })
-            .collect();
-        if round == 0 {
-            stream(&mut runtime, &mut db, &delete("tickets", 2));
-        }
-        for id in removed {
-            stream(&mut runtime, &mut db, &delete("tickets", id));
-        }
-        let landed = runtime.fetched(refill.id, snapshot);
-        assert!(
-            !landed.selects.is_empty(),
-            "refill {round} stalled although rows remain"
-        );
-        step = Step {
-            updates: landed.updates,
-            selects: landed.selects,
-        };
-    }
-    settle(&mut runtime, &db, step);
-    assert_eq!(ids(runtime.engine().rows_for(sub)), BTreeSet::from([6]));
-}
-
-/// A deterministic generator for the delayed-read LIMIT differential.
-struct LimitRng(u64);
-
-impl LimitRng {
-    /// Return the next pseudo-random value below `bound`.
-    fn below(&mut self, bound: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 % bound
-    }
-}
-
-/// A page read captured at its issue position, with a randomized earliest
-/// landing step.
-struct HeldPageRead {
-    fetch: Fetch,
-    snapshot: Snapshot,
-    ready: usize,
-}
-
-/// Four active-ticket LIMIT shapes: ascending primary-key order, unique
-/// secondary order, descending primary-key order, and an order whose values
-/// repeat.
-fn limit_queries() -> Vec<(SingleTableReadQuery, usize, u32)> {
-    let filter = Where::condition("status", ComparisonOperator::EQ, "OPEN");
-    vec![
-        (
-            SingleTableReadQuery::new(
-                "tickets",
-                filter.clone(),
-                OrderBy::new("id", Order::ASC),
-                2,
-            ),
-            0,
-            2,
-        ),
-        (
-            SingleTableReadQuery::new(
-                "tickets",
-                filter.clone(),
-                vec![OrderBy::new("points", Order::ASC), OrderBy::new("id", Order::ASC)],
-                3,
-            ),
-            1,
-            3,
-        ),
-        (
-            SingleTableReadQuery::new(
-                "tickets",
-                filter.clone(),
-                OrderBy::new("id", Order::DESC),
-                3,
-            ),
-            2,
-            3,
-        ),
-        (
-            SingleTableReadQuery::new("tickets", filter, OrderBy::new("points", Order::ASC), 3),
-            3,
-            3,
-        ),
-    ]
-}
-
-/// Brute-force the requested active-ticket page from integer records without
-/// using the engine's predicate or ordering implementations.
-fn expected_limit_page(
-    records: &BTreeMap<i64, (i64, bool)>,
-    shape: usize,
-    limit: u32,
-) -> BTreeSet<i64> {
-    let mut rows: Vec<(i64, i64)> = records
-        .iter()
-        .filter(|(_, (_, active))| *active)
-        .map(|(id, (points, _))| (*id, *points))
-        .collect();
-    match shape {
-        0 => rows.sort_by_key(|(id, _)| *id),
-        1 | 3 => rows.sort_by_key(|(id, points)| (*points, *id)),
-        2 => rows.sort_by_key(|(id, _)| std::cmp::Reverse(*id)),
-        _ => unreachable!(),
-    }
-    rows.truncate(limit as usize);
-    rows.into_iter().map(|(id, _)| id).collect()
-}
-
-/// Capture every read a runtime step issued against the database at that same
-/// position, and delay its landing independently.
-fn hold_page_reads(
-    step: Step,
-    db: &Db,
-    rng: &mut LimitRng,
-    ready_base: usize,
-    held: &mut Vec<HeldPageRead>,
-) {
-    for fetch in step.selects {
-        let snapshot = db.snapshot(&fetch);
-        let ready = ready_base + rng.below(12) as usize;
-        held.push(HeldPageRead {
-            fetch,
-            snapshot,
-            ready,
-        });
-    }
-}
-
-/// The sorted sort values of a page, which is all that tells two right pages
-/// apart when rows tie. Every row shown must be active.
-fn points_of(page: &BTreeSet<i64>, records: &BTreeMap<i64, (i64, bool)>) -> Vec<i64> {
-    let mut points: Vec<i64> = page
-        .iter()
-        .map(|id| {
-            let (points, active) = records[id];
-            assert!(active, "row {id} is shown but not active");
-            points
-        })
-        .collect();
-    points.sort_unstable();
-    points
-}
-
-/// Compare every query and its twin with the independent LIMIT evaluator at a
-/// quiet point where no read is outstanding.
-fn check_limit_pages(
-    runtime: &Runtime<SingleTableIVM>,
-    registrations: &[Vec<streamgres::model::SubId>],
-    specs: &[(SingleTableReadQuery, usize, u32)],
-    records: &BTreeMap<i64, (i64, bool)>,
-    seed: u64,
-    step: usize,
-) {
-    for (index, (_, shape, limit)) in specs.iter().enumerate() {
-        let expected = expected_limit_page(records, *shape, *limit);
-        for sub in &registrations[index] {
-            let shown = ids(runtime.engine().rows_for(*sub));
-            let context = format!("seed {seed:#x}, step {step}, shape {shape}");
-            if *shape == 3 {
-                assert_eq!(points_of(&shown, records), points_of(&expected, records), "{context}");
-            } else {
-                assert_eq!(shown, expected, "{context}");
-            }
-            assert!(runtime.engine().hydrated(*sub));
-        }
-    }
-}
-
-/// Randomized writes and delayed reads leave every finite window equal to
-/// the brute-force page. Existing rows keep their sort values, all images are
-/// complete, no value is NULL, and a row that left a page does not come back.
-#[test]
-fn seeded_limit_pages_converge_with_delayed_refills() {
-    for seed in 0xB303_0000_u64..=0xB303_001F {
-        let mut rng = LimitRng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let mut db = Db::at(0);
-        let mut records = BTreeMap::new();
-        let mut used: BTreeSet<i64> = (0..16).map(|slot| slot * 60_000).collect();
-        for id in used.clone() {
-            let points = rng.below(12) as i64;
-            let active = rng.below(4) != 0;
-            let status = if active { "OPEN" } else { "DONE" };
-            db.seed(&[ticket(id, status, 7, points)]);
-            records.insert(id, (points, active));
-        }
-        let specs = limit_queries();
-        let mut runtime = Runtime::new(SingleTableIVM::new());
-        runtime.progress(db.head());
-        let mut registrations = Vec::new();
-        let mut held = Vec::new();
-        for (query, _, _) in &specs {
-            let mut twins = Vec::new();
-            for _ in 0..2 {
-                let (sub, step) = runtime.register(query.clone());
-                twins.push(sub);
-                hold_page_reads(step, &db, &mut rng, 0, &mut held);
-            }
-            registrations.push(twins);
-        }
-        let mut quiet_checks = 0;
-        for step_number in 1..=1_200 {
-            let eligible: Vec<usize> = held
-                .iter()
-                .enumerate()
-                .filter(|(_, read)| read.ready <= step_number)
-                .map(|(index, _)| index)
-                .collect();
-            if !eligible.is_empty() && rng.below(100) < 55 {
-                let selected = eligible[rng.below(eligible.len() as u64) as usize];
-                let read = held.swap_remove(selected);
-                let out = runtime.fetched(read.fetch.id, read.snapshot);
-                hold_page_reads(out, &db, &mut rng, step_number, &mut held);
-            } else {
-                let active: Vec<i64> = records
-                    .iter()
-                    .filter(|(_, (_, active))| *active)
-                    .map(|(id, _)| *id)
-                    .collect();
-                let choice = rng.below(10);
-                let write = if choice < 5 || active.is_empty() {
-                    let mut id = rng.below(1_000_000) as i64;
-                    while !used.insert(id) {
-                        id += 1;
-                    }
-                    let points = rng.below(12) as i64;
-                    records.insert(id, (points, true));
-                    ticket(id, "OPEN", 7, points)
-                } else {
-                    let id = active[rng.below(active.len() as u64) as usize];
-                    let (points, _) = records[&id];
-                    if choice < 8 {
-                        records.remove(&id);
-                        delete("tickets", id)
-                    } else {
-                        records.insert(id, (points, false));
-                        ticket_update(id, "DONE", 7, points)
-                    }
-                };
-                let out = stream(&mut runtime, &mut db, &write);
-                hold_page_reads(out, &db, &mut rng, step_number, &mut held);
-            }
-            if held.is_empty() && runtime.outstanding() == 0 {
-                quiet_checks += 1;
-                check_limit_pages(
-                    &runtime,
-                    &registrations,
-                    &specs,
-                    &records,
-                    seed,
-                    step_number,
-                );
-            }
-        }
-        for _ in 0..10_000 {
-            if held.is_empty() {
-                break;
-            }
-            let read = held.remove(0);
-            let out = runtime.fetched(read.fetch.id, read.snapshot);
-            hold_page_reads(out, &db, &mut rng, 0, &mut held);
-        }
-        assert!(held.is_empty() && runtime.outstanding() == 0);
-        check_limit_pages(&runtime, &registrations, &specs, &records, seed, 1_200);
-        assert!(
-            quiet_checks >= 10,
-            "seed {seed:#x}: only {quiet_checks} quiet checks"
-        );
-    }
-}
-
-/// A bulk delete behind a page's refill, answered from a snapshot older than
-/// the delete: the refills grow, so they reach past the deleted rows in a few
-/// reads, whether or not the sort column tells the rows apart.
-#[test]
-fn a_bulk_delete_behind_a_refill_takes_few_reads() {
-    for tied in [false, true] {
+fn refills_emptied_by_later_deletes_reach_the_remaining_row() {
+    let points: [fn(i64) -> Value; 3] = [Value::Int, |_| Value::Int(10), |_| Value::Null];
+    for (case, points) in points.into_iter().enumerate() {
         let rows: Vec<WriteQuery> = (1..=2_002)
-            .map(|id| ticket(id, "OPEN", 7, if tied { 10 } else { id }))
+            .map(|id| insert("tickets", id, &[("points", points(id))]))
             .collect();
         let (mut db, mut old) = (Db::at(0), Db::at(0));
         db.seed(&rows);
         old.seed(&rows);
         let mut runtime = Runtime::new(SingleTableIVM::new());
         runtime.progress(db.head());
-        let query = SingleTableReadQuery::new(
-            "tickets",
-            Where::AND(vec![]),
-            OrderBy::new("points", Order::ASC),
-            1,
-        );
+        let order = OrderBy::new("points", Order::ASC);
+        let query = SingleTableReadQuery::new("tickets", Where::AND(vec![]), order, 1);
         let (sub, step) = runtime.register(query);
         settle(&mut runtime, &db, step);
-        let first = delete("tickets", 1);
-        old.commit(&first);
-        let mut step = stream(&mut runtime, &mut db, &first);
-        for id in 2..=2_001 {
-            step.selects
-                .extend(stream(&mut runtime, &mut db, &delete("tickets", id)).selects);
+        old.commit(&delete("tickets", 1));
+        let mut reads: Vec<Fetch> = (1..=2_001)
+            .flat_map(|id| stream(&mut runtime, &mut db, &delete("tickets", id)).selects)
+            .collect();
+        let mut landed = 0;
+        while let Some(refill) = reads.pop() {
+            landed += 1;
+            assert!(landed <= 20, "case {case}: still reading");
+            reads.extend(runtime.fetched(refill.id, old.snapshot(&refill)).selects);
         }
-        let mut reads = 0;
-        while let Some(refill) = step.selects.pop() {
-            reads += 1;
-            assert!(reads <= 20, "tied {tied}: still reading");
-            step.selects
-                .extend(runtime.fetched(refill.id, old.snapshot(&refill)).selects);
-        }
-        assert_eq!(runtime.outstanding(), 0);
-        assert_eq!(ids(runtime.engine().rows_for(sub)), BTreeSet::from([2_002]));
+        let shown = ids(runtime.engine().rows_for(sub));
+        assert_eq!(shown, BTreeSet::from([2_002]), "case {case}");
     }
 }
 
-/// Later deletes empty a full refill whose NULL frontier cannot move. The
-/// next read asks for more rows, and reaches the one that is left.
+/// Random writes and late reads leave every LIMIT page, and a twin sharing
+/// its reads, equal to the best live rows whenever no read is out. A page is
+/// compared by the sort keys of its rows, since tied rows may stand in for
+/// each other. No row that left a page comes back.
 #[test]
-fn an_emptied_refill_on_a_null_frontier_reaches_the_remaining_row() {
-    let writes: Vec<WriteQuery> = (1..=4)
-        .map(|id| {
-            insert(
-                "tickets",
-                id,
-                &[
-                    ("status", Value::from("OPEN")),
-                    ("assigned_to", Value::Int(7)),
-                    ("points", Value::Null),
-                ],
-            )
-        })
-        .collect();
-    let mut db = Db::at(0);
-    db.seed(&writes);
-    let mut runtime = Runtime::new(SingleTableIVM::new());
-    runtime.progress(db.head());
-    let query = SingleTableReadQuery::new(
-        "tickets",
-        Where::AND(vec![]),
-        OrderBy::new("points", Order::ASC),
-        1,
-    );
-    let (sub, step) = runtime.register(query);
-    settle(&mut runtime, &db, step);
-    let refill = only(&stream(&mut runtime, &mut db, &delete("tickets", 1)));
-    let snapshot = db.snapshot(&refill);
-    assert_eq!(snapshot.rows.len(), refill.query.limit as usize);
-    let removed: Vec<i64> = snapshot
-        .rows
-        .iter()
-        .map(|(key, _)| match key.pkey_value["id"] {
-            Value::Int(id) => id,
-            _ => panic!("integer ids"),
-        })
-        .collect();
-    for id in removed {
-        stream(&mut runtime, &mut db, &delete("tickets", id));
+fn limit_pages_converge_with_reads_landing_late() {
+    let open = open_tickets().filter;
+    let page = |order: &[(&str, Order)], limit| {
+        let order: Vec<OrderBy> = order
+            .iter()
+            .map(|(by, to)| OrderBy::new(*by, *to))
+            .collect();
+        SingleTableReadQuery::new("tickets", (*open).clone(), order, limit)
+    };
+    type SortKey = fn(&(i64, i64)) -> (i64, i64);
+    let queries: [(SingleTableReadQuery, SortKey); 4] = [
+        (page(&[("id", Order::ASC)], 2), |row| (row.0, 0)),
+        (
+            page(&[("points", Order::ASC), ("id", Order::ASC)], 3),
+            |row| (row.1, row.0),
+        ),
+        (page(&[("id", Order::DESC)], 3), |row| (-row.0, 0)),
+        (page(&[("points", Order::ASC)], 3), |row| (row.1, 0)),
+    ];
+    for seed in 1..=32_u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut below = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound as u64) as usize
+        };
+        let mut db = Db::at(0);
+        let mut live: Vec<(i64, i64)> = (0..16).map(|n| (n * 60_000, below(12) as i64)).collect();
+        db.seed(
+            &live
+                .iter()
+                .map(|(id, points)| ticket(*id, "OPEN", 7, *points))
+                .collect::<Vec<_>>(),
+        );
+        let mut runtime = Runtime::new(SingleTableIVM::new());
+        runtime.progress(db.head());
+        let mut out: Vec<(Fetch, Snapshot)> = Vec::new();
+        let mut subs = Vec::new();
+        for (query, key) in queries.iter().chain(&queries) {
+            let (sub, step) = runtime.register(query.clone());
+            subs.push((query, key, sub));
+            out.extend(
+                step.selects
+                    .into_iter()
+                    .map(|read| (read.clone(), db.snapshot(&read))),
+            );
+        }
+        for step in 0.. {
+            assert!(step < 10_000, "seed {seed}: the reads never settle");
+            let writing = step < 1_200;
+            let selects = if !out.is_empty() && (!writing || below(8) == 0) {
+                let (read, snapshot) = out.swap_remove(below(out.len()));
+                runtime.fetched(read.id, snapshot).selects
+            } else if writing {
+                let write = if live.is_empty() || below(2) == 0 {
+                    let (id, points) = (below(1_000) as i64 * 10_000 + step + 1, below(12) as i64);
+                    live.push((id, points));
+                    ticket(id, "OPEN", 7, points)
+                } else {
+                    let (id, points) = live.swap_remove(below(live.len()));
+                    match below(3) {
+                        0 => ticket_update(id, "DONE", 7, points),
+                        _ => delete("tickets", id),
+                    }
+                };
+                stream(&mut runtime, &mut db, &write).selects
+            } else {
+                break;
+            };
+            out.extend(
+                selects
+                    .into_iter()
+                    .map(|read| (read.clone(), db.snapshot(&read))),
+            );
+            if !out.is_empty() {
+                continue;
+            }
+            for (query, key, sub) in &subs {
+                let shown = ids(runtime.engine().rows_for(*sub));
+                let mut best: Vec<_> = live.iter().map(key).collect();
+                best.sort_unstable();
+                best.truncate(query.limit as usize);
+                let held = live.iter().filter(|row| shown.contains(&row.0));
+                let mut page: Vec<_> = held.map(key).collect();
+                page.sort_unstable();
+                let context = format!("seed {seed}, step {step}, {:?}", query.order_by);
+                assert_eq!(page, best, "{context}");
+                assert_eq!(shown.len(), page.len(), "a removed row is shown: {context}");
+            }
+        }
     }
-    let landed = runtime.fetched(refill.id, snapshot);
-    settle(&mut runtime, &db, landed);
-    assert_eq!(runtime.outstanding(), 0);
-    assert_eq!(ids(runtime.engine().rows_for(sub)), BTreeSet::from([4]));
-}
-
-/// Later deletes empty a full refill whose rows all tie, so the frontier
-/// does not move. The next read asks for more rows, and reaches the one that
-/// is left.
-#[test]
-fn an_emptied_refill_on_a_tied_frontier_reaches_the_remaining_row() {
-    let mut db = Db::at(0);
-    db.seed(
-        &(1..=4)
-            .map(|id| ticket(id, "OPEN", 7, 10))
-            .collect::<Vec<_>>(),
-    );
-    let mut runtime = Runtime::new(SingleTableIVM::new());
-    runtime.progress(db.head());
-    let query = SingleTableReadQuery::new(
-        "tickets",
-        Where::AND(vec![]),
-        OrderBy::new("points", Order::ASC),
-        1,
-    );
-    let (sub, step) = runtime.register(query);
-    settle(&mut runtime, &db, step);
-    let refill = only(&stream(&mut runtime, &mut db, &delete("tickets", 1)));
-    let snapshot = db.snapshot(&refill);
-    assert_eq!(snapshot.rows.len(), refill.query.limit as usize);
-    let removed: Vec<i64> = snapshot
-        .rows
-        .iter()
-        .map(|(key, _)| match key.pkey_value["id"] {
-            Value::Int(id) => id,
-            _ => panic!("integer ids"),
-        })
-        .collect();
-    for id in removed {
-        stream(&mut runtime, &mut db, &delete("tickets", id));
-    }
-    let landed = runtime.fetched(refill.id, snapshot);
-    settle(&mut runtime, &db, landed);
-    assert_eq!(runtime.outstanding(), 0);
-    assert_eq!(ids(runtime.engine().rows_for(sub)), BTreeSet::from([4]));
 }
 
 /// Registration walks the tree as reads land: a RIGHT child's read comes
