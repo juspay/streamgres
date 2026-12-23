@@ -975,15 +975,14 @@ impl Conn {
     /// for its AST (the transform cache first), every AST is translated and
     /// planned here, and everything goes to the group thread in the order
     /// the client sent it. A query that cannot be translated or planned is
-    /// refused to the client from here and passed on as such, so the group
-    /// still knows the hash.
+    /// passed on with its error, and the group decides whether to send it.
     async fn desired(&mut self, ops: Vec<QueryPatchOp>) -> bool {
         if !self.await_ready().await {
             return false;
         }
         let mut pending: Vec<Pending> = Vec::with_capacity(ops.len());
         let mut requests: Vec<Json> = Vec::new();
-        let mut positions: HashMap<String, usize> = HashMap::new();
+        let mut positions: HashMap<String, Vec<usize>> = HashMap::new();
         let mut asked: HashMap<String, (String, Json)> = HashMap::new();
         for op in ops {
             match op {
@@ -1008,9 +1007,12 @@ impl Conn {
                                 .stats
                                 .transform_misses
                                 .fetch_add(1, Ordering::Relaxed);
-                            positions.insert(hash.clone(), pending.len());
-                            requests.push(json!({"id": hash, "name": name, "args": args}));
-                            asked.insert(hash.clone(), (name.clone(), args));
+                            let slots = positions.entry(hash.clone()).or_default();
+                            if slots.is_empty() {
+                                requests.push(json!({"id": hash, "name": name, "args": args}));
+                                asked.insert(hash.clone(), (name.clone(), args));
+                            }
+                            slots.push(pending.len());
                             None
                         }
                     };
@@ -1025,7 +1027,7 @@ impl Conn {
                 QueryPatchOp::Clear => pending.push(Pending::Clear),
             }
         }
-        let mut errored = Vec::new();
+        let mut refusals = HashMap::new();
         if !requests.is_empty() {
             let ids: Vec<String> = positions.keys().cloned().collect();
             let started = Instant::now();
@@ -1039,7 +1041,7 @@ impl Conn {
                         let Some(id) = result.get("id").and_then(Json::as_str) else {
                             continue;
                         };
-                        let Some(&position) = positions.get(id) else {
+                        let Some(slots) = positions.get(id) else {
                             continue;
                         };
                         if let Some(ast) = result.get("ast") {
@@ -1051,8 +1053,10 @@ impl Conn {
                                     ast.clone(),
                                 );
                             }
-                            if let Pending::Put { ast: slot, .. } = &mut pending[position] {
-                                *slot = Some(ast.clone());
+                            for &position in slots {
+                                if let Pending::Put { ast: slot, .. } = &mut pending[position] {
+                                    *slot = Some(ast.clone());
+                                }
                             }
                         } else {
                             log_warn!(
@@ -1064,7 +1068,7 @@ impl Conn {
                                 .stats
                                 .transform_errors
                                 .fetch_add(1, Ordering::Relaxed);
-                            errored.push(result);
+                            refusals.insert(id.to_owned(), result.clone());
                         }
                     }
                 }
@@ -1103,8 +1107,10 @@ impl Conn {
                     ast,
                 } => {
                     let planned = match (ast, planned) {
-                        (None, _) => None,
-                        (Some(_), Some(Ok(translated))) => Some(Ok(Box::new(translated))),
+                        (None, _) => Err(refusals.get(&hash).cloned().unwrap_or_else(|| {
+                            protocol::errored_query(&hash, &name, "the app server did not answer")
+                        })),
+                        (Some(_), Some(Ok(translated))) => Ok(Box::new(translated)),
                         (Some(_), failed) => {
                             let reason = planned_failure(failed);
                             let kind = self.state.stats.note_refusal(&name, &reason);
@@ -1119,8 +1125,7 @@ impl Conn {
                                 connection = self.params.wsid,
                                 reason = reason
                             );
-                            errored.push(protocol::errored_query(&hash, &name, &reason));
-                            Some(Err(reason))
+                            Err(protocol::errored_query(&hash, &name, &reason))
                         }
                     };
                     prepared.push(DesiredOp::Put {
@@ -1134,12 +1139,10 @@ impl Conn {
                 Pending::Clear => prepared.push(DesiredOp::Clear),
             }
         }
-        if !errored.is_empty() {
-            send(&self.out, protocol::transform_error(errored));
-        }
         let request = Request::Desired {
             group: self.params.group_id.clone(),
             client: self.params.client_id.clone(),
+            wsid: self.params.wsid.clone(),
             ops: prepared,
         };
         self.requests.send(request).await.is_ok()
