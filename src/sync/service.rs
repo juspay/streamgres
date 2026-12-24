@@ -173,6 +173,8 @@ impl Transaction {
 /// - `Capped`: a page of the subscription stopped reaching past the rows
 ///   its join gate rejects, so it holds fewer rows than asked for: a
 ///   query to report by name. The subscription stays.
+/// - `Failing`: whether the storage as a whole is not answering reads;
+///   sent to every sink when it changes.
 /// - `Heavy`: a read the subscription's tree waited on came back with at
 ///   least half the row limit: a query to report by name before it grows
 ///   into the limit and is refused. Sent once per read, to the owner of
@@ -211,6 +213,7 @@ pub enum Event {
     Capped {
         sub: SubId,
     },
+    Failing(bool),
     Heavy {
         sub: SubId,
         table: TableName,
@@ -283,6 +286,9 @@ enum Outcome {
     Nothing,
 }
 
+/// How often failed reads are tried again when the feed, whose every step tries them, is silent.
+const RETRY_AFTER: Duration = Duration::from_secs(1);
+
 /// The loop's handles: the command inlet, the feed's transaction inlet
 /// when there is one, and the event outlet.
 pub struct Service<E: Engine, S: Storage> {
@@ -301,6 +307,10 @@ pub struct Service<E: Engine, S: Storage> {
     issued: IdMap<FetchId, Instant>,
     /// Reads a commit's rows wait on.
     open_reads: IdMap<FetchId, OpenRead>,
+    /// Whether the storage as a whole did not answer the last read.
+    failing: bool,
+    /// While a failed read waits, when to try it again if the feed brings nothing.
+    retry_at: Option<Instant>,
     /// The lowest read id not yet seen, so a retried read is not taken for a new one.
     unseen: u64,
     /// When every awaited subscription was last checked for completion;
@@ -358,6 +368,8 @@ where
             awaiting: IdMap::default(),
             issued: IdMap::default(),
             open_reads: IdMap::default(),
+            failing: false,
+            retry_at: None,
             unseen: 0,
             swept: Instant::now(),
             reaper: spawn_reaper(),
@@ -409,6 +421,7 @@ where
         let mut commands = Vec::with_capacity(64);
         let mut transactions = Vec::with_capacity(64);
         loop {
+            let retry_at = self.retry_at;
             tokio::select! {
                 taken = self.commands.recv_many(&mut commands, 64) => {
                     if let Some(stats) = &self.stats {
@@ -434,9 +447,17 @@ where
                         self.commit(transaction);
                     }
                 }
+                _ = tokio::time::sleep_until(retry_at.unwrap_or_else(Instant::now).into()), if retry_at.is_some() => {
+                    self.retry_at = None;
+                    let step = self.runtime.progress(self.runtime.position());
+                    self.moved();
+                    self.adopt(self.runtime.floor());
+                    self.dispatch(step, Outcome::Nothing);
+                }
                 result = self.results.recv() => match result {
                     Some((id, Ok(snapshot))) => {
                         let started = Instant::now();
+                        self.note_failing(false);
                         if let Some(stats) = &self.stats
                             && let Some(issued) = self.issued.remove(&id)
                         {
@@ -457,6 +478,7 @@ where
                         self.issued.remove(&id);
                         if let Some(reason) = error.refusal() {
                             log_warn!("storage read {} refused: {reason}", id.0);
+                            self.note_failing(false);
                             let told = self.open_reads.remove(&id).map(|read| read.sinks);
                             self.keep_writes();
                             for sink in told.unwrap_or_default() {
@@ -485,6 +507,8 @@ where
                             }
                         } else {
                             log_warn!("storage read {} failed, parked: {error}", id.0);
+                            self.note_failing(error.is_unavailable());
+                            self.retry_at.get_or_insert_with(|| Instant::now() + RETRY_AFTER);
                             let step = self.runtime.failed(id);
                             self.dispatch(step, Outcome::Nothing);
                         }
@@ -712,7 +736,16 @@ where
         }
     }
 
-    /// Send `event` to sink `sink`.
+    /// A read came back: tell every sink when that changes whether reads are failing.
+    fn note_failing(&mut self, failing: bool) {
+        if self.failing != failing {
+            self.failing = failing;
+            for sink in &self.sinks {
+                let _ = sink.send(Event::Failing(failing));
+            }
+        }
+    }
+
     /// A read of at least half the row limit is told to the owner of one
     /// subscription waiting on it, which knows the query's name.
     fn note_heavy(&self, id: FetchId, rows: u64, waiting: &[SubId]) {
@@ -735,6 +768,7 @@ where
         }
     }
 
+    /// Send `event` to sink `sink`.
     fn send_to(&self, sink: usize, event: Event) {
         if let Some(sink) = self.sinks.get(sink) {
             let _ = sink.send(event);

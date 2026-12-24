@@ -32,10 +32,23 @@ pub struct StorageError(pub String);
 /// The prefix of a refusal's message.
 pub const REFUSED: &str = "refused: ";
 
+/// The prefix of the message when no read can be answered just now, whatever it asks.
+pub const UNAVAILABLE: &str = "unavailable: ";
+
 impl StorageError {
     /// A read that will never succeed, with the reason a client can be told.
     pub fn refused(reason: impl Into<String>) -> Self {
         StorageError(format!("{REFUSED}{}", reason.into()))
+    }
+
+    /// A failure of the storage as a whole, not of the one read.
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        StorageError(format!("{UNAVAILABLE}{}", reason.into()))
+    }
+
+    /// Whether the storage as a whole did not answer.
+    pub fn is_unavailable(&self) -> bool {
+        self.0.starts_with(UNAVAILABLE)
     }
 
     /// The reason, when the read was refused rather than merely failed.

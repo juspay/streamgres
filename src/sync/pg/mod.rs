@@ -267,9 +267,17 @@ impl From<tokio_postgres::Error> for StorageError {
             None if text.contains("embedded null") => StorageError::refused(
                 "a text value contains a NUL byte, which the database's text cannot hold",
             ),
-            _ => StorageError(text),
+            Some(db) if !outage(db.code().code()) && !snapshot_gone(db.message()) => {
+                StorageError(text)
+            }
+            _ => StorageError::unavailable(text),
         }
     }
+}
+
+/// Whether a SQLSTATE says the server can answer no read just now: no connection, no login, too many connections, a shutdown. Memory, disk and I/O errors can be one read's own.
+fn outage(code: &str) -> bool {
+    code == "53300" || code.starts_with("57P") || matches!(code.get(..2), Some("08" | "28"))
 }
 
 /// Whether a SQLSTATE names an error no retry of the same statement can
@@ -866,7 +874,7 @@ impl Pool {
     fn current_alias(&self) -> Result<(Arc<Alias>, Arc<Catalog>), StorageError> {
         let aliases = self.lock_aliases();
         let alias = aliases.current.clone().ok_or_else(|| {
-            StorageError("no snapshot at or below the stream's position yet".to_owned())
+            StorageError::unavailable("no snapshot at or below the stream's position yet")
         })?;
         Ok((alias, aliases.catalog.clone()))
     }
@@ -1422,6 +1430,21 @@ mod tests {
             refusal.refusal(),
             Some("a read on `messages` took longer than 10000 ms")
         );
+    }
+
+    #[test]
+    fn an_outage_is_told_from_one_reads_error() {
+        for code in ["08006", "28P01", "53300", "57P01", "57P03"] {
+            assert!(outage(code), "{code}");
+        }
+        for code in [
+            "42501", "42P01", "53100", "53200", "57014", "58030", "40001", "",
+        ] {
+            assert!(!outage(code), "{code}");
+        }
+        assert!(StorageError::unavailable("gone").is_unavailable());
+        assert!(StorageError::unavailable("gone").refusal().is_none());
+        assert!(!StorageError("permission denied".to_owned()).is_unavailable());
     }
 
     /// A minted alias becomes current only once the feed passes its

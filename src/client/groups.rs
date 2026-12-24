@@ -746,6 +746,9 @@ pub struct Groups {
     read_groups: IdMap<FetchId, Vec<String>>,
     /// No batch has waited too long on a read before this; `None` when none waits.
     stuck_at: Option<Instant>,
+    /// Since when storage reads have been failing, and for how long they did before that: neither counts in a wait ([`Groups::clock`]).
+    failing: Option<Instant>,
+    failed_for: Duration,
     clients_table: TableName,
     mutations_table: TableName,
     next_poke: u64,
@@ -789,6 +792,8 @@ pub async fn run(
         dirty: HashSet::new(),
         read_groups: IdMap::default(),
         stuck_at: None,
+        failing: None,
+        failed_for: Duration::ZERO,
         next_poke: 1,
         next_generation: 0,
     };
@@ -905,6 +910,14 @@ impl Groups {
             }
             Event::Refused { sub, reason } => self.refused(sub, &reason),
             Event::Capped { sub } => self.capped(sub),
+            Event::Failing(true) => {
+                self.failing.get_or_insert_with(Instant::now);
+            }
+            Event::Failing(false) => {
+                if let Some(since) = self.failing.take() {
+                    self.failed_for += since.elapsed();
+                }
+            }
             Event::Heavy { sub, table, rows } => self.heavy(sub, table.as_str(), rows),
             Event::Hydrated(subs) => {
                 for sub in subs {
@@ -1114,7 +1127,7 @@ impl Groups {
         }
         self.next_generation += 1;
         let generation = self.next_generation;
-        let now = Instant::now();
+        let now = self.clock();
         let group = self.groups.get_mut(group_id).expect("just ensured");
         let waiting = group.take_results(results);
         for (client, lmid) in lmids {
@@ -1256,9 +1269,10 @@ impl Groups {
         if group.sockets.is_empty() {
             self.next_generation += 1;
             let generation = self.next_generation;
+            let now = self.clock();
             let group = self.groups.get_mut(group_id).expect("just had it");
             group.generation = generation;
-            group.alone = Some(Instant::now());
+            group.alone = Some(now);
             let requests = self.requests.clone();
             let ttl = self.config.group_ttl;
             let group_id = group_id.to_owned();
@@ -1348,6 +1362,7 @@ impl Groups {
 
     /// Put `reads` in the batch at `place` of a group, waiting on them when `waits`.
     fn assign(&mut self, group_id: &str, place: usize, reads: &[FetchId], waits: bool) {
+        let now = self.clock();
         let Some(batch) = self
             .groups
             .get_mut(group_id)
@@ -1363,7 +1378,6 @@ impl Groups {
                     .push(group_id.to_owned());
             }
             if waits {
-                let now = Instant::now();
                 batch.waits.entry(*id).or_insert(now);
                 batch.waited = true;
                 self.stuck_at
@@ -1433,14 +1447,21 @@ impl Groups {
         places
     }
 
-    /// When a batch may have waited too long on one read.
+    /// The time waits are measured by: it stands still while storage reads fail.
+    fn clock(&self) -> Instant {
+        self.failing.unwrap_or_else(Instant::now) - self.failed_for
+    }
+
+    /// When a batch may have waited too long on one read; never while they all fail.
     fn hold_deadline(&self) -> Option<tokio::time::Instant> {
-        self.stuck_at.map(tokio::time::Instant::from_std)
+        let stuck_at = self.stuck_at.filter(|_| self.failing.is_none())?;
+        Some(tokio::time::Instant::from_std(stuck_at + self.failed_for))
     }
 
     /// Drop every group with a batch waiting past the limit on one read, closing its connections, so its clients start over rather than see an ack before its rows; then note when to look again. A group nobody is connected to is left to its grace period.
     fn drop_stuck(&mut self) {
         let limit = self.config.ack_hold_limit;
+        let now = self.clock();
         let mut stuck: Vec<String> = Vec::new();
         let mut oldest: Option<Instant> = None;
         for (group_id, group) in &self.groups {
@@ -1451,7 +1472,7 @@ impl Groups {
             let Some(since) = waits.min().copied() else {
                 continue;
             };
-            if since.elapsed() >= limit {
+            if now.duration_since(since) >= limit {
                 stuck.push(group_id.clone());
             } else {
                 oldest = Some(oldest.map_or(since, |oldest| oldest.min(since)));
@@ -2432,6 +2453,8 @@ mod tests {
                 dirty: HashSet::new(),
                 read_groups: IdMap::default(),
                 stuck_at: None,
+                failing: None,
+                failed_for: Duration::ZERO,
                 next_poke: 1,
                 next_generation: 0,
             };
@@ -3348,6 +3371,47 @@ mod tests {
             assert_eq!(one_poke(&mut tab), (vec![51], vec![5]));
             bench.land(Vec::new(), 8, Vec::new());
             assert_eq!(one_poke(&mut tab).1, vec![6]);
+        });
+    }
+
+    #[test]
+    fn an_outage_does_not_count_in_a_wait() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            let limit = bench.core.config.ack_hold_limit;
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            bench.elapse(limit / 2);
+
+            // Reads fail for ten times the limit; another mutation comes meanwhile.
+            bench.core.event(Event::Failing(true));
+            assert!(bench.core.hold_deadline().is_none());
+            bench.commit(Vec::new(), other_read(8), Some(("c", 6)));
+            let since = bench.core.failing.as_mut().expect("failing");
+            *since -= limit * 10;
+            let held = bench.core.groups.get_mut("g").expect("g");
+            for wait in held
+                .batches
+                .iter_mut()
+                .flat_map(|batch| batch.waits.values_mut())
+            {
+                *wait -= limit * 10;
+            }
+            bench.core.drop_stuck();
+            bench.core.event(Event::Failing(false));
+            bench.core.drop_stuck();
+            assert!(bench.core.groups.contains_key("g"));
+            let left =
+                bench.core.hold_deadline().expect("still waiting") - tokio::time::Instant::now();
+            assert!(left <= limit / 2 && left > limit / 4, "{left:?} left");
+
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            assert_eq!(one_poke(&mut tab), (vec![50, 51], vec![5]));
+            bench.elapse(limit);
+            bench.core.drop_stuck();
+            assert!(
+                !bench.core.groups.contains_key("g"),
+                "a read stuck on its own still is"
+            );
         });
     }
 
@@ -4544,6 +4608,8 @@ mod tests {
                 dirty: HashSet::new(),
                 read_groups: IdMap::default(),
                 stuck_at: None,
+                failing: None,
+                failed_for: Duration::ZERO,
                 next_poke: 1,
                 next_generation: 0,
             };
@@ -5203,6 +5269,8 @@ mod tests {
                     dirty: HashSet::new(),
                     read_groups: IdMap::default(),
                     stuck_at: None,
+                    failing: None,
+                    failed_for: Duration::ZERO,
                     next_poke: 1,
                     next_generation: 0,
                 };

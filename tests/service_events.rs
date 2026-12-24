@@ -96,6 +96,7 @@ fn shapes(events: &[Event]) -> Vec<&'static str> {
             Event::Refused { .. } => "refused",
             Event::Committed { .. } => "committed",
             Event::Capped { .. } => "capped",
+            Event::Failing(_) => "failing",
             Event::Heavy { .. } => "heavy",
         })
         .collect()
@@ -107,9 +108,11 @@ fn updates_of(event: &Event) -> &[streamgres::ivm::Delta] {
         Event::Registered { updates, .. }
         | Event::Landed { updates, .. }
         | Event::Committed { updates, .. } => updates,
-        Event::Hydrated(_) | Event::Refused { .. } | Event::Capped { .. } | Event::Heavy { .. } => {
-            &[]
-        }
+        Event::Hydrated(_)
+        | Event::Refused { .. }
+        | Event::Capped { .. }
+        | Event::Failing(_)
+        | Event::Heavy { .. } => &[],
     }
 }
 
@@ -1289,5 +1292,260 @@ fn a_landing_names_the_read_a_due_refill_waits_for() {
             1,
             "which starts the refill, got {chain:?}"
         );
+    });
+}
+
+/// Storage whose reads end in `error` while there is one.
+struct Failing {
+    inner: MemoryStorage,
+    error: Rc<std::cell::RefCell<Option<StorageError>>>,
+}
+
+impl Storage for Failing {
+    /// The inner read, or the error.
+    async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError> {
+        if let Some(error) = self.error.borrow().clone() {
+            return Err(error);
+        }
+        self.inner.select(query).await
+    }
+
+    /// [`MemoryStorage::advance`].
+    fn advance(&self, feed: Lsn) {
+        self.inner.advance(feed)
+    }
+
+    /// [`MemoryStorage::floor`].
+    fn floor(&self) -> Lsn {
+        self.inner.floor()
+    }
+}
+
+#[test]
+fn failing_reads_are_told_once_and_their_end_before_a_landing() {
+    block_on(async {
+        let gone = StorageError::unavailable("the connection is gone");
+        let error = Rc::new(std::cell::RefCell::new(Some(gone)));
+        let storage = Rc::new(Failing {
+            inner: MemoryStorage::new(),
+            error: error.clone(),
+        });
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let (service, commands) = Service::new(MultiTableIVM::new(), storage, events_tx);
+        spawn_local(service.run());
+        let query = MultiTableReadQuery::single(SingleTableReadQuery::new(
+            "tickets",
+            Where::condition("id", ComparisonOperator::EQ, Value::Int(5)),
+            OrderBy::new("id", Order::ASC),
+            u32::MAX,
+        ));
+        commands
+            .send(Command::Register {
+                sink: 0,
+                query,
+                token: 1,
+            })
+            .await
+            .expect("send");
+        let mut heard = drain(&mut events).await;
+        for at in 100..103 {
+            // Each commit has the parked read tried again.
+            if at == 102 {
+                error.take();
+            }
+            let row = row_of("tickets", 9, &[]);
+            commands
+                .send(Command::Transaction(Transaction::new(vec![row], Lsn(at))))
+                .await
+                .expect("send");
+            heard.extend(drain(&mut events).await);
+        }
+        let told: Vec<&str> = heard
+            .iter()
+            .filter_map(|event| match event {
+                Event::Failing(true) => Some("failing"),
+                Event::Failing(false) => Some("over"),
+                Event::Landed { .. } => Some("landed"),
+                Event::Hydrated(_) => Some("hydrated"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told.first(), Some(&"failing"), "{told:?}");
+        assert_eq!(told.get(1), Some(&"over"), "{told:?}");
+        assert_eq!(told.last(), Some(&"hydrated"), "{told:?}");
+        assert_eq!(
+            told.iter()
+                .filter(|name| ["failing", "over"].contains(name))
+                .count(),
+            2
+        );
+    });
+}
+
+#[test]
+fn a_failed_read_is_tried_again_while_the_feed_is_silent() {
+    block_on(async {
+        for (answer, end) in [
+            (None, "hydrated"),
+            (Some(StorageError::refused("too many rows")), "refused"),
+            // One read's own error: the storage answers again.
+            (Some(StorageError("permission denied".to_owned())), "failing"),
+        ] {
+            let gone = StorageError::unavailable("the connection is gone");
+            let error = Rc::new(std::cell::RefCell::new(Some(gone)));
+            let storage = Rc::new(Failing {
+                inner: MemoryStorage::new(),
+                error: error.clone(),
+            });
+            let (events_tx, mut events) = mpsc::unbounded_channel();
+            let (service, commands) = Service::new(MultiTableIVM::new(), storage, events_tx);
+            spawn_local(service.run());
+            let query = MultiTableReadQuery::single(SingleTableReadQuery::new(
+                "tickets",
+                Where::condition("id", ComparisonOperator::EQ, Value::Int(5)),
+                OrderBy::new("id", Order::ASC),
+                u32::MAX,
+            ));
+            commands
+                .send(Command::Register {
+                    sink: 0,
+                    query,
+                    token: 1,
+                })
+                .await
+                .expect("send");
+            assert_eq!(
+                shapes(&drain(&mut events).await),
+                vec!["registered", "failing"]
+            );
+            *error.borrow_mut() = answer;
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            let told = drain(&mut events).await;
+            assert!(matches!(told.first(), Some(Event::Failing(false))));
+            let heard = shapes(&told);
+            assert_eq!(heard.last(), Some(&end), "{heard:?}");
+        }
+    });
+}
+
+/// Storage where reads of `people` always fail on their own.
+struct OneTableFails(MemoryStorage, Rc<std::cell::Cell<u32>>);
+
+impl Storage for OneTableFails {
+    /// The inner read, or the table's error, counted.
+    async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError> {
+        if query.table == "people" {
+            self.1.set(self.1.get() + 1);
+            return Err(StorageError("permission denied".to_owned()));
+        }
+        self.0.select(query).await
+    }
+
+    /// [`MemoryStorage::advance`].
+    fn advance(&self, feed: Lsn) {
+        self.0.advance(feed)
+    }
+
+    /// [`MemoryStorage::floor`].
+    fn floor(&self) -> Lsn {
+        self.0.floor()
+    }
+}
+
+#[test]
+fn one_read_failing_is_no_outage_and_is_still_tried_again() {
+    block_on(async {
+        let tries = Rc::new(std::cell::Cell::new(0));
+        let storage = Rc::new(OneTableFails(MemoryStorage::new(), tries.clone()));
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let (service, commands) = Service::new(MultiTableIVM::new(), storage, events_tx);
+        spawn_local(service.run());
+        for (token, table) in [(1, "people"), (2, "tickets")] {
+            let query = MultiTableReadQuery::single(SingleTableReadQuery::new(
+                table,
+                Where::condition("id", ComparisonOperator::EQ, Value::Int(5)),
+                OrderBy::new("id", Order::ASC),
+                u32::MAX,
+            ));
+            commands
+                .send(Command::Register {
+                    sink: 0,
+                    query,
+                    token,
+                })
+                .await
+                .expect("send");
+        }
+        let mut heard = drain(&mut events).await;
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        heard.extend(drain(&mut events).await);
+        assert!(!shapes(&heard).contains(&"failing"), "{:?}", shapes(&heard));
+        assert!(
+            (3..=4).contains(&tries.get()),
+            "tried once a second though another read succeeded: {}",
+            tries.get()
+        );
+    });
+}
+
+/// Storage whose snapshot is gone; the next, once minted, serves from the next `advance`.
+struct Reminted {
+    inner: MemoryStorage,
+    minted: Rc<std::cell::Cell<bool>>,
+    current: std::cell::Cell<bool>,
+}
+
+impl Storage for Reminted {
+    /// The inner read, once there is a snapshot.
+    async fn select(&self, query: &SingleTableReadQuery) -> Result<Snapshot, StorageError> {
+        match self.current.get() {
+            true => self.inner.select(query).await,
+            false => Err(StorageError::unavailable("the snapshot is gone")),
+        }
+    }
+
+    /// Takes up a minted snapshot.
+    fn advance(&self, feed: Lsn) {
+        self.current.set(self.minted.get());
+        self.inner.advance(feed)
+    }
+
+    /// [`MemoryStorage::floor`].
+    fn floor(&self) -> Lsn {
+        self.inner.floor()
+    }
+}
+
+#[test]
+fn a_retry_while_the_feed_is_silent_takes_up_a_new_snapshot() {
+    block_on(async {
+        let minted = Rc::new(std::cell::Cell::new(false));
+        let storage = Rc::new(Reminted {
+            inner: MemoryStorage::new(),
+            minted: minted.clone(),
+            current: std::cell::Cell::new(false),
+        });
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let (service, commands) = Service::new(MultiTableIVM::new(), storage, events_tx);
+        spawn_local(service.run());
+        let query = MultiTableReadQuery::single(SingleTableReadQuery::new(
+            "tickets",
+            Where::condition("id", ComparisonOperator::EQ, Value::Int(5)),
+            OrderBy::new("id", Order::ASC),
+            u32::MAX,
+        ));
+        commands
+            .send(Command::Register {
+                sink: 0,
+                query,
+                token: 1,
+            })
+            .await
+            .expect("send");
+        drain(&mut events).await;
+        minted.set(true);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let heard = shapes(&drain(&mut events).await);
+        assert_eq!(heard.last(), Some(&"hydrated"), "{heard:?}");
     });
 }
