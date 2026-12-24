@@ -406,6 +406,8 @@ struct Group {
     version: u64,
     generation: u64,
     sockets: HashMap<String, Socket>,
+    /// Since when it has had no connection, once it had one.
+    alone: Option<Instant>,
     desired: HashMap<String, HashSet<String>>,
     queries: HashMap<String, QueryState>,
     subs: IdSet<SubId>,
@@ -509,6 +511,7 @@ impl Group {
             version: 0,
             generation: 0,
             sockets: HashMap::new(),
+            alone: None,
             desired: HashMap::new(),
             queries: HashMap::new(),
             subs: IdSet::default(),
@@ -580,6 +583,7 @@ impl Group {
                 lmids: HashMap::new(),
                 results: Vec::new(),
                 rows: Vec::new(),
+                thinned: 0,
                 got: Vec::new(),
                 waits: IdMap::default(),
                 reads: IdSet::default(),
@@ -632,6 +636,7 @@ impl Group {
 /// - `at`: where the commit's writes are.
 /// - `lmids`, `results`: the mutations it settles and their results.
 /// - `rows`, `got`: the deltas, and the queries complete, that go with it.
+/// - `thinned`: how many `rows` were left when they were last thinned.
 /// - `waits`: the reads its own rows still wait on, each since when.
 /// - `reads`: every read out whose rows belong in it, `waits` included.
 /// - `heard`: when the commit was heard, `since` when the feed decoded it;
@@ -641,6 +646,7 @@ struct Batch {
     lmids: HashMap<String, i64>,
     results: Vec<Json>,
     rows: Vec<Pending>,
+    thinned: usize,
     got: Vec<String>,
     waits: IdMap<FetchId, Instant>,
     reads: IdSet<FetchId>,
@@ -656,7 +662,38 @@ fn row_of(delta: &Delta) -> (&TableName, &DataFrameKey) {
     }
 }
 
+/// `rows` without what later ones make up for, so a long wait costs what its rows do and not every change of them: of each row, every holder's last change and the last image stay.
+fn thin(rows: Vec<Pending>) -> Vec<Pending> {
+    type Later = (bool, IdSet<(SubId, QueryPart)>);
+    let mut later: IdMap<(TableName, DataFrameKey), Later> = IdMap::default();
+    let mut kept: Vec<Pending> = Vec::new();
+    for mut row in rows.into_iter().rev() {
+        let (table, key) = row_of(&row.delta);
+        let (imaged, holders) = later.entry((table.clone(), key.clone())).or_default();
+        if *imaged || matches!(row.delta.op, DataFrameOperation::Delete(..)) {
+            row.holders.retain(|holder| !holders.contains(holder));
+        } else {
+            *imaged = true;
+        }
+        if !row.holders.is_empty() {
+            holders.extend(row.holders.iter().copied());
+            kept.push(row);
+        }
+    }
+    kept.reverse();
+    kept
+}
+
 impl Batch {
+    /// Where the next delta goes: its rows, thinned each time they have doubled.
+    fn queue(&mut self) -> &mut Vec<Pending> {
+        if self.rows.len() > self.thinned * 2 + 1024 {
+            self.rows = thin(std::mem::take(&mut self.rows));
+            self.thinned = self.rows.len();
+        }
+        &mut self.rows
+    }
+
     /// Take in `later`, the batch after this one: the two are told as one.
     fn absorb(&mut self, later: Batch) {
         self.lmids.extend(later.lmids);
@@ -960,7 +997,7 @@ impl Groups {
                         false => places.get(group_id.as_str()).copied().unwrap_or(last),
                     };
                     let queue = match group.batches.get_mut(place) {
-                        Some(batch) => &mut batch.rows,
+                        Some(batch) => batch.queue(),
                         None => {
                             if group.pending.is_empty() {
                                 self.dirty.insert(group_id.clone());
@@ -1077,6 +1114,7 @@ impl Groups {
         }
         self.next_generation += 1;
         let generation = self.next_generation;
+        let now = Instant::now();
         let group = self.groups.get_mut(group_id).expect("just ensured");
         let waiting = group.take_results(results);
         for (client, lmid) in lmids {
@@ -1186,6 +1224,18 @@ impl Groups {
                 });
             }
         }
+        if let Some(alone) = group.alone.take() {
+            // The time nobody was connected does not count in a wait.
+            let waits = group
+                .batches
+                .iter_mut()
+                .flat_map(|batch| batch.waits.values_mut());
+            for since in waits {
+                *since += now.saturating_duration_since(alone.max(*since));
+                let stuck_at = *since + self.config.ack_hold_limit;
+                self.stuck_at = Some(self.stuck_at.map_or(stuck_at, |at| at.min(stuck_at)));
+            }
+        }
         if group.sockets.insert(wsid, socket).is_none() {
             self.stats.clients.fetch_add(1, Ordering::Relaxed);
         }
@@ -1208,6 +1258,7 @@ impl Groups {
             let generation = self.next_generation;
             let group = self.groups.get_mut(group_id).expect("just had it");
             group.generation = generation;
+            group.alone = Some(Instant::now());
             let requests = self.requests.clone();
             let ttl = self.config.group_ttl;
             let group_id = group_id.to_owned();
@@ -1387,12 +1438,15 @@ impl Groups {
         self.stuck_at.map(tokio::time::Instant::from_std)
     }
 
-    /// Drop every group with a batch waiting past the limit on one read, closing its connections, so its clients start over rather than see an ack before its rows; then note when to look again.
+    /// Drop every group with a batch waiting past the limit on one read, closing its connections, so its clients start over rather than see an ack before its rows; then note when to look again. A group nobody is connected to is left to its grace period.
     fn drop_stuck(&mut self) {
         let limit = self.config.ack_hold_limit;
         let mut stuck: Vec<String> = Vec::new();
         let mut oldest: Option<Instant> = None;
         for (group_id, group) in &self.groups {
+            if group.sockets.is_empty() {
+                continue;
+            }
             let waits = group.batches.iter().flat_map(|batch| batch.waits.values());
             let Some(since) = waits.min().copied() else {
                 continue;
@@ -2535,7 +2589,9 @@ mod tests {
 
         /// Let `time` pass for every wait of group `g`.
         fn elapse(&mut self, time: Duration) {
-            for batch in &mut self.core.groups.get_mut("g").expect("g").batches {
+            let group = self.core.groups.get_mut("g").expect("g");
+            group.alone = group.alone.map(|alone| alone - time);
+            for batch in &mut group.batches {
                 for since in batch.waits.values_mut() {
                     *since -= time;
                 }
@@ -3292,6 +3348,147 @@ mod tests {
             assert_eq!(one_poke(&mut tab), (vec![51], vec![5]));
             bench.land(Vec::new(), 8, Vec::new());
             assert_eq!(one_poke(&mut tab).1, vec![6]);
+        });
+    }
+
+    #[test]
+    fn time_with_no_connection_does_not_count_in_a_wait() {
+        on_local(|| {
+            let (mut bench, _tab) = two_queries();
+            let limit = bench.core.config.ack_hold_limit;
+            let cookie = bench.cookie();
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            bench.elapse(limit / 2);
+            bench.core.disconnect("g", "t");
+            bench.elapse(limit * 2);
+            bench.core.drop_stuck();
+            assert!(bench.core.groups.contains_key("g"));
+            assert!(
+                bench.core.hold_deadline().is_none(),
+                "nothing to look at again"
+            );
+
+            bench.connect("t", Some(&cookie)).expect("resumes");
+            bench.core.flush();
+            bench.elapse(limit / 4);
+            bench.core.drop_stuck();
+            assert!(bench.core.groups.contains_key("g"));
+            let left = bench.core.hold_deadline().expect("watched") - tokio::time::Instant::now();
+            assert!(left <= limit / 4, "{left:?} left");
+
+            // Coming and going does not put it off for ever.
+            bench.core.disconnect("g", "t");
+            bench.connect("t", Some(&cookie)).expect("resumes");
+            bench.elapse(limit / 4);
+            bench.core.drop_stuck();
+            assert!(!bench.core.groups.contains_key("g"));
+        });
+    }
+
+    #[test]
+    fn a_long_wait_keeps_each_row_once() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            for change in 0..20_000 {
+                let id = 60 + change % 10;
+                let update = match change % 7 {
+                    0 => gone(1 + change as u64 % 2, id),
+                    _ => put(1 + change as u64 % 2, id, &format!("v{change}")),
+                };
+                bench.commit(vec![update], Vec::new(), None);
+            }
+            let held = bench.core.groups["g"].batches[0].rows.len();
+            assert!(held < 1200, "{held} rows held for 11");
+            bench.land(Vec::new(), 7, Vec::new());
+            assert_eq!(one_poke(&mut tab).1, vec![5]);
+        });
+    }
+
+    #[test]
+    fn thinned_rows_leave_the_ledger_the_same() {
+        let holders = |bits: usize| -> Vec<(SubId, QueryPart)> {
+            (0..3)
+                .filter(|bit| bits & (1 << bit) != 0)
+                .map(|bit| (SubId(bit as u64 + 1), QueryPart::main()))
+                .collect()
+        };
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n) as usize
+        };
+        for _ in 0..3000 {
+            let mut group = Group::new(None);
+            let mut thinned = Group::new(None);
+            for sub in 1..4 {
+                group.subs.insert(SubId(sub));
+                thinned.subs.insert(SubId(sub));
+            }
+            for _ in 0..2 {
+                let changes: Vec<(Rc<Delta>, _)> = (0..below(12))
+                    .map(|change| {
+                        let id = below(2) as i64;
+                        let delta = match below(3) {
+                            0 => gone(1, id),
+                            _ => put(1, id, &format!("v{change}")),
+                        };
+                        (Rc::new(delta), holders(1 + below(7)))
+                    })
+                    .collect();
+                let pending = || {
+                    changes
+                        .iter()
+                        .map(|(delta, holders)| Pending {
+                            delta: delta.clone(),
+                            holders: holders.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let (mut told, mut told_thin) = (Vec::new(), Vec::new());
+                group.account_all(pending(), &mut told);
+                thinned.account_all(thin(pending()), &mut told_thin);
+                let ledger = |group: &Group| {
+                    let mut rows: Vec<String> = group
+                        .rows
+                        .values()
+                        .flatten()
+                        .map(|(key, held)| {
+                            let mut subs: Vec<u64> =
+                                held.holders.iter().map(|(sub, _)| sub.0).collect();
+                            subs.sort_unstable();
+                            format!("{key:?} {:?} {subs:?}", held.image.get("name"))
+                        })
+                        .collect();
+                    rows.sort();
+                    rows
+                };
+                assert_eq!(ledger(&group), ledger(&thinned));
+            }
+        }
+    }
+
+    #[test]
+    fn a_client_back_during_a_wait_hears_the_ack_with_its_rows() {
+        on_local(|| {
+            let (mut bench, _tab) = two_queries();
+            let cookie = bench.cookie();
+            bench.core.disconnect("g", "t");
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            let table = vec![("c".to_owned(), 5)];
+            let mut back = bench
+                .connect_with("t", Some(&cookie), table)
+                .expect("resumes");
+            bench.core.flush();
+            assert!(
+                back.pokes()
+                    .iter()
+                    .all(|poke| poke.lmids.is_empty() && poke.puts.is_empty())
+            );
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            assert_eq!(one_poke(&mut back), (vec![50, 51], vec![5]));
         });
     }
 
