@@ -481,18 +481,6 @@ where
                             self.note_failing(false);
                             let told = self.open_reads.remove(&id).map(|read| read.sinks);
                             self.keep_writes();
-                            for sink in told.unwrap_or_default() {
-                                self.send_to(
-                                    sink,
-                                    Event::Landed {
-                                        updates: Vec::new(),
-                                        closed: Some(id),
-                                        opened: Vec::new(),
-                                        touched: Vec::new(),
-                                        seen: Lsn(0),
-                                    },
-                                );
-                            }
                             for sub in self.runtime.refused(id) {
                                 self.awaiting.remove(&sub);
                                 if let Some(sink) = self.owners.remove(&sub) {
@@ -504,6 +492,19 @@ where
                                         },
                                     );
                                 }
+                            }
+                            // After the refusals: an ack this lets out must not come before the reason.
+                            for sink in told.unwrap_or_default() {
+                                self.send_to(
+                                    sink,
+                                    Event::Landed {
+                                        updates: Vec::new(),
+                                        closed: Some(id),
+                                        opened: Vec::new(),
+                                        touched: Vec::new(),
+                                        seen: Lsn(0),
+                                    },
+                                );
                             }
                         } else {
                             log_warn!("storage read {} failed, parked: {error}", id.0);

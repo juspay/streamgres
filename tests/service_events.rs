@@ -1549,3 +1549,50 @@ fn a_retry_while_the_feed_is_silent_takes_up_a_new_snapshot() {
         assert_eq!(heard.last(), Some(&"hydrated"), "{heard:?}");
     });
 }
+
+#[test]
+fn a_refusal_is_told_before_the_read_it_ends() {
+    block_on(async {
+        let error = Rc::new(std::cell::RefCell::new(None));
+        let storage = Rc::new(Failing {
+            inner: MemoryStorage::new(),
+            error: error.clone(),
+        });
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let (service, commands) = Service::new(MultiTableIVM::new(), storage, events_tx);
+        spawn_local(service.run());
+        let query = MultiTableReadQuery::single(SingleTableReadQuery::new(
+            "tickets",
+            Where::condition("status", ComparisonOperator::EQ, Value::from("ACTIVE")),
+            OrderBy::new("id", Order::ASC),
+            u32::MAX,
+        ));
+        commands
+            .send(Command::Register {
+                sink: 0,
+                query,
+                token: 1,
+            })
+            .await
+            .expect("send");
+        drain(&mut events).await;
+
+        // The image leaves a column out, so the row is read, and the read refused.
+        *error.borrow_mut() = Some(StorageError::refused("too many rows"));
+        let partial = WriteQuery::UPDATE(UpdateQuery {
+            table: TableName::from("tickets"),
+            pkey_value: DataFrameKey::new(pkey(5)),
+            record: DataFrameRow::partial([
+                ("id", Value::Int(5)),
+                ("status", Value::from("ACTIVE")),
+            ]),
+        });
+        commands
+            .send(Command::Transaction(Transaction::new(vec![partial], Lsn(100))))
+            .await
+            .expect("send");
+        let heard = drain(&mut events).await;
+        assert_eq!(shapes(&heard), vec!["committed", "refused", "landed"]);
+        assert!(matches!(&heard[2], Event::Landed { closed: Some(_), .. }));
+    });
+}
