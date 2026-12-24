@@ -1,0 +1,17 @@
+[package]
+name = "syncbench"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["full"] }
+tokio-postgres = "0.7"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+
+[workspace]

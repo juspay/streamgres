@@ -1,0 +1,54 @@
+# Streamgres on 1 CPU core: the three benchmarks. Run one at a time, with the Mac plugged in.
+# `just` lists the recipes.
+
+# Run inside `nix develop`, which provides python3 with psutil and matplotlib.
+py := env_var_or_default("PY", "python3")
+run := "caffeinate -dimsu " + py + " bench.py"
+
+default:
+    @just --list
+
+# Create and start the VM: 8 cores, 10 GB, rootful.
+vm:
+    podman machine init sync-bench --cpus 8 --memory 10240 --disk-size 40 --rootful
+    podman machine start sync-bench
+
+# Build Streamgres from this checkout, and the benchmark's own image (writers, clients, sampler).
+images:
+    podman --connection sync-bench-root build -f ../docker/server/Dockerfile -t localhost/streamgres:bench ..
+    podman --connection sync-bench-root build -f Containerfile -t localhost/syncbench:latest .
+
+# Unit tests for the maths and the verdict rules.
+test:
+    cargo test --release
+    {{py}} test_judge.py
+
+# Check the harness catches what it must: a clean run passes, a dropped change and a 20 ms delay are caught.
+selftest layout="one-core":
+    {{py}} bench.py setup --layout {{layout}} --async-commit
+    {{run}} selftest --layout {{layout}}
+
+# Benchmarks 1 and 2: latency and core use as writes per second grow (about 1 hour).
+writes:
+    {{py}} bench.py setup --layout one-core --async-commit
+    {{run}} ladder --layout one-core --name one-core --writers 64 --rates 5000,10000,20000,30000,35000,40000
+    {{run}} fine --layout one-core --name one-core --writers 64 --repeats 3 --rates 20000,22500,25000,27500,30000
+
+# Benchmark 3: latency as clients grow, each client picked at random to share one query or have its own (about 1.5 hours).
+clients:
+    {{py}} bench.py setup --layout one-core-big --async-commit
+    {{run}} busy --layout one-core-big --name one-core-mixed --writers 8 --rate 2000 --repeats 3 --own-share 0.5 --viewers 2,10,20,50,100,125,150,175,200,250,300
+
+# Build results/report.html (every run, with its verdict) from the saved runs.
+report:
+    {{py}} bench.py report
+
+# Draw the three charts from your runs into results/charts/ (needs matplotlib).
+charts:
+    mkdir -p results/charts
+    PYTHONPATH=. {{py}} charts/make_data.py results/charts/points.json
+    {{py}} charts/make_charts.py results/charts/points.json results/charts
+
+# Stop the VM.
+stop:
+    podman machine stop sync-bench
