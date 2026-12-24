@@ -191,31 +191,33 @@ Put the access rule inside the query, such as "teams this user belongs to". When
 
 ## Performance
 
-**At 28,000 writes a second, 99 of 100 changes reached the client within 7 ms of the commit.** That is the middle of five runs, which ranged from 3.2 to 8.6 ms, with 200 clients and two cores of a laptop.
+**One CPU core keeps up with 22,500 writes a second.** Half the changes reached the client within 2.1 ms of the commit, and 99 of 100 within 13 ms. At 30,000, five of six runs could not keep up.
 
 <p align="center">
-  <img src="docs/images/latency.svg" alt="99th percentile time from commit to client: 1.0 ms at 1,000 writes a second, 0.7 at 4,000, 2.3 at 8,000, 2.8 at 16,000, 3.3 at 20,000 and 24,000, and 6.9 at 28,000." width="100%">
+  <img src="docs/images/latency.svg" alt="99th percentile time from commit to client on one core: 7 ms at 5,000 and 10,000 writes a second, 8 at 20,000, 13 at 22,500, 14 at 25,000 and 27,500, and 146 at 30,000." width="100%">
 </p>
 
 | Question | Result |
 | --- | --- |
-| How many can watch the same thing? | 2,800 viewers of one busy channel, 99% of changes within 60 ms. 3,200 was too many for two cores |
+| How many clients can one core serve? | 300 that each receive all 2,000 writes a second, 99% of changes within 20 ms. That is the most tested, and the core was full |
+| What does a second core add? | 28,000 writes a second, 99% within 7 ms. PostgreSQL and the writers gave out before Streamgres did |
+| How many can watch the same thing? | 2,800 viewers of one busy channel on two cores, 99% within 60 ms. 3,200 was too many |
 | Do more live queries slow down writes? | A little. From 100 to 10,000 live queries, finding the ones a write affects went from 0.9 to 3.7 µs |
-| Was every change delivered? | Yes. After each run, every client's copy matched PostgreSQL |
 
 <details>
 <summary><b>How this was measured</b></summary>
 
 <br>
 
-- **Machine:** Apple M1 Pro, in one Linux VM. Streamgres had two cores; PostgreSQL 17.12 and the load generator had their own.
-- **Load:** each write changed one 1 KB row in its own transaction and reached 2 of the 200 clients, for 120 seconds a run. The viewer test had 100 writes a second.
-- **Runs:** five each from 20,000 writes a second and from 2,000 viewers up; one each below that.
-- **Limit:** 28,000 is where PostgreSQL and the writers stopped keeping up in this setup, not Streamgres.
-- **Finding affected queries:** one run on an Apple M4 Max, from 100 to 10,000 live queries.
+- **Machine:** a Mac (an Apple M1 Pro for the two-core tests), in one 8-core Linux VM. Streamgres, PostgreSQL 17 and the load generator each had their own cores.
+- **Load:** each write changed one 1 KB row in its own transaction and reached 2 of 200 clients, for 120 seconds a run. The 300 clients shared one channel, about half with a query of their own.
+- **Kept up:** the 99th percentile did not grow during the run, and every change arrived. After each run, every client's copy is compared with PostgreSQL.
+- **Runs that kept up on one core:** every run up to 22,500 writes a second, 8 of 11 at 25,000, 5 of 6 at 27,500 and 1 of 6 at 30,000. The figures are medians.
+- **One core and two are different setups.** The one-core tests ran PostgreSQL with `synchronous_commit=off`, which starts the clock earlier, so don't compare their latencies.
+- **Finding affected queries:** one run on an Apple M4 Max.
 - **Version:** commit [`140f5a7`](https://github.com/juspay/streamgres/commit/140f5a7), December 2026.
 
-A laptop is not a server, so use these numbers to judge the shape, not to compare products. The [load harness](https://github.com/a-guhan/streamgres-bench) is public. To measure the engine on your own machine, run `cargo run --release --bin bench`.
+A Mac is not a server, so use these numbers to judge the shape, not to compare products. The test code is public: [one core](https://github.com/juspay/streamgres/tree/a2714ab/benchmark), and [two cores and up](https://github.com/a-guhan/streamgres-bench). To measure the engine on your own machine, run `cargo run --release --bin bench`.
 
 </details>
 
