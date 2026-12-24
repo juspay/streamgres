@@ -104,6 +104,19 @@ header.header select {
 	height: 36px;
 }
 
+/* The outline when you move by keyboard: thick, in the ink of its surface. On
+   the orange bar that is black; on code cases it is orange. */
+:focus-visible {
+	outline: 3px solid var(--sl-color-white);
+	outline-offset: 2px;
+}
+.expressive-code :focus-visible {
+	outline-color: var(--sign);
+}
+.expressive-code pre:focus-visible {
+	outline-offset: -3px;
+}
+
 /* Headings: heavy and tight, as on the homepage. */
 .sl-markdown-content :is(h1, h2, h3, h4),
 h1#_top {
@@ -120,7 +133,13 @@ h1#_top {
 	line-height: 1.1;
 }
 
-/* Reading text: links are underlined, and highlighted under the pointer. */
+/* Reading text: about 80 characters a line. Tables, code and drawings keep the
+   full width. */
+.sl-markdown-content :is(p, li:not(:has(pre, table))):not(:where(.not-content *)) {
+	max-width: 36rem;
+}
+
+/* Links are underlined, and highlighted under the pointer. */
 .sl-markdown-content strong {
 	color: var(--sl-color-white);
 	font-weight: 700;
@@ -160,6 +179,16 @@ h1#_top {
 }
 .sl-markdown-content table td:first-child {
 	color: var(--sl-color-white);
+}
+/* A short value stays on one line, and a short first column stays in view when
+   the table scrolls sideways (both marked by src/plugins/cell-bullets.mjs). */
+.sl-markdown-content table td.short {
+	white-space: nowrap;
+}
+.sl-markdown-content table.pin :is(th, td):first-child {
+	position: sticky;
+	inset-inline-start: 0;
+	background: var(--sl-color-bg);
 }
 .cell-mark {
 	display: inline-block;

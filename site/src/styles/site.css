@@ -132,6 +132,14 @@ section {
 	background: var(--sign);
 	color: var(--ink);
 }
+/* A filled button's own text colour is its background's, so its outline is not. */
+.btn:focus-visible,
+.uses-in button:focus-visible {
+	outline-color: var(--ink);
+}
+.night .btn:focus-visible {
+	outline-color: var(--sign);
+}
 .night .btn:hover {
 	background: none;
 	color: var(--sign);
