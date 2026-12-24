@@ -662,6 +662,18 @@ fn row_of(delta: &Delta) -> (&TableName, &DataFrameKey) {
     }
 }
 
+/// `batch` of group `group_id` is gone: no read still out has rows for it.
+fn forget_reads(read_groups: &mut IdMap<FetchId, HashSet<String>>, group_id: &str, batch: &Batch) {
+    for id in &batch.reads {
+        if let Some(groups) = read_groups.get_mut(id) {
+            groups.remove(group_id);
+            if groups.is_empty() {
+                read_groups.remove(id);
+            }
+        }
+    }
+}
+
 /// `rows` without what later ones make up for, so a long wait costs what its rows do and not every change of them: of each row, every holder's last change and the last image stay.
 fn thin(rows: Vec<Pending>) -> Vec<Pending> {
     type Later = (bool, IdSet<(SubId, QueryPart)>);
@@ -743,7 +755,7 @@ pub struct Groups {
     /// Groups with something to hear at the next flush.
     dirty: HashSet<String>,
     /// The groups with a batch each open read belongs in.
-    read_groups: IdMap<FetchId, Vec<String>>,
+    read_groups: IdMap<FetchId, HashSet<String>>,
     /// No batch has waited too long on a read before this; `None` when none waits.
     stuck_at: Option<Instant>,
     /// Since when storage reads have been failing, and for how long they did before that: neither counts in a wait ([`Groups::clock`]).
@@ -1313,6 +1325,9 @@ impl Groups {
             for sub in &group.subs {
                 self.by_sub.remove(sub);
             }
+            for batch in &group.batches {
+                forget_reads(&mut self.read_groups, group_id, batch);
+            }
             self.dirty.remove(group_id);
         }
     }
@@ -1375,7 +1390,7 @@ impl Groups {
                 self.read_groups
                     .entry(*id)
                     .or_default()
-                    .push(group_id.to_owned());
+                    .insert(group_id.to_owned());
             }
             if waits {
                 batch.waits.entry(*id).or_insert(now);
@@ -1401,7 +1416,12 @@ impl Groups {
         };
         let mut opened = self.by_group(opened);
         let mut touched = self.by_group(touched);
-        let mut concerned = self.read_groups.remove(&closed).unwrap_or_default();
+        let mut concerned: Vec<String> = self
+            .read_groups
+            .remove(&closed)
+            .into_iter()
+            .flatten()
+            .collect();
         concerned.extend(touched.keys().cloned());
         concerned.sort_unstable();
         concerned.dedup();
@@ -1935,9 +1955,14 @@ impl Groups {
         let updates = std::mem::take(&mut group.pending);
         group.account_all(updates, &mut rows);
         while group.ready() {
-            let Some(batch) = group.batches.pop_front() else {
+            let Some(mut batch) = group.batches.pop_front() else {
                 break;
             };
+            let later = &group.batches;
+            batch
+                .reads
+                .retain(|id| !later.iter().any(|other| other.reads.contains(id)));
+            forget_reads(&mut self.read_groups, group_id, &batch);
             group.account_all(batch.rows, &mut rows);
             if batch.waited {
                 self.stats.ack_hold.record(batch.heard.elapsed());
@@ -3685,6 +3710,58 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_told_keeps_the_read_a_later_one_waits_on() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(Vec::new(), read(7), Some(("c", 5)));
+            bench.commit(Vec::new(), read(9), None);
+            bench.commit(Vec::new(), other_read(8), Some(("c", 6)));
+            // What read 9 led to joins read 8, which the later ack waits on.
+            bench.land(Vec::new(), 9, read(8));
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            assert_eq!(one_poke(&mut tab), (vec![51], vec![5]));
+            bench.land(vec![put(2, 61, "6")], 8, Vec::new());
+            assert_eq!(one_poke(&mut tab), (vec![61], vec![6]));
+            assert!(bench.core.read_groups.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_batch_told_leaves_no_read_behind() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            bench.commit_touching(vec![put(1, 80, "8")], read(8), read(7), None);
+            bench.land_seen(vec![put(1, 51, "5")], 7, Vec::new(), read(8), 0);
+            assert_eq!(one_poke(&mut tab).1, vec![5]);
+            assert!(bench.core.read_groups.is_empty());
+        });
+    }
+
+    #[test]
+    fn dropping_many_groups_of_one_read_is_quick() {
+        let mut bench = Bench::new("262144");
+        let mut dropped = |count: usize| {
+            for index in 0..count {
+                let id = format!("g{index}");
+                let mut group = Group::new(None);
+                group.batch_at(Lsn(1), None);
+                bench.core.groups.insert(id.clone(), group);
+                bench.core.assign(&id, 0, &[FetchId(7)], true);
+            }
+            let started = Instant::now();
+            for index in 0..count {
+                bench.core.drop_group(&format!("g{index}"));
+            }
+            assert!(bench.core.read_groups.is_empty());
+            started.elapsed()
+        };
+        let took = dropped(20_000);
+        println!("20000 groups dropped in {took:?}");
+        assert!(took < Duration::from_secs(1), "{took:?}");
+    }
+
+    #[test]
     fn a_group_held_past_the_limit_is_dropped() {
         on_local(|| {
             let (mut bench, mut tab) = two_queries();
@@ -3709,8 +3786,14 @@ mod tests {
                 closed |= matches!(outbound, Outbound::Close);
             }
             assert!(closed, "the connection is closed so the client starts over");
+            assert!(bench.core.read_groups.is_empty(), "nothing of it is kept");
 
+            // The group starts over while the old read is still out: its landing is not the new group's.
+            let mut again = bench.connect("t", None).expect("a new group");
+            bench.commit(Vec::new(), Vec::new(), Some(("c", 6)));
+            assert_eq!(one_poke(&mut again).1, vec![6]);
             bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            assert!(again.pokes().is_empty());
             assert!(bench.core.read_groups.is_empty());
         });
     }
