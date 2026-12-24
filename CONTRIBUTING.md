@@ -42,15 +42,32 @@ The tests against a real PostgreSQL run when `STREAMGRES_PG_DSN` is set and
 report themselves skipped otherwise. To run them the way CI does:
 
 ```bash
-docker run -d --name pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17 \
+docker run -d --name pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5432:5432 postgres:17 \
   -c wal_level=logical -c max_replication_slots=32 -c max_wal_senders=32
 
 STREAMGRES_PG_DSN=postgresql://postgres:postgres@localhost:5432/postgres \
   cargo test --release
 ```
 
-To run the server locally, follow the [Quick start](README.md#quick-start) in
-the README.
+To measure the whole server under a production-shaped load, use the load bench.
+It reports CPU, cores by thread, memory and commit-to-client latency. It needs
+a PostgreSQL with `wal_level = logical` and a database with `bench` in its
+name, whose tables it drops and makes again:
+
+```bash
+cargo build --release --bin server
+STREAMGRES_PG_DSN=postgresql://postgres:postgres@localhost:5432/streamgres_bench \
+  cargo run --release --bin load -- --connections 200 --duration 60
+```
+
+Its options are listed at the top of `src/bin/load.rs`.
+
+`scripts/` holds the end-to-end checks. `smoke.mjs` drives a running server with
+a scripted client and stands in for the application server, so nothing else is
+needed. `load-protocol.mjs` and `load-smoke.mjs` are load generators.
+
+To run the server locally, follow the [Sync server](README.md#sync-server) steps in the
+README.
 
 ## What CI checks
 

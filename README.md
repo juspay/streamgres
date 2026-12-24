@@ -1,301 +1,283 @@
-# Streamgres
+<p align="center">
+  <img src="docs/images/streamgres.svg" alt="Streamgres" width="100%">
+</p>
 
-**A subscription-native sync engine for PostgreSQL.** Clients subscribe to SQL
-queries over a WebSocket and keep receiving the *delta*: the rows that entered,
-left or changed in their result, as soon as the change commits. No polling, no
-re-running queries.
+<p align="center">
+  <a href="#quick-start"><b>Quick start</b></a> &nbsp;·&nbsp;
+  <a href="#performance"><b>Performance</b></a> &nbsp;·&nbsp;
+  <a href="#who-can-see-what"><b>Access</b></a> &nbsp;·&nbsp;
+  <a href="#what-works-and-what-doesnt-yet"><b>What works</b></a> &nbsp;·&nbsp;
+  <a href="#documentation"><b>Docs</b></a> &nbsp;·&nbsp;
+  <a href="https://discord.gg/BXGjTwPUHh"><b>Discord</b></a>
+</p>
 
-Every subscription is an incrementally maintained view. Each committed change
-is routed to exactly the views it affects, at a cost that depends on how many
-conditions the write matches, not on how many subscriptions exist.
+<p align="center">
+  <a href="https://crates.io/crates/streamgres"><img alt="Version on crates.io" src="https://img.shields.io/crates/v/streamgres?color=111110&labelColor=ff6a13"></a>
+  <a href="LICENSE"><img alt="Apache-2.0 license" src="https://img.shields.io/badge/license-Apache--2.0-111110?labelColor=ff6a13"></a>
+  <a href="https://discord.gg/BXGjTwPUHh"><img alt="Join the Discord" src="https://img.shields.io/badge/discord-join-111110?labelColor=ff6a13"></a>
+</p>
 
-```text
-clients                       Streamgres                             PostgreSQL
-  │                              │                                        │
-  ├─ subscribe(SQL) ────────────>│                                        │
-  │                              ├─ initial read at a consistent snapshot>│
-  │<─ initial rows ──────────────┤                                        │
-  │                              │<──── committed changes (logical ───────┤
-  │                              │      replication, commit order)        │
-  │                              ├─ which subscriptions does this touch?  │
-  │<─ delta: rows added/removed ─┤                                        │
-```
+**Streamgres is a live query and sync engine for PostgreSQL.** Ask a question once, and the answer stays up to date: when a row changes, every screen showing it changes too. There is no polling and no cache to clear.
 
----
+It works with the PostgreSQL you already have, and it runs in production in [Xyne Spaces](https://xyne.ai).
 
-## Features
+## One write, only the screens that need it
 
-- **Write cost independent of subscriber count.** Filters are normalized and
-  indexed per column, so a write reaches only the conditions it satisfies. Going
-  from 100 to 10 000 subscriptions, a write still touches the same 3–4
-  conditions.
-- **Identical queries share work.** Subscriptions to the same query share one
-  view and one copy of each row. A new subscriber is served from memory without
-  a database read.
-- **`ORDER BY` / `LIMIT` windows.** A client receives exactly its page and the
-  changes to it. Rows leaving the page are refilled from a buffer the engine
-  keeps, so most changes need no database round trip.
-- **Joins.** `LEFT`, `RIGHT` and `INNER` joins at any depth, `EXISTS` anywhere
-  in a filter (including inside `OR`), and per-parent limits (the top *n*
-  children of each parent row). A planner picks which side of each join drives
-  it from row counts, and refuses queries that would read too much.
-- **Consistent by construction.** The engine sits at one position in
-  PostgreSQL's write-ahead log. Initial reads use snapshots that are never ahead
-  of it, and writes delivered while a read is in flight are applied to its
-  result before it lands. A client never sees a row go backwards.
-- **The change feed is read-only.** Startup setup creates or validates the
-  mutation schema, publication and DDL triggers on the writable primary; the
-  feed then follows a primary, logical replica or physical standby.
-- **Live schema changes.** New tables and new columns with a constant default
-  are picked up while running. Any other change to a served table stops the
-  server with a message naming the change. Once restarted, by your
-  orchestrator or by hand, it serves the new schema.
-- **Compatible with the [Zero](https://zero.rocicorp.dev) client by Rocicorp.**
-  An unmodified `@rocicorp/zero` 1.9 client (sync protocol v51) connects to it.
-  Queries and mutations go through your application server's query and mutate
-  endpoints.
-- **Built for production.**
-  - A multi-threaded pipeline with a single-threaded engine.
-  - Prometheus metrics, OTLP push, and structured logs.
-  - Health and readiness endpoints, and graceful shutdown.
-  - A slim container image.
+An airport has four live queries open, and flight 214 moves to another gate:
 
-### Performance
+<p align="center">
+  <img src="docs/images/one-write.svg" alt="One UPDATE moves flight 214 from gate B7 to B3. The departures board, the passenger's phone and gate B7 change. Gate C2 stays the same." width="100%">
+</p>
 
-From the benchmark harness and load scripts in this repository, on one Apple M4
-Max:
+The departures board, the passenger's phone and gate B7 change. Gate C2 isn't showing that flight, so nothing is sent to it.
 
-| | |
-| --- | --- |
-| Routing a write | 0.9 / 1.7 / 3.7 µs at 100 / 1 000 / 10 000 subscriptions |
-| Registering a subscription | 1.5–7.4 µs, flat as subscriptions grow |
-| Over the wire, one channel watched by 200 clients | 1 000 updates/s (200 000 client rows/s), every row delivered, 28 ms median and 34 ms p99 commit-to-client latency, 1.2 cores |
-| Over the wire, writes spread over 20 channels | 7 400 updates/s, every row delivered, 1.7 cores |
+## What you get
 
-Treat these as relative numbers: they are single runs on a shared workstation.
-Run `cargo run --release --bin bench` to measure on your own hardware.
+- **Live filters, joins and sorted lists,** kept up to date as rows change.
+- **Writes from anywhere:** your app, `psql`, a cron job or another service.
+- **Only the difference** sent to each screen, not the whole result.
+- **Repeat reads from memory** in the Rust library.
+- **PostgreSQL stays in charge.** If Streamgres stops, your data is untouched.
 
----
+## What it replaces
+
+| If you do this today | You also have to | With Streamgres |
+| --- | --- | --- |
+| Poll every few seconds | Re-run every query, mostly to learn that nothing changed | Changes arrive when they commit |
+| `LISTEN` / `NOTIFY` and a push service | Announce every write, then query again to see what changed | The changed rows themselves arrive |
+| Cache results | Work out which entries each write makes stale | Results update themselves |
 
 ## Quick start
 
-### Requirements
+| | [Rust library](#rust-library) | [Sync server](#sync-server) |
+| --- | --- | --- |
+| **Use it to** | Read live results from memory inside a Rust service | Keep browsers and apps in sync over a WebSocket |
+| **You need** | Rust 1.88+ and PostgreSQL | PostgreSQL, and an app that uses [Zero](https://zero.rocicorp.dev) 1.9 |
+| **Get it** | [`streamgres`](https://crates.io/crates/streamgres) on crates.io | A Docker image, or this repository |
+| **Status** | 0.1.2, an early release | No numbered releases yet; the `main` image follows this branch |
 
-- Rust **1.88+** (edition 2024)
-- PostgreSQL with `wal_level = logical` and spare `max_replication_slots` /
-  `max_wal_senders`: one slot for the change feed, plus up to three short-lived
-  slots for read snapshots
-- An application server exposing the query and mutate endpoints a Zero client
-  uses
+Both are tested on PostgreSQL 17.
 
-### 1. Prepare PostgreSQL
-
-Set `STREAMGRES_MASTER_PG_DSN` to a writable PostgreSQL superuser connection.
-At startup, Streamgres creates or validates the mutation schema, publication
-and DDL trigger stack. It refuses to start if an existing object differs from
-the configured app ID, shard or publication.
-
-### 2. Configure and run
+**Just curious?** This runs the engine on a small example and shows which queries each write reaches. It needs only Rust, not a database:
 
 ```bash
-cp .env.example .env     # set STREAMGRES_PG_DSN, STREAMGRES_QUERY_URL, STREAMGRES_MUTATE_URL
-cargo run --release --bin server
+git clone https://github.com/juspay/streamgres && cd streamgres
+cargo run --bin streamgres
 ```
 
-The server listens on `0.0.0.0:4848`. Point the client's `server` option at
-`http://<host>:4848/sync`, which is the `STREAMGRES_BASE_PATH` from
-`.env.example`. `GET /health` returns `200` once the server is ready to serve
-queries.
+### Rust library
 
-Configuration uses `STREAMGRES_*` environment variables, each documented in
-[`.env.example`](.env.example). Existing `XYNE_SYNC_*` variables are still
-accepted as fallbacks; a `STREAMGRES_*` value takes precedence when both are
-set. For production setup see
-[`docs/deploy.md`](docs/deploy.md): sizing, PostgreSQL roles and replicas,
-probes and routing. For metrics, logs and alerts see
-[`docs/observability.md`](docs/observability.md).
-
-### Docker
+**1. Start a PostgreSQL to try it on,** with logical replication turned on:
 
 ```bash
-docker build -f docker/server/Dockerfile -t streamgres .
-docker run --env-file .env -p 4848:4848 streamgres
+docker run -d --name streamgres-pg -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_PASSWORD=postgres postgres:17 -c wal_level=logical
 ```
 
----
+Give it a few seconds to start, then add a table and publish its changes:
+
+```bash
+docker exec -i streamgres-pg psql -U postgres <<'SQL'
+CREATE TABLE flights (id bigint PRIMARY KEY, city text, gate text);
+INSERT INTO flights VALUES (214, 'Oslo', 'B7'), (219, 'Lima', 'C2');
+CREATE PUBLICATION streamgres FOR TABLE flights;
+SQL
+```
+
+**2. Create a project:**
+
+```bash
+cargo new live-flights && cd live-flights
+cargo add streamgres@0.1.2
+cargo add tokio --features full
+```
+
+**3. Read a query each time you press Enter,** in `src/main.rs`:
+
+```rust
+use streamgres::{Config, Sql, Streamgres};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let url = "postgres://postgres:postgres@localhost:5432/postgres";
+    let sg = Streamgres::start(Config::new(url)).await?;
+
+    for _ in std::io::stdin().lines() {
+        let query = Sql::new("SELECT gate FROM flights WHERE id = $1").bind(214i64);
+        let (rows, trace) = sg.load_live(query).with_trace().await;
+        for row in rows?.iter() {
+            let gate = std::str::from_utf8(row.bytes(0).unwrap_or_default())?;
+            println!("gate {gate}, from {:?}", trace.served);
+        }
+    }
+    sg.shutdown().await;
+    Ok(())
+}
+```
+
+**4. Run it** with `cargo run` and press Enter twice. Then move the flight from a second terminal, and press Enter again:
+
+```bash
+docker exec streamgres-pg psql -U postgres -c "UPDATE flights SET gate = 'B3' WHERE id = 214"
+```
+
+```text
+gate B7, from Postgres
+gate B7, from Memory
+gate B3, from Memory
+```
+
+Only the first read asked PostgreSQL. The change reached memory by itself. Version 0.1.2 has no callback for changes: your code reads when it needs the answer. To push changes to screens, use the server.
+
+The library also takes [Diesel](https://diesel.rs) queries, and has a blocking call for code without async. See the [crate documentation](https://docs.rs/streamgres) for both. Its source is on the [`streamlib`](https://github.com/juspay/streamgres/tree/streamlib) branch.
+
+### Sync server
+
+The server speaks the sync protocol of Zero, by Rocicorp. An app using `@rocicorp/zero` 1.9 keeps its client, queries and mutators, and connects to Streamgres in place of zero-cache. Newer Zero clients can't connect yet.
+
+**1. Prepare PostgreSQL.** Set `wal_level = logical` and restart it.
+
+**2. Write a `.env` file** with your own addresses:
+
+```bash
+# A direct connection that can replicate, and read the tables you serve
+STREAMGRES_PG_DSN=postgresql://postgres:postgres@host.docker.internal:5432/postgres
+# The writable primary as a superuser, used to set up at startup
+STREAMGRES_MASTER_PG_DSN=postgresql://postgres:postgres@host.docker.internal:5432/postgres
+# Your application server's Zero endpoints
+STREAMGRES_QUERY_URL=http://host.docker.internal:3000/api/zero/query
+STREAMGRES_MUTATE_URL=http://host.docker.internal:3000/api/zero/mutate
+STREAMGRES_BASE_PATH=/sync
+```
+
+`host.docker.internal` is your own machine, seen from inside Docker. On Linux it can't reach a database that listens only on `127.0.0.1`, like the one in the library steps: use `localhost` in `.env` and add `--network host` to the command below.
+
+**3. Run it:**
+
+```bash
+docker run --platform linux/amd64 --env-file .env -p 4848:4848 \
+  --add-host host.docker.internal:host-gateway ghcr.io/juspay/streamgres:main
+```
+
+The image is built for Intel and AMD, so an Apple Silicon Mac emulates it. To run it natively, clone this repository, put `.env` in it with `localhost` as the host, and use `cargo run --release --bin server`.
+
+**4. Point your client at it.** `GET /health` returns `200` once the server is ready.
+
+```ts
+const zero = new Zero({
+  server: 'http://localhost:4848/sync',
+  // your other options stay the same
+});
+```
+
+Before you go live, read [Deploying Streamgres](docs/deploy.md), and pin the image to a commit's tag instead of `main`.
+
+## Who can see what
+
+**With the server, your application decides.**
+
+- **Signing in.** Your application server confirms who each connection belongs to. If it doesn't, the connection is refused.
+- **Reading.** A browser asks for a query by name. Your application server answers with the query that user may run.
+- **Writing.** Every write goes through your application server.
+
+Put the access rule inside the query, such as "teams this user belongs to". When someone leaves the team, its rows leave their screen too.
+
+**What it won't do for you:**
+
+- **Hide a column.** Every column of a row that reaches a browser is sent. Keep private columns in a separate table that no query returns.
+- **Apply PostgreSQL's row-level security.** Streamgres reads with one database user, not one per person.
+
+**With the library,** queries run inside your service, so your code decides, and only the columns you select come back.
+
+## Performance
+
+**One CPU core keeps up with 22,500 writes a second.** Half the changes reached the client within 2.1 ms of the commit, and 99 of 100 within 13 ms. At 30,000, five of six runs could not keep up.
+
+<p align="center">
+  <img src="docs/images/latency.svg" alt="99th percentile time from commit to client on one core: 7 ms at 5,000 and 10,000 writes a second, 8 at 20,000, 13 at 22,500, 14 at 25,000 and 27,500, and 146 at 30,000." width="100%">
+</p>
+
+| Question | Result |
+| --- | --- |
+| How many clients can one core serve? | 300 that each receive all 2,000 writes a second, 99% of changes within 20 ms. That is the most tested, and the core was full |
+| What does a second core add? | 28,000 writes a second, 99% within 7 ms. PostgreSQL and the writers gave out before Streamgres did |
+| How many can watch the same thing? | 2,800 viewers of one busy channel on two cores, 99% within 60 ms. 3,200 was too many |
+| Do more live queries slow down writes? | A little. From 100 to 10,000 live queries, finding the ones a write affects went from 0.9 to 3.7 µs |
+
+<details>
+<summary><b>How this was measured</b></summary>
+
+<br>
+
+- **Machine:** a Mac (an Apple M1 Pro for the two-core tests), in one 8-core Linux VM. Streamgres, PostgreSQL 17 and the load generator each had their own cores.
+- **Load:** each write changed one 1 KB row in its own transaction and reached 2 of 200 clients, for 120 seconds a run. The 300 clients shared one channel, about half with a query of their own.
+- **Kept up:** the 99th percentile did not grow during the run, and every change arrived. After each run, every client's copy is compared with PostgreSQL.
+- **Runs that kept up on one core:** every run up to 22,500 writes a second, 8 of 11 at 25,000, 5 of 6 at 27,500 and 1 of 6 at 30,000. The figures are medians.
+- **One core and two are different setups.** The one-core tests ran PostgreSQL with `synchronous_commit=off`, which starts the clock earlier, so don't compare their latencies.
+- **Finding affected queries:** one run on an Apple M4 Max.
+- **Version:** commit [`140f5a7`](https://github.com/juspay/streamgres/commit/140f5a7), December 2026.
+
+A Mac is not a server, so use these numbers to judge the shape, not to compare products. The test code is public: [one core](https://github.com/juspay/streamgres/tree/a2714ab/benchmark), and [two cores and up](https://github.com/a-guhan/streamgres-bench). To measure the engine on your own machine, run `cargo run --release --bin bench`.
+
+</details>
 
 ## How it works
 
-The engine has four parts:
-
-1. **Routing index** (`src/ivm/index.rs`, `src/ivm/columns.rs`). Each filter is
-   normalized to OR-of-ANDs. Every condition is filed in a per-column value
-   index: equality maps, range maps, and set difference for `!=` / `NOT IN`.
-   For a write, each column value is looked up once, which yields exactly the
-   conditions it satisfies. Shared counters then fire the subscriptions whose
-   conditions are all met.
-2. **Shared frames** (`src/ivm/frames.rs`). Each table keeps one copy of every
-   row any subscription holds, tagged with its holders. Deletes and rows that
-   stop matching are found directly from those tags.
-3. **Join tree** (`src/ivm/multi.rs`). A multi-table query is a tree of
-   single-table subscriptions. A join is an `IN` condition over a shared set of
-   join values, gaining or losing one member as rows come and go. Nothing is
-   recomputed in proportion to the set's size.
-4. **Runtime and storage** (`src/sync/`). The engine never reads storage
-   itself. It asks for the rows it needs and keeps routing. The runtime runs
-   those reads at a PostgreSQL snapshot no newer than the engine's position,
-   and brings each result up to date with the writes delivered meanwhile.
-
-Around the engine, the server (`src/client/`) runs as a pipeline of threads:
-
-- the **change feed**, which decodes PostgreSQL's logical replication stream
-- the **engine thread**, which routes
-- a **read pool**, which queries PostgreSQL
-- **group threads**, which keep each client's view and build the messages
-- the **WebSocket server**, which handles connections
-
-The engine never knows about clients. It emits one change per row and the list
-of subscriptions it concerns, so delivering a change costs the engine the same
-for one subscriber or ten thousand.
-
-### Semantics
-
-- An `UPDATE` reaches clients as one row upsert. A row leaving a result reaches
-  them as one delete.
-- Comparisons with `NULL` are false. `IS NULL` / `IS NOT NULL` are the null
-  tests.
-- `LEFT` keeps every parent row. `INNER` shows a parent only while a child
-  matches, and a child only under a shown parent. `RIGHT` keeps every child
-  row.
-- Rows are identified by primary key. A large (TOASTed) value an update did
-  not touch, which PostgreSQL sends as unchanged, is filled in from the row the
-  server already holds, or the row is read again by key; no `REPLICA IDENTITY
-  FULL` is needed.
-
-### Limitations
-
-- **No `LIKE` / `ILIKE`, `NOT EXISTS`, or JSON operators.** Such a query is
-  refused with an error naming the reason; other queries on the connection
-  are unaffected. A join on several columns (a compound `related` or
-  `whereExists`) is supported; the child table needs an index on its join
-  columns together, as a single-column join needs one on its column.
-- **No history across server restarts.** A client that reconnects after
-  missing changes starts a fresh sync, which drops its unsent mutations.
-- **No projections.** Every subscription holds full rows.
-- **The SQL parser accepts single-table queries only.** Multi-table queries
-  come from the client protocol or are built in code.
-- **Filters are not capped in size** after normalization, so a pathological
-  `OR` of `AND`s can be large.
-- **One engine thread.** It is the throughput limit per process. Sharding by
-  table is future work.
-
----
-
-## Development
-
-```bash
-cargo test                          # unit and scenario tests
-cargo run --bin streamgres           # demo: SQL in, routed operations and cost counters out
-cargo run --release --bin bench     # benchmarks: routing, registration, windows, joins
-cargo clippy --all-targets
+```mermaid
+sequenceDiagram
+    participant C as Your app
+    participant S as Streamgres
+    participant P as PostgreSQL
+    C->>S: Open a live query
+    S->>P: Read its rows once
+    P-->>S: Rows
+    S-->>C: The result
+    loop Every commit
+        P-->>S: What changed
+        S->>S: Which live queries does this touch?
+        S-->>C: Only the rows that changed
+    end
 ```
 
-Tests against a real PostgreSQL run when `STREAMGRES_PG_DSN` is set, and report
-The load bench runs the whole server over the wire under a production-shaped
-load and reports its CPU, cores by thread and memory at the median, 90th and
-99th percentile, beside the commit-to-client latency of every kind of row. It
-needs a PostgreSQL with `wal_level = logical` and a database with `bench` in
-its name, whose tables it drops and makes again:
+People who open the same query share one result. When a write commits, Streamgres looks up the changed values to find the queries they match, without checking every query.
 
-```bash
-cargo build --release --bin server
-XYNE_SYNC_PG_DSN=postgresql://postgres@localhost:5432/xyne_bench \
-  cargo run --release --bin load -- --connections 200 --duration 60
-```
+[Architecture](docs/architecture.md) covers the engine in depth.
 
-The options (clients, users, channels, write rate, rows per transaction, push
-rate, churn, body sizes) are listed at the top of `src/bin/load.rs`.
+## What works, and what doesn't yet
 
-Tests against a real PostgreSQL run when `XYNE_SYNC_PG_DSN` is set, and report
-themselves skipped otherwise:
+| | Works | Not yet |
+| --- | --- | --- |
+| **Filters** | `=`, `!=`, `<`, `>`, `IN`, `IS NULL`, `AND`, `OR` | `LIKE`, JSON operators |
+| **Joins** | `INNER`, `LEFT`, `RIGHT`; `EXISTS` on the server | `NOT EXISTS` |
+| **Lists** | `ORDER BY`, `LIMIT`, `OFFSET` in the library | |
+| **Totals** | `COUNT(*)` in the library | Other totals and `GROUP BY`; any totals on the server |
 
-```bash
-STREAMGRES_PG_DSN=postgresql://postgres@localhost:5432/streamgres cargo test --test pg_live
-```
+A query Streamgres can't keep live is refused with the reason. It is never quietly run another way.
 
-`scripts/` holds the end-to-end checks:
+**Know this before you rely on the server:**
 
-- `smoke.mjs` drives the server with a scripted client and stands in for the
-  application server's query endpoint, so nothing else is needed. CI runs it
-  against the built image.
-- `load-protocol.mjs` and `load-smoke.mjs` are load generators.
+- **One server, no failover.** Live updates pause while it restarts, then clients sync again from the start. Writes a client had not sent yet are lost.
+- **No TLS to PostgreSQL.** Keep both on a trusted network.
+- **It needs a superuser connection** for setup, which many managed PostgreSQL services don't give you.
 
-### Using the engine as a library
+**You may not need Streamgres** if one screen can be ten seconds old (poll, it's simpler), if apps must work offline for days, or if you want reports over whole tables (use an analytics database).
 
-```rust
-use std::rc::Rc;
-use streamgres::ivm::SingleTableIVM;
-use streamgres::model::*;
-use streamgres::parser::{parse_read, parse_write};
-use streamgres::sync::{Local, MemoryStorage};
+## Documentation
 
-let catalog = Catalog::new(vec![DbTable::new("tickets", ["id"], vec![
-    DbColumn::new("id", ValueType::Int),
-    DbColumn::new("status", ValueType::String),
-])]);
-let storage = Rc::new(MemoryStorage::new());
-let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+| Read | For |
+| --- | --- |
+| [Deploying Streamgres](docs/deploy.md) | PostgreSQL setup, sizing, settings, probes and routing |
+| [Observability](docs/observability.md) | Metrics, logs and alerts |
+| [Architecture](docs/architecture.md) | How the engine finds queries, joins tables and stays consistent |
+| [Crate documentation](https://docs.rs/streamgres) | The Rust library's API |
+| [`.env.example`](.env.example) | Every server setting, explained |
 
-let query = parse_read("SELECT * FROM tickets WHERE status = 'OPEN'", &catalog).unwrap();
-let (sub, initial) = ivm.register_query(query);
+## Community
 
-let write = parse_write("INSERT INTO tickets (id, status) VALUES (1, 'OPEN')", &catalog).unwrap();
-storage.apply(&write);                          // commit first,
-let deltas = ivm.incremental_update(&write);    // then route
-```
-
-`tests/pg_live.rs` shows the same engine running against PostgreSQL with the
-streaming change feed.
-
-### Layout
-
-```text
-src/
-  model/     values, schema, queries, rows and operations
-  parser/    SQL parser for single-table reads and writes
-  ivm/       the engine: routing index, frames, windows, join tree
-  sync/      runtime, storage trait, in-memory store, PostgreSQL reads and change feed
-  client/    the WebSocket server and Zero protocol, query planning, client groups
-  bin/       server, bench and load binaries
-tests/       scenario tests, live PostgreSQL tests, and a 283-query suite
-             taken from a production application
-scripts/     smoke, end-to-end and load scripts; CI helpers
-docker/      the server image
-docs/        deployment and observability guides
-```
-
----
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, what CI checks and the code
-conventions. In short:
-
-- Run `cargo test && cargo clippy --all-targets && cargo run --bin streamgres`
-  before opening a pull request. The demo must end with every check `PASS`.
-- Engine behaviour lives in `src/ivm/`. A change to *what matches* belongs in
-  `predicate.rs`, with a test alongside it. Routing changes are expected to
-  move the counters the demo and benchmarks print; say how in the pull request.
-- Model types are index keys, so changes to them ripple everywhere. Open an
-  issue to discuss one first.
-- Comment style: a `//!` block per file, `///` on every function and type, and
-  no comments inside function bodies.
-
-Unless you say otherwise, any contribution you submit is licensed under
-Apache-2.0, as section 5 of the licence provides.
-
----
+- **Ask a question or show what you built** on [Discord](https://discord.gg/BXGjTwPUHh).
+- **Report a bug** in [Issues](https://github.com/juspay/streamgres/issues). The query and the write that went wrong help most.
+- **Send a change.** [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, tests and where things live.
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+[Apache-2.0](LICENSE)
