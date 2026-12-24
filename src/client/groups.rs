@@ -87,6 +87,8 @@
 //! connect they are also read from the table itself, merged into what the
 //! group knows, and sent with the connection's first poke: the state
 //! poke, the replayed pokes, or a poke of their own at the next flush.
+//! While a client's batch waits, its id and results from the table wait in
+//! that batch too: a connection joining then hears what the group was told.
 //!
 //! The result of a mutation the application server refused (an
 //! application error; a mutation that succeeds leaves none) is recorded in
@@ -532,6 +534,35 @@ impl Group {
                 self.batches[first].absorb(later);
             }
         }
+    }
+
+    /// Whether a batch still to be told settles a mutation of `client`.
+    fn awaits(&self, client: &str) -> bool {
+        self.batches
+            .iter()
+            .any(|batch| batch.lmids.contains_key(client))
+    }
+
+    /// Take the `results` a connection read from the table: those that can be told now are returned, one of a mutation in a batch goes with it, and one of a mutation not heard of yet is left to the feed.
+    fn take_results(&mut self, results: Vec<MutationResult>) -> Vec<Json> {
+        let mut now = Vec::new();
+        for MutationResult { client, id, result } in results {
+            let told = self.lmids.get(&client).is_some_and(|told| id <= *told);
+            let entry = protocol::result_put(&client, id, result);
+            if told || !self.awaits(&client) {
+                now.push(entry);
+                continue;
+            }
+            let mut batches = self.batches.iter_mut();
+            if let Some(batch) =
+                batches.find(|batch| batch.lmids.get(&client).is_some_and(|lmid| id <= *lmid))
+                && !batch.results.contains(&entry)
+            {
+                // Before what the batch heard, which may be the result's removal.
+                batch.results.insert(0, entry);
+            }
+        }
+        now
     }
 
     /// Whether the first batch waits on no read.
@@ -1047,7 +1078,12 @@ impl Groups {
         self.next_generation += 1;
         let generation = self.next_generation;
         let group = self.groups.get_mut(group_id).expect("just ensured");
+        let waiting = group.take_results(results);
         for (client, lmid) in lmids {
+            // The batch that waits tells it, after its rows.
+            if group.awaits(&client) {
+                continue;
+            }
             let known = group.lmids.entry(client.clone()).or_insert(0);
             if lmid > *known {
                 *known = lmid;
@@ -1056,11 +1092,8 @@ impl Groups {
         for (client, lmid) in &group.lmids {
             group.queued_lmids.insert(client.clone(), *lmid);
         }
-        let waiting: Vec<Json> = results
-            .into_iter()
-            .map(|waiting| protocol::result_put(&waiting.client, waiting.id, waiting.result))
-            .collect();
-        group.queued_results.extend(waiting.iter().cloned());
+        // Before what the feed told, which may be a result's removal.
+        group.queued_results.splice(0..0, waiting.iter().cloned());
         if !group.queued_lmids.is_empty() || !group.queued_results.is_empty() {
             self.dirty.insert(group_id.to_owned());
         }
@@ -1097,10 +1130,13 @@ impl Groups {
                 self.stats
                     .connects_from_state
                     .fetch_add(1, Ordering::Relaxed);
+                // A query whose rows are still in a batch is told complete with them.
+                let later: HashSet<&String> =
+                    group.batches.iter().flat_map(|batch| &batch.got).collect();
                 let got: Vec<Json> = group
                     .queries
                     .iter()
-                    .filter(|(_, state)| state.got)
+                    .filter(|(hash, state)| state.got && !later.contains(hash))
                     .map(|(hash, _)| json!({"op": "put", "hash": hash}))
                     .collect();
                 let images: Vec<(&TableName, DataFrameRow)> = group
@@ -1324,7 +1360,10 @@ impl Groups {
                 .rposition(|batch| {
                     batch.has(&reads)
                         || batch.at <= seen
-                        || batch.rows.iter().any(|row| brought.contains(&row_of(&row.delta)))
+                        || batch
+                            .rows
+                            .iter()
+                            .any(|row| brought.contains(&row_of(&row.delta)))
                 })
                 .map_or(first, |last| last.max(first));
             group.merge(first, last);
@@ -1855,18 +1894,7 @@ impl Groups {
             return;
         }
         group.queued_floor = 0;
-        let mut lmids = std::mem::take(&mut group.queued_lmids);
-        // An id a connection read from the table stays back while its own batch waits.
-        if !lmids.is_empty() && !group.batches.is_empty() {
-            let waiting = |client: &String, lmid: i64| {
-                let mut told = group.batches.iter().filter_map(|b| b.lmids.get(client));
-                told.any(|first| lmid >= *first)
-            };
-            let early: Vec<(String, i64)> = lmids
-                .extract_if(|client, lmid| waiting(client, *lmid))
-                .collect();
-            group.queued_lmids.extend(early);
-        }
+        let lmids = std::mem::take(&mut group.queued_lmids);
         if rows.is_empty()
             && group.queued_got.is_empty()
             && group.queued_desired.is_empty()
@@ -2102,7 +2130,11 @@ fn build_poke(
             frames.push(part_frame(poke_id, head.take(), &[]));
             current_bytes = frame_overhead;
         }
-        current_bytes += if entries.is_empty() { entry.len() } else { entry.len() + 1 };
+        current_bytes += if entries.is_empty() {
+            entry.len()
+        } else {
+            entry.len() + 1
+        };
         entries.push(entry);
     }
     frames.push(part_frame(poke_id, head.take(), &entries));
@@ -3177,7 +3209,10 @@ mod tests {
             bench.commit(Vec::new(), read(7), Some(("c", 5)));
             bench.commit(vec![gone(1, 1)], other_read(8), Some(("c", 6)));
             bench.land(vec![put(1, 1, "back")], 7, Vec::new());
-            assert!(tab.pokes().is_empty(), "6 removed the row, so 5 waits for it");
+            assert!(
+                tab.pokes().is_empty(),
+                "6 removed the row, so 5 waits for it"
+            );
             bench.land(Vec::new(), 8, Vec::new());
             let heard = tab.pokes();
             assert_eq!(heard.len(), 1);
@@ -3254,9 +3289,137 @@ mod tests {
             bench.core.flush();
             assert!(tab.pokes().is_empty());
             bench.land(vec![put(1, 51, "5")], 7, Vec::new());
-            assert_eq!(one_poke(&mut tab), (vec![51], vec![]));
+            assert_eq!(one_poke(&mut tab), (vec![51], vec![5]));
             bench.land(Vec::new(), 8, Vec::new());
             assert_eq!(one_poke(&mut tab).1, vec![6]);
+        });
+    }
+
+    /// What the results table holds for mutation `id` of client `c`.
+    fn refusal(id: i64) -> MutationResult {
+        MutationResult {
+            client: "c".to_owned(),
+            id,
+            result: json!({"error": "app"}),
+        }
+    }
+
+    #[test]
+    fn a_tab_joining_during_a_wait_hears_only_what_was_told() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(vec![put(1, 40, "4")], Vec::new(), Some(("c", 4)));
+            assert_eq!(one_poke(&mut tab).1, vec![4]);
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            bench.hydrate(&tab, "q3", 3, &[(30, "three")]);
+            tab.pokes();
+
+            // The table is already at 6, which the feed has yet to bring.
+            let table = vec![("c".to_owned(), 6), ("d".to_owned(), 9)];
+            let mut late = bench
+                .connect_full("u", None, table, vec![refusal(4), refusal(5), refusal(6)])
+                .expect("accepted");
+            bench.core.flush();
+            let heard = late.pokes();
+            let ids = vec![("c".to_owned(), 4), ("d".to_owned(), 9)];
+            for poke in &heard {
+                assert_eq!(poke.lmids, ids, "{heard:?}");
+                assert_eq!(
+                    poke.results,
+                    vec![protocol::result_put("c", 4, json!({"error": "app"}))]
+                );
+                assert!(!poke.got.contains(&"q3".to_owned()), "{heard:?}");
+            }
+            assert!(heard[0].puts.contains(&(40, "4".to_owned())));
+            assert_eq!(bench.core.groups["g"].lmids["c"], 4, "a pull says the same");
+
+            tab.pokes();
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            let heard = late.pokes();
+            assert_eq!(heard, tab.pokes());
+            assert_eq!(heard.len(), 1);
+            assert_eq!(
+                heard[0].puts.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                vec![30, 50, 51]
+            );
+            assert_eq!(heard[0].got, vec!["q3"]);
+            assert_eq!(heard[0].lmids, vec![("c".to_owned(), 5)]);
+            assert_eq!(
+                heard[0].results,
+                vec![protocol::result_put("c", 5, json!({"error": "app"}))]
+            );
+        });
+    }
+
+    #[test]
+    fn a_tab_behind_that_returns_during_a_wait_hears_only_what_was_told() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            let behind = bench.cookie();
+            bench.commit(vec![put(1, 40, "4")], Vec::new(), Some(("c", 4)));
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            let mut back = bench
+                .connect_full(
+                    "u",
+                    Some(&behind),
+                    vec![("c".to_owned(), 5)],
+                    vec![refusal(5)],
+                )
+                .expect("the log reaches back");
+            bench.core.flush();
+            let heard = back.pokes();
+            assert!(!heard.is_empty());
+            for poke in &heard {
+                assert_eq!(poke.lmids, vec![("c".to_owned(), 4)], "{heard:?}");
+                assert!(poke.results.is_empty(), "{heard:?}");
+            }
+            tab.pokes();
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            assert_eq!(one_poke(&mut back), (vec![50, 51], vec![5]));
+        });
+    }
+
+    #[test]
+    fn a_result_read_during_a_wait_does_not_undo_its_removal() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(Vec::new(), read(7), Some(("c", 5)));
+            bench.result_cleaned("c", 5);
+            bench
+                .connect_full(
+                    "u",
+                    Some(&bench.cookie()),
+                    vec![("c".to_owned(), 5)],
+                    vec![refusal(5)],
+                )
+                .expect("current");
+            bench.core.flush();
+            assert!(tab.pokes().iter().all(|poke| poke.results.is_empty()));
+            bench.land(Vec::new(), 7, Vec::new());
+            let heard = tab.pokes();
+            assert_eq!(heard[0].results.last(), Some(&protocol::result_del("c", 5)));
+        });
+    }
+
+    #[test]
+    fn a_result_read_late_does_not_undo_a_removal_that_waits_for_a_connection() {
+        on_local(|| {
+            let (mut bench, _tab) = two_queries();
+            let cookie = bench.cookie();
+            bench.core.disconnect("g", "t");
+            bench.commit(Vec::new(), Vec::new(), Some(("c", 5)));
+            bench.result_cleaned("c", 5);
+            bench.core.flush();
+            let table = vec![("c".to_owned(), 5)];
+            let mut back = bench
+                .connect_full("t", Some(&cookie), table, vec![refusal(5)])
+                .expect("resumes");
+            bench.core.flush();
+            let heard = back.pokes();
+            assert_eq!(
+                heard.last().expect("a poke").results.last(),
+                Some(&protocol::result_del("c", 5))
+            );
         });
     }
 
