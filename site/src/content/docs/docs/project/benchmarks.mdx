@@ -7,38 +7,87 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 import Pending from '../../../../components/Pending.astro';
 import LiveCounters from '../../../../components/LiveCounters.astro';
 
-Streamgres makes three performance claims. The tabs below hold the evidence, including where it stops keeping up.
+Streamgres makes four performance claims. The tabs below hold the evidence, including where it stops keeping up.
 
-1. **A write costs what it matches**, not how many subscriptions exist.
-2. **A change reaches clients about a millisecond after its commit**, and within 7 ms at 28,000 writes per second.
-3. **Many clients on the same query share the work.** The engine works out each change once; delivery grows with the clients.
+1. **One CPU core keeps up with 22,500 writes per second**, each delivered to two clients.
+2. **A write costs what it matches**, not how many subscriptions exist.
+3. **Half of all changes reach clients within about 2 ms of the commit**, at up to 22,500 writes per second on one core.
+4. **Many clients on the same query share the work.** The engine works out each change once; delivery grows with the clients.
 
 ## The setup
 
-Routing and memory per row come from earlier single runs on an Apple M4 Max. Everything else comes from this setup, measured in December 2026:
+The results come from two test setups, both measured in December 2026 on Streamgres commit [`140f5a7`](https://github.com/juspay/streamgres/commit/140f5a7). Routing and memory per row are earlier single runs on an Apple M4 Max.
 
-| | |
-| --- | --- |
-| Machine | Apple M1 Pro, in one Linux VM (Podman) |
-| Streamgres | Commit [`140f5a7`](https://github.com/juspay/streamgres/commit/140f5a7), on 2 pinned cores unless a table says otherwise |
-| PostgreSQL | 17.12, on its own cores |
-| Load generator | On its own cores |
-| Length | 120 seconds per run for Writes and Viewers |
-| Clock | - Starts when PostgreSQL confirms the commit<br />- Stops when the client has applied the change |
-| Check | After each run, every client's copy is compared with PostgreSQL |
+| | One core | Two and three cores |
+| --- | --- | --- |
+| Tabs | One core | Writes, Viewers, Latency, First rows, most of Memory |
+| Test code | [`benchmark/`](https://github.com/juspay/streamgres/tree/a2714ab/benchmark) in the Streamgres repository | [streamgres-bench](https://github.com/a-guhan/streamgres-bench) |
+| Machine | A Mac, in one 8-core Linux VM (Podman) | Apple M1 Pro, in one 8-core Linux VM (Podman) |
+| Streamgres | 1 pinned core | 2 pinned cores unless a table says otherwise |
+| PostgreSQL 17 | - On 4 cores of its own<br />- `synchronous_commit=off` | - On 1 to 3 cores of its own<br />- Default commit settings |
+| Load generator | On its own cores | On its own cores |
 
-A laptop VM is not a server. Read the numbers as what two laptop cores can do, not as a comparison with other systems.
+In both:
 
-<Pending what="The same tests on named cloud hardware, with the test harness and the raw results of every run." />
+- **A run lasts** 120 seconds for writes and viewers, after a warm-up.
+- **The clock starts** when PostgreSQL confirms the commit, and **stops** when the client has applied the change.
+- **Kept up** means the 99th percentile over the whole run stayed within a quarter, or 10 ms, of its first 30 seconds, and every change arrived. It says the queue was not growing, not that the latency was low.
+- **After each run**, every client's copy is compared with PostgreSQL.
+
+**Compare latency only within a setup.** With `synchronous_commit=off`, PostgreSQL confirms a commit before writing it to disk, and Streamgres sees the change only after that write. The clock starts earlier, so the one-core latencies include a wait that the others don't.
+
+A VM on a Mac is not a server. Read the numbers as what those cores can do, not as a comparison with other systems.
+
+<Pending what="The same tests on named cloud hardware, with the raw results of every run." />
 
 <LiveCounters />
 
 ## Results
 
 <Tabs>
+<TabItem label="One core">
+
+**More writes.** Each write edits one 1 KB row in its own transaction. 200 clients are connected, and each write reaches 2 of them.
+
+| Writes/s | Runs that kept up | Median | p99 | p99 inside Streamgres | Core busy |
+| --- | --- | --- | --- | --- | --- |
+| 5,000 | 1 of 1 | 2.2 ms | 7.2 ms | 1.0 ms | 36% |
+| 10,000 | 1 of 1 | 1.7 ms | 7.1 ms | 1.8 ms | 37% |
+| 20,000 | 4 of 4 | 1.9 ms | 8.1 ms | 3.1 ms | 60% |
+| **22,500** | **3 of 3** | **2.1 ms** | **13 ms** | **4.1 ms** | **68%** |
+| 25,000 | 8 of 11 | 2.2 ms | 14 ms | 5.1 ms | 73% |
+| 27,500 | 5 of 6 | 2.2 ms | 14 ms | 5.1 ms | 80% |
+| 30,000 | 1 of 6 | 3.1 ms | 146 ms | 11 ms | 88% |
+| 35,000 | 0 of 5 | 4.6 ms | 691 ms | 20 ms | 91% |
+| 40,000 | 0 of 3 | 6.2 ms | 405 ms | 20 ms | 92% |
+
+- **22,500 is the highest rate every run held.** From 25,000 some runs fell short, and at 30,000 most did.
+- **What sets the limit is not settled.** Streamgres's core was 88% busy at 30,000, not full, and the published results don't show what else was waiting.
+
+**More clients.** 2,000 writes per second to one channel, and every client receives every write. A coin flip gives each client either the shared query or one of its own. All three runs kept up at every size.
+
+| Clients | Deliveries/s | Median | p99 | p99 inside Streamgres | Core busy |
+| --- | --- | --- | --- | --- | --- |
+| 2 | 4,000 | 1.6 ms | 6.4 ms | 0.4 ms | 17% |
+| 50 | 100,000 | 1.8 ms | 4.6 ms | 1.0 ms | 49% |
+| 100 | 200,000 | 2.6 ms | 4.7 ms | 1.5 ms | 76% |
+| 150 | 300,000 | 3.4 ms | 6.3 ms | 3.1 ms | 92% |
+| 200 | 400,000 | 4.7 ms | 8.6 ms | 5.1 ms | 99% |
+| 250 | 500,000 | 8.1 ms | 15 ms | 10 ms | 100% |
+| 300 | 600,000 | 11 ms | 20 ms | 16 ms | 100% |
+
+- **300 is the most tested**, because the test clients ran out of room. The core is full from about 200, so expect latency to keep climbing past it.
+- **A delivery is one change reaching one client.** One message can carry several changes.
+- **The clients' own queries match the same rows.** Each differs only by a condition that every row passes, so this doesn't cover queries over different data.
+
+Each figure is the median of the runs that were valid. *Inside Streamgres* runs from reading the change out of PostgreSQL's stream to writing it to the client's socket. It comes from Streamgres's own timer, which rounds down by up to a fifth. Past the limit it reads too low, because changes wait in PostgreSQL before that timer starts.
+
+<Pending what="The range across runs, and what holds one core back at 30,000 writes per second." />
+
+</TabItem>
 <TabItem label="Writes">
 
-Each write edits one 1 KB row in its own transaction. 200 clients are connected, and each write reaches 2 of them.
+Two cores. Each write edits one 1 KB row in its own transaction. 200 clients are connected, and each write reaches 2 of them.
 
 | Writes/s | Runs | Median | p99 | Streamgres cores |
 | --- | --- | --- | --- | --- |
@@ -53,6 +102,7 @@ Each write edits one 1 KB row in its own transaction. 200 clients are connected,
 - **28,000 is a lower bound.** Asked for 32,000, the writers and PostgreSQL committed only about 29,000, so those runs do not count. Streamgres was using one of its two cores.
 - **It holds over time.** At 28,000, p99 was no higher over 120 seconds than over the first 30.
 - **Runs vary.** Across the five runs at 28,000, p99 ranged from 3.2 to 8.6 ms.
+- **Counted from sending the write**, which includes PostgreSQL's commit, p99 at 28,000 was 9.2 ms.
 
 <Pending what="The rate at which Streamgres itself stops keeping up, on hardware where PostgreSQL can commit faster." />
 
@@ -68,10 +118,11 @@ One channel, 100 writes per second, every client watching the same query.
 | 2,000 | 200,000 | 2 | 5 | 7.9 ms | 18 ms | Yes |
 | 2,400 | 240,000 | 2 | 5 | 17 ms | 36 ms | Yes |
 | 2,800 | 280,000 | 2 | 5 | 25 ms | 60 ms | Yes |
-| 3,200 | 320,000 | 2 | 5 | 69 ms | 582 ms | In 1 of 5 runs |
+| 3,200 | 320,000 | 2 | 5 | 69 ms | 582 ms | No |
 | 3,200 | 320,000 | 3 | 3 | 16 ms | 28 ms | Yes |
 | 4,800 | 480,000 | 3 | 3 | 25 ms | 50 ms | Yes |
 
+- **3,200 viewers were too many for 2 cores.** The five runs had a p99 between 463 and 1,024 ms. One of them was steady, at the slowest of those.
 - **The limit is delivery, not the engine.** At 3,200 viewers, building updates and writing them to sockets took 1.66 of the 2 cores.
 - **A third core helps; a second group thread did not.** With 2 cores, `STREAMGRES_GROUP_THREADS=2` did not hold 3,200 viewers either.
 - **4,800 is the most tested**, not the limit with 3 cores. The VM ran out of memory above it.
@@ -140,7 +191,7 @@ A row held by many subscriptions is stored once in the engine, and each connecte
 | Measure | Result |
 | --- | --- |
 | Per row held | About 2 KB (Apple M4 Max) |
-| 200 clients at 28,000 writes/s | 262 MB for the whole process |
+| 200 clients at 28,000 writes/s, two cores | 262 MB for the whole process |
 | 800 viewers of one channel | 448 MB |
 | 2,800 viewers of one channel | 1.6 GB, about 0.6 MB per viewer |
 | A client group after its last connection | Kept for `STREAMGRES_GROUP_TTL_MS` |
@@ -152,9 +203,21 @@ A row held by many subscriptions is stored once in the engine, and each connecte
 
 ## Run them yourself
 
-The repository has two benchmarks. They are not the harness behind the December 2026 tables.
+**The one-core tests** run on a Mac with [Nix](https://nixos.org/download/), which brings the other tools. From the [`benchmark/`](https://github.com/juspay/streamgres/tree/a2714ab/benchmark) folder:
 
-Engine benchmarks (routing, registration, windows, joins):
+```bash
+nix develop      # a shell with every tool below
+just vm          # once: create and start the VM
+just images      # build Streamgres and the test image
+just selftest    # a dropped change and a planted delay must be caught
+just writes      # more writes, about 1 hour
+just clients     # more clients, about 1.5 hours
+just report      # every run with its verdict
+```
+
+**The two-core and three-core tests** have the same kind of recipes in [streamgres-bench](https://github.com/a-guhan/streamgres-bench).
+
+The Streamgres repository also has two smaller benchmarks. Engine benchmarks (routing, registration, windows, joins):
 
 ```bash
 cargo run --release --bin bench

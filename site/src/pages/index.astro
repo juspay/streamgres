@@ -47,9 +47,9 @@ const bench = (bar: number) =>
 	writeRate.map((p) => [
 		p.writes.toLocaleString('en').padStart(6),
 		'█'.repeat(Math.max(1, Math.round((p.p99 / last.p99) * bar))),
-		p.p99.toFixed(1).padStart(3),
+		Math.round(p.p99).toString().padStart(3),
 	]);
-const benchLabels = writeRate.map((p) => `${p.writes.toLocaleString('en')} writes a second: 99% within ${p.p99.toFixed(1)} milliseconds`);
+const benchLabels = writeRate.map((p) => `${p.writes.toLocaleString('en')} writes a second: 99% within ${Math.round(p.p99)} milliseconds, ${p.kept} of ${p.runs} runs kept up`);
 const benchCols = (bar: number, gap: number) => [
 	{ n: 6 + gap, name: 'Writes/s' },
 	{ n: bar + gap, bar: true },
@@ -221,14 +221,15 @@ const featured = (await getCollection('demos'))
 
 	<!-- benchmarks -->
 	<section class="night bench" id="measure">
-		<h2>28,000 writes a second, delivered within 7&nbsp;ms</h2>
-		<p class="lead">99 of 100 changes were in the client that fast after PostgreSQL’s commit, for two minutes at a time, on two cores of an Apple M1 Pro. Half arrived within 0.8&nbsp;ms. Every client’s copy matched the database.</p>
-		<p class="bench-name">Commit to client, 99th percentile</p>
+		<h2>22,500 writes a second on one CPU core</h2>
+		<p class="lead">At that rate every run kept up for its full two minutes. Half the changes were in the client within 2.1&nbsp;ms of PostgreSQL’s commit, and 99 of 100 within 13&nbsp;ms. At 30,000, five of six runs could not keep up.</p>
+		<p class="bench-name">Commit to client on one core, 99th percentile</p>
 		<Flaps id="bench-wide" class="only-wide" cols={benchCols(30, 2)} rows={bench(30)} labels={benchLabels} />
 		<Flaps id="bench-small" class="only-small" cols={benchCols(10, 1)} rows={bench(10)} labels={benchLabels} />
 		<dl class="times">
+			<div><dt>Clients that each receive every change, one core</dt><dd>2,000 writes a second, 99% within 20 ms. The most tested.</dd><dd class="num">300</dd></div>
+			<div><dt>Writes a second, two cores</dt><dd>99% within 7 ms. PostgreSQL and the writers gave out first.</dd><dd class="num">28,000</dd></div>
 			<div><dt>Viewers of one busy channel, two cores</dt><dd>100 writes a second, 99% within 60 ms. 3,200 viewers did not hold.</dd><dd class="num">2,800</dd></div>
-			<div><dt>The same channel, one more core</dt><dd>100 writes a second.</dd><dd class="num">4,800</dd></div>
 			<div><dt>First 500 rows of a query that is already live</dt><dd>3.9 ms when the query is new.</dd><dd class="num">2.0 ms</dd></div>
 			<div><dt>Routing a write among 10,000 live queries</dt><dd>0.9 µs among 100. Single run, Apple M4 Max.</dd><dd class="num">3.7 µs</dd></div>
 		</dl>
