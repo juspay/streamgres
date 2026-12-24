@@ -316,6 +316,7 @@ depend on what the defaults happen to be:
 
 | variable | default | meaning |
 |---|---|---|
+| `STREAMGRES_ACK_HOLD_LIMIT_MS` | `30000` | how long a mutation's acknowledgement waits for one database read of its rows before the client group is dropped and its clients start over. Time in which the database cannot be read at all does not count, nor time with no client connected |
 | `STREAMGRES_ADDR` | `0.0.0.0:4848` | listen address |
 | `STREAMGRES_SCHEMAS` | `public,<app>_<shard>` | schemas whose published tables are served |
 | `STREAMGRES_PUBLICATION` | `xyne_sync_pub` | the publication the change feed streams |

@@ -28,15 +28,16 @@
 //! driver could not run (no snapshot available yet) is parked and handed
 //! out again the next time the stream moves.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 
 use crate::ivm::{
-    Delta, Engine, Fetch, FetchId, SchemaChange, complete_image, evaluate, order_rows,
+    Delta, Engine, Fetch, FetchId, Leaning, SchemaChange, complete_image, evaluate, order_rows,
 };
 use crate::model::frame::SharedRow;
 use crate::model::{
-    DataFrameKey, DataFrameRow, IdMap, Lsn, Snapshot, SubId, TableName, WriteQuery,
+    DataFrameKey, DataFrameOperation, DataFrameRow, IdMap, Lsn, Snapshot, SubId, TableName,
+    WriteQuery,
 };
 
 /// What one runtime step produced: deltas to deliver, and reads the
@@ -128,6 +129,8 @@ pub struct Runtime<E: Engine> {
     /// thread; the frames hold the ones that matter by reference.
     landed: Vec<Vec<(DataFrameKey, DataFrameRow)>>,
     recent: VecDeque<Delivered>,
+    /// [`Runtime::keep_writes`].
+    kept_from: Option<Lsn>,
     position: Lsn,
     floor: Lsn,
     stats: SyncStats,
@@ -141,6 +144,7 @@ impl<E: Engine> Runtime<E> {
             in_flight: IdMap::default(),
             landed: Vec::new(),
             recent: VecDeque::new(),
+            kept_from: None,
             position: Lsn(0),
             floor: Lsn(0),
             stats: SyncStats::default(),
@@ -278,6 +282,47 @@ impl<E: Engine> Runtime<E> {
         self.collect(&mut step);
         self.trim();
         step
+    }
+
+    /// Keep note, from now on, of what [`Runtime::leaning`] tells.
+    pub fn note_leaning(&mut self) {
+        self.engine.note_leaning();
+    }
+
+    /// [`Engine::leaning`]: how the steps since the last call lean on reads already out.
+    pub fn leaning(&mut self, told: Option<&[FetchId]>) -> Leaning {
+        self.engine.leaning(told)
+    }
+
+    /// Keep every write past `from` for [`Runtime::newest_write`], whatever the reads need; `None` keeps no more than they do.
+    pub fn keep_writes(&mut self, from: Option<Lsn>) {
+        self.kept_from = from;
+    }
+
+    /// The location of the newest write past `after` to a row among `updates`; zero when there is none.
+    pub fn newest_write(&self, updates: &[Delta], after: Lsn) -> Lsn {
+        let mut later = self
+            .recent
+            .iter()
+            .rev()
+            .take_while(|delivered| delivered.at > after)
+            .peekable();
+        if updates.is_empty() || later.peek().is_none() {
+            return Lsn(0);
+        }
+        let rows: HashSet<(&TableName, &DataFrameKey)> = updates
+            .iter()
+            .map(|delta| match &delta.op {
+                DataFrameOperation::Add(key, _) | DataFrameOperation::Delete(key, _) => {
+                    (&delta.table, key)
+                }
+            })
+            .collect();
+        later
+            .find(|delivered| {
+                rows.contains(&(delivered.write.table(), delivered.write.pkey_value()))
+            })
+            .map_or(Lsn(0), |delivered| delivered.at)
     }
 
     /// [`Engine::take_capped`]: the subscriptions one of whose pages
@@ -475,6 +520,7 @@ impl<E: Engine> Runtime<E> {
             .in_flight
             .values()
             .map(|flight| flight.floor)
+            .chain(self.kept_from)
             .fold(self.floor, Lsn::min);
         while self
             .recent

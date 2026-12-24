@@ -281,11 +281,13 @@ impl SingleTableIVM {
         let Some(query) = self.select_queries.remove(&sub) else {
             return;
         };
-        if self.pending.remove(&sub).is_some() {
-            self.readers.retain(|_, readers| {
+        for id in self.pending.remove(&sub).unwrap_or_default() {
+            if let Some(readers) = self.readers.get_mut(&id) {
                 readers.retain(|reader| *reader != sub);
-                !readers.is_empty()
-            });
+                if readers.is_empty() {
+                    self.readers.remove(&id);
+                }
+            }
         }
         let readers = &self.readers;
         let mut withdrawn = Vec::new();
@@ -380,15 +382,18 @@ impl SingleTableIVM {
     /// Make `sub` a reader of every read `twin` is waiting on: the rows
     /// they bring are the rows `sub` lacks too.
     fn join_reads(&mut self, sub: SubId, twin: SubId) {
-        let mut joined = 0u32;
-        for readers in self.readers.values_mut() {
-            if readers.contains(&twin) && !readers.contains(&sub) {
-                readers.push(sub);
-                joined += 1;
+        for id in self.reads_of(twin).to_vec() {
+            let Some(readers) = self.readers.get_mut(&id) else {
+                continue;
+            };
+            if readers.contains(&sub) {
+                continue;
             }
-        }
-        if joined > 0 {
-            *self.pending.entry(sub).or_default() += joined;
+            readers.push(sub);
+            self.pending.entry(sub).or_default().push(id);
+            if let Some(notes) = &mut self.notes {
+                notes.joined.push((id, vec![sub]));
+            }
         }
     }
 

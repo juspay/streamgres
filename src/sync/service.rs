@@ -153,7 +153,7 @@ impl Transaction {
 ///   `reads`, how many storage reads the registration issued (zero when
 ///   the frames already held answered it). It precedes every other event
 ///   about the subscription.
-/// - `Landed`: a storage read landed, with the deltas it produced.
+/// - `Landed`: a storage read landed, with the deltas it produced; `closed` and `opened` as for `Committed`.
 /// - `Refused`: a storage read the subscription depended on was refused
 ///   (it returned more rows than a read may), so the subscription is gone;
 ///   `reason` is what the client can be told.
@@ -163,12 +163,18 @@ impl Transaction {
 ///   clock, when the feed decoded the transaction and when the engine
 ///   finished with it. A consumer serves once the position covers the
 ///   floor. With several consumers, one already serving hears only the
-///   commits with deltas for it or watched writes.
+///   commits with deltas, watched writes or opened reads for it.
+///   `opened` lists the reads its rows wait on, new or already out, each
+///   later closed by a `Landed`; `touched` the reads out for a query it
+///   changed, whose rows will build on this commit's. `at` is where its
+///   writes are.
 /// - `Hydrated`: subscriptions whose first rows have all arrived (every
 ///   part of their tree is live), each named once.
 /// - `Capped`: a page of the subscription stopped reaching past the rows
 ///   its join gate rejects, so it holds fewer rows than asked for: a
 ///   query to report by name. The subscription stays.
+/// - `Failing`: whether the storage as a whole is not answering reads;
+///   sent to every sink when it changes.
 /// - `Heavy`: a read the subscription's tree waited on came back with at
 ///   least half the row limit: a query to report by name before it grows
 ///   into the limit and is refused. Sent once per read, to the owner of
@@ -183,6 +189,10 @@ pub enum Event {
     },
     Landed {
         updates: Vec<Delta>,
+        closed: Option<FetchId>,
+        opened: Vec<Opened>,
+        touched: Vec<Opened>,
+        seen: Lsn,
     },
     Refused {
         sub: SubId,
@@ -195,16 +205,63 @@ pub enum Event {
         watched: Vec<WriteQuery>,
         received: Instant,
         routed: Instant,
+        at: Lsn,
+        opened: Vec<Opened>,
+        touched: Vec<Opened>,
     },
     Hydrated(Vec<SubId>),
     Capped {
         sub: SubId,
     },
+    Failing(bool),
     Heavy {
         sub: SubId,
         table: TableName,
         rows: u64,
     },
+}
+
+/// A read a commit's rows wait on, and the subscriptions waiting on it.
+pub type Opened = (FetchId, Vec<SubId>);
+
+/// A read a commit's rows wait on, still out.
+///
+/// - `sinks`: the sinks told of it.
+/// - `from`: the commit it was first told for; its rows may show writes past that.
+struct OpenRead {
+    sinks: Vec<usize>,
+    from: Lsn,
+}
+
+/// What one sink is told of the reads a step opened, joined or touched.
+#[derive(Default)]
+struct Told {
+    opened: Vec<Opened>,
+    touched: Vec<Opened>,
+}
+
+/// Name read `id` for `subs`, each to its own sink in the list `of` picks.
+fn tell(
+    told: &mut [Told],
+    of: fn(&mut Told) -> &mut Vec<Opened>,
+    owners: &IdMap<SubId, usize>,
+    read: &mut OpenRead,
+    id: FetchId,
+    subs: impl IntoIterator<Item = SubId>,
+) {
+    for sub in subs {
+        let Some(&sink) = owners.get(&sub) else {
+            continue;
+        };
+        let list = of(&mut told[sink]);
+        match list.last_mut() {
+            Some((last, subs)) if *last == id => subs.push(sub),
+            _ => list.push((id, vec![sub])),
+        }
+        if !read.sinks.contains(&sink) {
+            read.sinks.push(sink);
+        }
+    }
 }
 
 /// How a step ended: what its deltas travel inside of.
@@ -215,8 +272,11 @@ enum Outcome {
         sub: SubId,
         reads: usize,
     },
-    Landed,
+    Landed {
+        closed: Option<(FetchId, OpenRead)>,
+    },
     Committed {
+        at: Lsn,
         position: Lsn,
         floor: Lsn,
         watched: Vec<WriteQuery>,
@@ -225,6 +285,9 @@ enum Outcome {
     },
     Nothing,
 }
+
+/// How often failed reads are tried again when the feed, whose every step tries them, is silent.
+const RETRY_AFTER: Duration = Duration::from_secs(1);
 
 /// The loop's handles: the command inlet, the feed's transaction inlet
 /// when there is one, and the event outlet.
@@ -242,6 +305,14 @@ pub struct Service<E: Engine, S: Storage> {
     awaiting: IdMap<SubId, ()>,
     /// When each read in flight was handed to the driver, for `read_io`.
     issued: IdMap<FetchId, Instant>,
+    /// Reads a commit's rows wait on.
+    open_reads: IdMap<FetchId, OpenRead>,
+    /// Whether the storage as a whole did not answer the last read.
+    failing: bool,
+    /// While a failed read waits, when to try it again if the feed brings nothing.
+    retry_at: Option<Instant>,
+    /// The lowest read id not yet seen, so a retried read is not taken for a new one.
+    unseen: u64,
     /// When every awaited subscription was last checked for completion;
     /// the checks otherwise touch only what a step could have completed.
     swept: Instant,
@@ -284,8 +355,10 @@ where
     ) -> (Self, mpsc::Sender<Command<E::Query>>) {
         let (commands_tx, commands) = mpsc::channel(1024);
         let (report, results) = mpsc::unbounded_channel();
+        let mut runtime = Runtime::new(engine);
+        runtime.note_leaning();
         let service = Service {
-            runtime: Runtime::new(engine),
+            runtime,
             storage,
             commands,
             feed: None,
@@ -294,6 +367,10 @@ where
             owners: IdMap::default(),
             awaiting: IdMap::default(),
             issued: IdMap::default(),
+            open_reads: IdMap::default(),
+            failing: false,
+            retry_at: None,
+            unseen: 0,
             swept: Instant::now(),
             reaper: spawn_reaper(),
             lag_warned: None,
@@ -344,6 +421,7 @@ where
         let mut commands = Vec::with_capacity(64);
         let mut transactions = Vec::with_capacity(64);
         loop {
+            let retry_at = self.retry_at;
             tokio::select! {
                 taken = self.commands.recv_many(&mut commands, 64) => {
                     if let Some(stats) = &self.stats {
@@ -369,9 +447,17 @@ where
                         self.commit(transaction);
                     }
                 }
+                _ = tokio::time::sleep_until(retry_at.unwrap_or_else(Instant::now).into()), if retry_at.is_some() => {
+                    self.retry_at = None;
+                    let step = self.runtime.progress(self.runtime.position());
+                    self.moved();
+                    self.adopt(self.runtime.floor());
+                    self.dispatch(step, Outcome::Nothing);
+                }
                 result = self.results.recv() => match result {
                     Some((id, Ok(snapshot))) => {
                         let started = Instant::now();
+                        self.note_failing(false);
                         if let Some(stats) = &self.stats
                             && let Some(issued) = self.issued.remove(&id)
                         {
@@ -383,7 +469,8 @@ where
                         if let Some(stats) = &self.stats {
                             stats.land_step.record(started.elapsed());
                         }
-                        self.dispatch(step, Outcome::Landed);
+                        let closed = self.open_reads.remove(&id).map(|read| (id, read));
+                        self.dispatch(step, Outcome::Landed { closed });
                         self.settle(&waiting);
                         self.reap();
                     }
@@ -391,6 +478,9 @@ where
                         self.issued.remove(&id);
                         if let Some(reason) = error.refusal() {
                             log_warn!("storage read {} refused: {reason}", id.0);
+                            self.note_failing(false);
+                            let told = self.open_reads.remove(&id).map(|read| read.sinks);
+                            self.keep_writes();
                             for sub in self.runtime.refused(id) {
                                 self.awaiting.remove(&sub);
                                 if let Some(sink) = self.owners.remove(&sub) {
@@ -403,8 +493,23 @@ where
                                     );
                                 }
                             }
+                            // After the refusals: an ack this lets out must not come before the reason.
+                            for sink in told.unwrap_or_default() {
+                                self.send_to(
+                                    sink,
+                                    Event::Landed {
+                                        updates: Vec::new(),
+                                        closed: Some(id),
+                                        opened: Vec::new(),
+                                        touched: Vec::new(),
+                                        seen: Lsn(0),
+                                    },
+                                );
+                            }
                         } else {
                             log_warn!("storage read {} failed, parked: {error}", id.0);
+                            self.note_failing(error.is_unavailable());
+                            self.retry_at.get_or_insert_with(|| Instant::now() + RETRY_AFTER);
                             let step = self.runtime.failed(id);
                             self.dispatch(step, Outcome::Nothing);
                         }
@@ -550,6 +655,7 @@ where
         self.dispatch(
             step,
             Outcome::Committed {
+                at,
                 position,
                 floor,
                 watched,
@@ -631,7 +737,16 @@ where
         }
     }
 
-    /// Send `event` to sink `sink`.
+    /// A read came back: tell every sink when that changes whether reads are failing.
+    fn note_failing(&mut self, failing: bool) {
+        if self.failing != failing {
+            self.failing = failing;
+            for sink in &self.sinks {
+                let _ = sink.send(Event::Failing(failing));
+            }
+        }
+    }
+
     /// A read of at least half the row limit is told to the owner of one
     /// subscription waiting on it, which knows the query's name.
     fn note_heavy(&self, id: FetchId, rows: u64, waiting: &[SubId]) {
@@ -654,6 +769,7 @@ where
         }
     }
 
+    /// Send `event` to sink `sink`.
     fn send_to(&self, sink: usize, event: Event) {
         if let Some(sink) = self.sinks.get(sink) {
             let _ = sink.send(event);
@@ -733,6 +849,12 @@ where
     /// hydrated.
     fn dispatch(&mut self, step: Step, outcome: Outcome) {
         let Step { updates, selects } = step;
+        let from = match &outcome {
+            Outcome::Committed { position, .. } => Some(*position),
+            Outcome::Landed { closed } => closed.as_ref().map(|(_, read)| read.from),
+            _ => None,
+        };
+        let mut told = self.open(&selects, from).into_iter();
         match outcome {
             Outcome::Registered {
                 sink,
@@ -750,14 +872,37 @@ where
                     },
                 );
             }
-            Outcome::Landed => {
-                for (sink, batch) in self.sinks.iter().zip(self.partition(updates)) {
-                    if !batch.is_empty() {
-                        let _ = sink.send(Event::Landed { updates: batch });
+            Outcome::Landed { closed } => {
+                let (id, read) = closed.unzip();
+                let seen = read.as_ref().map_or(Lsn(0), |read| {
+                    self.runtime.newest_write(&updates, read.from)
+                });
+                let sinks = read.map(|read| read.sinks).unwrap_or_default();
+                for (index, (sink, batch)) in
+                    self.sinks.iter().zip(self.partition(updates)).enumerate()
+                {
+                    let Told { opened, touched } = told.next().unwrap_or_default();
+                    let closed = id.filter(|_| sinks.contains(&index));
+                    if !batch.is_empty()
+                        || closed.is_some()
+                        || !opened.is_empty()
+                        || !touched.is_empty()
+                    {
+                        let _ = sink.send(Event::Landed {
+                            updates: batch,
+                            closed,
+                            opened,
+                            touched,
+                            seen,
+                        });
                     }
+                }
+                if id.is_some() {
+                    self.keep_writes();
                 }
             }
             Outcome::Committed {
+                at,
                 position,
                 floor,
                 watched,
@@ -766,7 +911,8 @@ where
             } => {
                 let skip_empty = self.serving && self.sinks.len() > 1 && watched.is_empty();
                 for (sink, batch) in self.sinks.iter().zip(self.partition(updates)) {
-                    if skip_empty && batch.is_empty() {
+                    let Told { opened, touched } = told.next().unwrap_or_default();
+                    if skip_empty && batch.is_empty() && opened.is_empty() && touched.is_empty() {
                         continue;
                     }
                     let _ = sink.send(Event::Committed {
@@ -776,9 +922,15 @@ where
                         watched: watched.clone(),
                         received,
                         routed,
+                        at,
+                        opened,
+                        touched,
                     });
                 }
                 self.serving |= floor.0 != 0 && position >= floor;
+                if !selects.is_empty() {
+                    self.keep_writes();
+                }
             }
             Outcome::Nothing => {
                 debug_assert!(updates.is_empty(), "a parked read has no deltas");
@@ -797,6 +949,62 @@ where
             let all: Vec<SubId> = self.awaiting.keys().copied().collect();
             self.settle(&all);
         }
+    }
+
+    /// Track the reads the step's rows wait on or build under, when it follows a commit (`from`, where that commit was), returning what each sink is told of them.
+    fn open(&mut self, selects: &[Fetch], from: Option<Lsn>) -> Vec<Told> {
+        let mut told: Vec<Told> = Vec::new();
+        told.resize_with(self.sinks.len(), Told::default);
+        let out: Option<Vec<FetchId>> = from.map(|_| self.open_reads.keys().copied().collect());
+        let leaning = self.runtime.leaning(out.as_deref());
+        let unseen = self.unseen;
+        for fetch in selects.iter().filter(|fetch| fetch.id.0 >= unseen) {
+            self.unseen = self.unseen.max(fetch.id.0 + 1);
+            let Some(from) = from else {
+                continue;
+            };
+            let read = self.open_reads.entry(fetch.id).or_insert(OpenRead {
+                sinks: Vec::new(),
+                from,
+            });
+            let subs = self.runtime.waiting_on(fetch.id);
+            let owners = &self.owners;
+            tell(
+                &mut told,
+                |told| &mut told.opened,
+                owners,
+                read,
+                fetch.id,
+                subs,
+            );
+        }
+        let Some(from) = from else {
+            return told;
+        };
+        // A read new in this step already names everyone waiting on it.
+        for (id, subs) in leaning.joined.into_iter().filter(|(id, _)| id.0 < unseen) {
+            let read = self.open_reads.entry(id).or_insert(OpenRead {
+                sinks: Vec::new(),
+                from,
+            });
+            let owners = &self.owners;
+            tell(&mut told, |told| &mut told.opened, owners, read, id, subs);
+        }
+        for (id, subs) in leaning.touched.into_iter().filter(|(id, _)| id.0 < unseen) {
+            let read = self.open_reads.entry(id).or_insert(OpenRead {
+                sinks: Vec::new(),
+                from,
+            });
+            let owners = &self.owners;
+            tell(&mut told, |told| &mut told.touched, owners, read, id, subs);
+        }
+        told
+    }
+
+    /// Have the runtime keep the writes the rows of a read still open may show.
+    fn keep_writes(&mut self) {
+        let from = self.open_reads.values().map(|read| read.from).min();
+        self.runtime.keep_writes(from);
     }
 
     /// Name those of `candidates` that are awaited and whose first rows

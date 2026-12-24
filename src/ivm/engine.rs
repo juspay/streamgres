@@ -108,6 +108,16 @@ pub fn conform(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FetchId(pub u64);
 
+/// How a step leans on reads that are out, each read with the subscriptions concerned.
+///
+/// - `joined`: the step's rows wait on the read: a subscription joined it, or put work off until it is in.
+/// - `touched`: the step changed the subscription's tree while the read is out for it, so the read's rows build on this step's.
+#[derive(Debug, Default)]
+pub struct Leaning {
+    pub joined: Vec<(FetchId, Vec<SubId>)>,
+    pub touched: Vec<(FetchId, Vec<SubId>)>,
+}
+
 /// Why a read was asked for. Every kind runs the same way, in the
 /// background while writes keep flowing; the subscription routes natively
 /// meanwhile and the runtime brings the result up to the engine before it
@@ -216,6 +226,12 @@ pub trait Engine {
     /// Take the reads recorded since the last call, in the order they were
     /// asked for.
     fn requests(&mut self) -> Vec<Fetch>;
+
+    /// Keep note, from now on, of what [`Engine::leaning`] tells; nothing is noted before.
+    fn note_leaning(&mut self);
+
+    /// How the steps since the last call lean on reads already out, `touched` only among the reads `told`; without `told` the notes are dropped unread.
+    fn leaning(&mut self, told: Option<&[FetchId]>) -> Leaning;
 
     /// A migration grew the schema: a table the engine may see rows of
     /// from now on (nothing to do for it, its frame is made on first use),

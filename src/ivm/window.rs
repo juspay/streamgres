@@ -1287,6 +1287,14 @@ impl SingleTableIVM {
         self.windows.get(&sub).is_none_or(Window::round_idle)
     }
 
+    /// Whether `sub`'s page has rows the layer above has yet to decide.
+    pub(super) fn page_undecided(&self, sub: SubId) -> bool {
+        self.windows
+            .get(&sub)
+            .and_then(|window| window.page.as_ref())
+            .is_some_and(|page| !page.candidates.is_empty())
+    }
+
     /// Whether `sub`'s page has stopped reaching further.
     pub(super) fn page_capped(&self, sub: SubId) -> bool {
         self.windows.get(&sub).is_some_and(Window::capped)

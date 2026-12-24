@@ -76,10 +76,19 @@
 //! The application's mutation ids arrive as writes to its clients table,
 //! which the engine side carries inside the transaction's own
 //! [`Event::Committed`], so a mutation's rows and its id go out in the
-//! same poke and no later transaction's id rides out early. At every
+//! same poke and no later transaction's id rides out early. When those rows
+//! wait on storage reads, the commit starts a batch of the group's own
+//! ([`Batch`]) that is told whole once those reads and what they lead to
+//! are in: the id never reaches the client before its rows, and none of
+//! those rows before the id. A landed read's rows join the batch that
+//! waited for it; batches go out in commit order, and two that cannot be
+//! told apart (the later one changed a query the earlier one was still
+//! reading) go out as one. At every
 //! connect they are also read from the table itself, merged into what the
 //! group knows, and sent with the connection's first poke: the state
 //! poke, the replayed pokes, or a poke of their own at the next flush.
+//! While a client's batch waits, its id and results from the table wait in
+//! that batch too: a connection joining then hears what the group was told.
 //!
 //! The result of a mutation the application server refused (an
 //! application error; a mutation that succeeds leaves none) is recorded in
@@ -109,14 +118,14 @@ use super::ast::Translated;
 use super::config::Config;
 use super::protocol;
 use super::wire;
-use crate::ivm::{Delta, QueryPart};
+use crate::ivm::{Delta, FetchId, QueryPart};
 use crate::log::{Level, log_debug, log_event, log_info, log_warn};
 use crate::model::{
     Catalog, DataFrameKey, DataFrameOperation, DataFrameRow, IdMap, IdSet, Lsn,
     MultiTableReadQuery, RowData, SubId, TableName, Value, WriteQuery,
 };
 use crate::stats::Stats;
-use crate::sync::{CatalogHandle, Command, Event};
+use crate::sync::{CatalogHandle, Command, Event, Opened};
 
 /// What goes out on one connection: a text frame, one poke (its frames
 /// written together, one flush; `since` is when the feed decoded the
@@ -397,6 +406,8 @@ struct Group {
     version: u64,
     generation: u64,
     sockets: HashMap<String, Socket>,
+    /// Since when it has had no connection, once it had one.
+    alone: Option<Instant>,
     desired: HashMap<String, HashSet<String>>,
     queries: HashMap<String, QueryState>,
     subs: IdSet<SubId>,
@@ -415,6 +426,10 @@ struct Group {
     /// they have doubled, so holding them costs each delta once.
     queued_floor: usize,
     log: PokeLog,
+    /// Deltas for the next poke, all from before the first batch.
+    pending: Vec<Pending>,
+    /// What waits for storage reads, in commit order.
+    batches: VecDeque<Batch>,
 }
 
 /// A group's most recent pokes as the frames that were sent, oldest
@@ -496,6 +511,7 @@ impl Group {
             version: 0,
             generation: 0,
             sockets: HashMap::new(),
+            alone: None,
             desired: HashMap::new(),
             queries: HashMap::new(),
             subs: IdSet::default(),
@@ -509,6 +525,96 @@ impl Group {
             queued_rows: Vec::new(),
             queued_floor: 0,
             log: PokeLog::default(),
+            pending: Vec::new(),
+            batches: VecDeque::new(),
+        }
+    }
+
+    /// Tell the batches from `first` to `last` as one.
+    fn merge(&mut self, first: usize, last: usize) {
+        for _ in first..last {
+            if let Some(later) = self.batches.remove(first + 1) {
+                self.batches[first].absorb(later);
+            }
+        }
+    }
+
+    /// Whether a batch still to be told settles a mutation of `client`.
+    fn awaits(&self, client: &str) -> bool {
+        self.batches
+            .iter()
+            .any(|batch| batch.lmids.contains_key(client))
+    }
+
+    /// Take the `results` a connection read from the table: those that can be told now are returned, one of a mutation in a batch goes with it, and one of a mutation not heard of yet is left to the feed.
+    fn take_results(&mut self, results: Vec<MutationResult>) -> Vec<Json> {
+        let mut now = Vec::new();
+        for MutationResult { client, id, result } in results {
+            let told = self.lmids.get(&client).is_some_and(|told| id <= *told);
+            let entry = protocol::result_put(&client, id, result);
+            if told || !self.awaits(&client) {
+                now.push(entry);
+                continue;
+            }
+            let mut batches = self.batches.iter_mut();
+            if let Some(batch) =
+                batches.find(|batch| batch.lmids.get(&client).is_some_and(|lmid| id <= *lmid))
+                && !batch.results.contains(&entry)
+            {
+                // Before what the batch heard, which may be the result's removal.
+                batch.results.insert(0, entry);
+            }
+        }
+        now
+    }
+
+    /// Whether the first batch waits on no read.
+    fn ready(&self) -> bool {
+        self.batches
+            .front()
+            .is_some_and(|batch| batch.waits.is_empty())
+    }
+
+    /// The batch of the commit `at`, started if it is the first heard of it.
+    fn batch_at(&mut self, at: Lsn, since: Option<Instant>) -> &mut Batch {
+        if self.batches.back().is_none_or(|batch| batch.at != at) {
+            self.batches.push_back(Batch {
+                at,
+                lmids: HashMap::new(),
+                results: Vec::new(),
+                rows: Vec::new(),
+                thinned: 0,
+                got: Vec::new(),
+                waits: IdMap::default(),
+                reads: IdSet::default(),
+                heard: Instant::now(),
+                since,
+                waited: false,
+            });
+        }
+        self.batches.back_mut().expect("just ensured")
+    }
+
+    /// Bring the ledger up to `updates`, adding to `rows` what the clients are told of them.
+    fn account_all(&mut self, updates: Vec<Pending>, rows: &mut Vec<RowOp>) {
+        for Pending { delta, holders } in updates {
+            let (key, image) = match &delta.op {
+                DataFrameOperation::Add(key, row) => (key, Some(row)),
+                DataFrameOperation::Delete(key, _) => (key, None),
+            };
+            let holders: IdSet<(SubId, QueryPart)> = holders
+                .into_iter()
+                .filter(|(sub, _)| self.subs.contains(sub))
+                .filter(|(sub, part)| {
+                    !self
+                        .hidden
+                        .get(sub)
+                        .is_some_and(|hidden| hidden.contains(part))
+                })
+                .collect();
+            if let Some(op) = account(&mut self.rows, &delta.table, key, image, holders) {
+                rows.push(op);
+            }
         }
     }
 
@@ -525,6 +631,99 @@ impl Group {
     }
 }
 
+/// What a group is told as one from a commit of its own mutations on, up to the next one.
+///
+/// - `at`: where the commit's writes are.
+/// - `lmids`, `results`: the mutations it settles and their results.
+/// - `rows`, `got`: the deltas, and the queries complete, that go with it.
+/// - `thinned`: how many `rows` were left when they were last thinned.
+/// - `waits`: the reads its own rows still wait on, each since when.
+/// - `reads`: every read out whose rows belong in it, `waits` included.
+/// - `heard`: when the commit was heard, `since` when the feed decoded it;
+///   `waited`: whether it ever had a read to wait on.
+struct Batch {
+    at: Lsn,
+    lmids: HashMap<String, i64>,
+    results: Vec<Json>,
+    rows: Vec<Pending>,
+    thinned: usize,
+    got: Vec<String>,
+    waits: IdMap<FetchId, Instant>,
+    reads: IdSet<FetchId>,
+    heard: Instant,
+    since: Option<Instant>,
+    waited: bool,
+}
+
+/// The row a delta is about.
+fn row_of(delta: &Delta) -> (&TableName, &DataFrameKey) {
+    match &delta.op {
+        DataFrameOperation::Add(key, _) | DataFrameOperation::Delete(key, _) => (&delta.table, key),
+    }
+}
+
+/// `batch` of group `group_id` is gone: no read still out has rows for it.
+fn forget_reads(read_groups: &mut IdMap<FetchId, HashSet<String>>, group_id: &str, batch: &Batch) {
+    for id in &batch.reads {
+        if let Some(groups) = read_groups.get_mut(id) {
+            groups.remove(group_id);
+            if groups.is_empty() {
+                read_groups.remove(id);
+            }
+        }
+    }
+}
+
+/// `rows` without what later ones make up for, so a long wait costs what its rows do and not every change of them: of each row, every holder's last change and the last image stay.
+fn thin(rows: Vec<Pending>) -> Vec<Pending> {
+    type Later = (bool, IdSet<(SubId, QueryPart)>);
+    let mut later: IdMap<(TableName, DataFrameKey), Later> = IdMap::default();
+    let mut kept: Vec<Pending> = Vec::new();
+    for mut row in rows.into_iter().rev() {
+        let (table, key) = row_of(&row.delta);
+        let (imaged, holders) = later.entry((table.clone(), key.clone())).or_default();
+        if *imaged || matches!(row.delta.op, DataFrameOperation::Delete(..)) {
+            row.holders.retain(|holder| !holders.contains(holder));
+        } else {
+            *imaged = true;
+        }
+        if !row.holders.is_empty() {
+            holders.extend(row.holders.iter().copied());
+            kept.push(row);
+        }
+    }
+    kept.reverse();
+    kept
+}
+
+impl Batch {
+    /// Where the next delta goes: its rows, thinned each time they have doubled.
+    fn queue(&mut self) -> &mut Vec<Pending> {
+        if self.rows.len() > self.thinned * 2 + 1024 {
+            self.rows = thin(std::mem::take(&mut self.rows));
+            self.thinned = self.rows.len();
+        }
+        &mut self.rows
+    }
+
+    /// Take in `later`, the batch after this one: the two are told as one.
+    fn absorb(&mut self, later: Batch) {
+        self.lmids.extend(later.lmids);
+        self.results.extend(later.results);
+        self.rows.extend(later.rows);
+        self.got.extend(later.got);
+        self.waits.extend(later.waits);
+        self.reads.extend(later.reads);
+        self.since = self.since.into_iter().chain(later.since).min();
+        self.waited |= later.waited;
+    }
+
+    /// Whether any of `reads` belongs here.
+    fn has(&self, reads: &[FetchId]) -> bool {
+        reads.iter().any(|id| self.reads.contains(id))
+    }
+}
+
 /// One group thread's state.
 ///
 /// - `shard`: this thread's index among the group threads; every
@@ -532,7 +731,6 @@ impl Group {
 /// - `by_sub`: the group and query hash of every subscription this thread
 ///   owns: the engine side names subscriptions, and this is where a
 ///   subscription finds its client group.
-/// - `pending`: the deltas waiting for each group's next poke.
 /// - `stats`: where the flushes and the pokes are timed; `oldest` is when
 ///   the feed decoded the oldest transaction applied since the last flush,
 ///   the start of the clock every poke of the next flush carries.
@@ -554,12 +752,15 @@ pub struct Groups {
     by_sub: HashMap<SubId, (String, String)>,
     /// Registrations in flight, by the token they were sent with.
     awaiting: HashMap<u64, (String, String)>,
-    pending: HashMap<String, Vec<Pending>>,
-    lmid_changes: HashMap<String, HashMap<String, i64>>,
-    /// The `mutationsPatch` entries each group heard since the last flush.
-    result_changes: HashMap<String, Vec<Json>>,
     /// Groups with something to hear at the next flush.
     dirty: HashSet<String>,
+    /// The groups with a batch each open read belongs in.
+    read_groups: IdMap<FetchId, HashSet<String>>,
+    /// No batch has waited too long on a read before this; `None` when none waits.
+    stuck_at: Option<Instant>,
+    /// Since when storage reads have been failing, and for how long they did before that: neither counts in a wait ([`Groups::clock`]).
+    failing: Option<Instant>,
+    failed_for: Duration,
     clients_table: TableName,
     mutations_table: TableName,
     next_poke: u64,
@@ -600,10 +801,11 @@ pub async fn run(
         groups: HashMap::new(),
         by_sub: HashMap::new(),
         awaiting: HashMap::new(),
-        pending: HashMap::new(),
-        lmid_changes: HashMap::new(),
-        result_changes: HashMap::new(),
         dirty: HashSet::new(),
+        read_groups: IdMap::default(),
+        stuck_at: None,
+        failing: None,
+        failed_for: Duration::ZERO,
         next_poke: 1,
         next_generation: 0,
     };
@@ -615,7 +817,11 @@ pub async fn run(
     let mut taken_requests = Vec::with_capacity(256);
     let mut taken_events = Vec::with_capacity(1024);
     loop {
+        let deadline = core.hold_deadline();
         tokio::select! {
+            _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
+                core.drop_stuck();
+            }
             taken = requests_rx.recv_many(&mut taken_requests, 256) => {
                 core.stats.set_groups_inbox(shard, requests_rx.len() as u64);
                 if taken == 0 {
@@ -702,11 +908,28 @@ impl Groups {
                 reads,
             } => {
                 self.registered(token, sub, reads);
-                self.absorb(updates);
+                self.absorb(updates, &HashMap::new());
             }
-            Event::Landed { updates } => self.absorb(updates),
+            Event::Landed {
+                updates,
+                closed,
+                opened,
+                touched,
+                seen,
+            } => {
+                let places = self.land(closed, &updates, &opened, &touched, seen);
+                self.absorb(updates, &places);
+            }
             Event::Refused { sub, reason } => self.refused(sub, &reason),
             Event::Capped { sub } => self.capped(sub),
+            Event::Failing(true) => {
+                self.failing.get_or_insert_with(Instant::now);
+            }
+            Event::Failing(false) => {
+                if let Some(since) = self.failing.take() {
+                    self.failed_for += since.elapsed();
+                }
+            }
             Event::Heavy { sub, table, rows } => self.heavy(sub, table.as_str(), rows),
             Event::Hydrated(subs) => {
                 for sub in subs {
@@ -737,8 +960,13 @@ impl Groups {
                             kind = if state.cold { "cold" } else { "warm" },
                             ms = format!("{:.1}", elapsed.as_secs_f64() * 1000.0)
                         );
-                        group.queued_got.push(json!({"op": "put", "hash": hash}));
-                        self.dirty.insert(group_id);
+                        match group.batches.back_mut() {
+                            Some(batch) => batch.got.push(hash),
+                            None => {
+                                group.queued_got.push(json!({"op": "put", "hash": hash}));
+                                self.dirty.insert(group_id);
+                            }
+                        }
                     }
                 }
             }
@@ -749,8 +977,10 @@ impl Groups {
                 watched,
                 received,
                 routed,
+                at,
+                opened,
+                touched,
             } => {
-                self.absorb(updates);
                 self.stats.engine_to_groups.record(routed.elapsed());
                 self.oldest = Some(match self.oldest {
                     Some(oldest) => oldest.min(received),
@@ -758,11 +988,13 @@ impl Groups {
                 });
                 for write in &watched {
                     if write.table() == &self.clients_table {
-                        self.note_lmid(write);
+                        self.note_lmid(write, at);
                     } else if write.table() == &self.mutations_table {
-                        self.note_result(write);
+                        self.note_result(write, at);
                     }
                 }
+                self.lean(at, &opened, &touched);
+                self.absorb(updates, &HashMap::new());
                 self.serve_when_covered(position, floor);
             }
         }
@@ -771,7 +1003,9 @@ impl Groups {
     /// Keep one step's deltas for their groups' next pokes: each delta is
     /// resolved to the groups owning its subscriptions and shared between
     /// them, with the subscriptions and parts of each group it applies to.
-    fn absorb(&mut self, updates: Vec<Delta>) {
+    /// A group with batches keeps them in the one `places` names, else in
+    /// its last.
+    fn absorb(&mut self, updates: Vec<Delta>, places: &HashMap<String, usize>) {
         for delta in updates {
             let delta = Rc::new(delta);
             for audience in &delta.audiences {
@@ -779,11 +1013,22 @@ impl Groups {
                     let Some((group_id, _)) = self.by_sub.get(&sub) else {
                         continue;
                     };
-                    if !self.pending.contains_key(group_id.as_str()) {
-                        self.pending.insert(group_id.clone(), Vec::new());
-                    }
-                    let Some(queue) = self.pending.get_mut(group_id.as_str()) else {
+                    let Some(group) = self.groups.get_mut(group_id.as_str()) else {
                         continue;
+                    };
+                    let last = group.batches.len().wrapping_sub(1);
+                    let place = match places.is_empty() {
+                        true => last,
+                        false => places.get(group_id.as_str()).copied().unwrap_or(last),
+                    };
+                    let queue = match group.batches.get_mut(place) {
+                        Some(batch) => batch.queue(),
+                        None => {
+                            if group.pending.is_empty() {
+                                self.dirty.insert(group_id.clone());
+                            }
+                            &mut group.pending
+                        }
                     };
                     match queue.last_mut() {
                         Some(last) if Rc::ptr_eq(&last.delta, &delta) => {
@@ -793,9 +1038,6 @@ impl Groups {
                             delta: delta.clone(),
                             holders: vec![(sub, audience.part)],
                         }),
-                    }
-                    if !self.dirty.contains(group_id.as_str()) {
-                        self.dirty.insert(group_id.clone());
                     }
                 }
             }
@@ -897,8 +1139,14 @@ impl Groups {
         }
         self.next_generation += 1;
         let generation = self.next_generation;
+        let now = self.clock();
         let group = self.groups.get_mut(group_id).expect("just ensured");
+        let waiting = group.take_results(results);
         for (client, lmid) in lmids {
+            // The batch that waits tells it, after its rows.
+            if group.awaits(&client) {
+                continue;
+            }
             let known = group.lmids.entry(client.clone()).or_insert(0);
             if lmid > *known {
                 *known = lmid;
@@ -907,11 +1155,8 @@ impl Groups {
         for (client, lmid) in &group.lmids {
             group.queued_lmids.insert(client.clone(), *lmid);
         }
-        let waiting: Vec<Json> = results
-            .into_iter()
-            .map(|waiting| protocol::result_put(&waiting.client, waiting.id, waiting.result))
-            .collect();
-        group.queued_results.extend(waiting.iter().cloned());
+        // Before what the feed told, which may be a result's removal.
+        group.queued_results.splice(0..0, waiting.iter().cloned());
         if !group.queued_lmids.is_empty() || !group.queued_results.is_empty() {
             self.dirty.insert(group_id.to_owned());
         }
@@ -948,10 +1193,13 @@ impl Groups {
                 self.stats
                     .connects_from_state
                     .fetch_add(1, Ordering::Relaxed);
+                // A query whose rows are still in a batch is told complete with them.
+                let later: HashSet<&String> =
+                    group.batches.iter().flat_map(|batch| &batch.got).collect();
                 let got: Vec<Json> = group
                     .queries
                     .iter()
-                    .filter(|(_, state)| state.got)
+                    .filter(|(hash, state)| state.got && !later.contains(hash))
                     .map(|(hash, _)| json!({"op": "put", "hash": hash}))
                     .collect();
                 let images: Vec<(&TableName, DataFrameRow)> = group
@@ -1001,6 +1249,18 @@ impl Groups {
                 });
             }
         }
+        if let Some(alone) = group.alone.take() {
+            // The time nobody was connected does not count in a wait.
+            let waits = group
+                .batches
+                .iter_mut()
+                .flat_map(|batch| batch.waits.values_mut());
+            for since in waits {
+                *since += now.saturating_duration_since(alone.max(*since));
+                let stuck_at = *since + self.config.ack_hold_limit;
+                self.stuck_at = Some(self.stuck_at.map_or(stuck_at, |at| at.min(stuck_at)));
+            }
+        }
         if group.sockets.insert(wsid, socket).is_none() {
             self.stats.clients.fetch_add(1, Ordering::Relaxed);
         }
@@ -1021,8 +1281,10 @@ impl Groups {
         if group.sockets.is_empty() {
             self.next_generation += 1;
             let generation = self.next_generation;
+            let now = self.clock();
             let group = self.groups.get_mut(group_id).expect("just had it");
             group.generation = generation;
+            group.alone = Some(now);
             let requests = self.requests.clone();
             let ttl = self.config.group_ttl;
             let group_id = group_id.to_owned();
@@ -1063,9 +1325,192 @@ impl Groups {
             for sub in &group.subs {
                 self.by_sub.remove(sub);
             }
-            self.pending.remove(group_id);
-            self.lmid_changes.remove(group_id);
+            for batch in &group.batches {
+                forget_reads(&mut self.read_groups, group_id, batch);
+            }
             self.dirty.remove(group_id);
+        }
+    }
+
+    /// The reads `named` lists for each group that has a batch.
+    fn by_group(&self, named: &[Opened]) -> HashMap<String, Vec<FetchId>> {
+        let mut found: HashMap<String, Vec<FetchId>> = HashMap::new();
+        for (id, subs) in named {
+            for sub in subs {
+                let Some((group_id, _)) = self.by_sub.get(sub) else {
+                    continue;
+                };
+                if self
+                    .groups
+                    .get(group_id)
+                    .is_none_or(|group| group.batches.is_empty())
+                {
+                    continue;
+                }
+                let reads = found.entry(group_id.clone()).or_default();
+                if reads.last() != Some(id) {
+                    reads.push(*id);
+                }
+            }
+        }
+        found
+    }
+
+    /// The commit `at` leans on these reads: they belong in its groups' last batch, which waits on them when it is the commit's own; an earlier batch that has one of them is told with the last.
+    fn lean(&mut self, at: Lsn, opened: &[Opened], touched: &[Opened]) {
+        let mut leaning = self.by_group(opened);
+        for (group_id, reads) in self.by_group(touched) {
+            leaning.entry(group_id).or_default().extend(reads);
+        }
+        for (group_id, reads) in leaning {
+            let Some(group) = self.groups.get_mut(&group_id) else {
+                continue;
+            };
+            let last = group.batches.len() - 1;
+            let own = group.batches[last].at == at;
+            let first = group.batches.iter().position(|batch| batch.has(&reads));
+            let place = first.unwrap_or(last);
+            group.merge(place, last);
+            self.assign(&group_id, place, &reads, own);
+        }
+    }
+
+    /// Put `reads` in the batch at `place` of a group, waiting on them when `waits`.
+    fn assign(&mut self, group_id: &str, place: usize, reads: &[FetchId], waits: bool) {
+        let now = self.clock();
+        let Some(batch) = self
+            .groups
+            .get_mut(group_id)
+            .and_then(|group| group.batches.get_mut(place))
+        else {
+            return;
+        };
+        for id in reads {
+            if batch.reads.insert(*id) {
+                self.read_groups
+                    .entry(*id)
+                    .or_default()
+                    .insert(group_id.to_owned());
+            }
+            if waits {
+                batch.waits.entry(*id).or_insert(now);
+                batch.waited = true;
+                self.stuck_at
+                    .get_or_insert(now + self.config.ack_hold_limit);
+            }
+        }
+    }
+
+    /// A read landed: where each group with batches keeps its rows. They belong with the batch that has the read, or has another read of a query it landed into; batches it cannot be told apart from, up to the last whose commit wrote a row it brought (`seen`) or that already tells of one, are merged. What waited on it waits on what it `opened`.
+    fn land(
+        &mut self,
+        closed: Option<FetchId>,
+        updates: &[Delta],
+        opened: &[Opened],
+        touched: &[Opened],
+        seen: Lsn,
+    ) -> HashMap<String, usize> {
+        let mut places = HashMap::new();
+        let Some(closed) = closed else {
+            return places;
+        };
+        let mut opened = self.by_group(opened);
+        let mut touched = self.by_group(touched);
+        let mut concerned: Vec<String> = self
+            .read_groups
+            .remove(&closed)
+            .into_iter()
+            .flatten()
+            .collect();
+        concerned.extend(touched.keys().cloned());
+        concerned.sort_unstable();
+        concerned.dedup();
+        let mut brought: HashSet<(&TableName, &DataFrameKey)> = HashSet::new();
+        for group_id in concerned {
+            let Some(group) = self.groups.get_mut(&group_id) else {
+                continue;
+            };
+            let mut reads = touched.remove(&group_id).unwrap_or_default();
+            reads.push(closed);
+            let Some(first) = group.batches.iter().position(|batch| batch.has(&reads)) else {
+                continue;
+            };
+            if first + 1 < group.batches.len() && brought.is_empty() {
+                brought.extend(updates.iter().map(row_of));
+            }
+            // A row is told in the order it changed, or a client could lose it for good.
+            let last = group
+                .batches
+                .iter()
+                .rposition(|batch| {
+                    batch.has(&reads)
+                        || batch.at <= seen
+                        || batch
+                            .rows
+                            .iter()
+                            .any(|row| brought.contains(&row_of(&row.delta)))
+                })
+                .map_or(first, |last| last.max(first));
+            group.merge(first, last);
+            let batch = &mut group.batches[first];
+            let waited = batch.waits.remove(&closed).is_some();
+            batch.reads.remove(&closed);
+            reads.pop();
+            self.assign(&group_id, first, &reads, false);
+            let next = opened.remove(&group_id).unwrap_or_default();
+            self.assign(&group_id, first, &next, waited);
+            if self.groups[&group_id].ready() {
+                self.dirty.insert(group_id.clone());
+            }
+            places.insert(group_id, first);
+        }
+        places
+    }
+
+    /// The time waits are measured by: it stands still while storage reads fail.
+    fn clock(&self) -> Instant {
+        self.failing.unwrap_or_else(Instant::now) - self.failed_for
+    }
+
+    /// When a batch may have waited too long on one read; never while they all fail.
+    fn hold_deadline(&self) -> Option<tokio::time::Instant> {
+        let stuck_at = self.stuck_at.filter(|_| self.failing.is_none())?;
+        Some(tokio::time::Instant::from_std(stuck_at + self.failed_for))
+    }
+
+    /// Drop every group with a batch waiting past the limit on one read, closing its connections, so its clients start over rather than see an ack before its rows; then note when to look again. A group nobody is connected to is left to its grace period.
+    fn drop_stuck(&mut self) {
+        let limit = self.config.ack_hold_limit;
+        let now = self.clock();
+        let mut stuck: Vec<String> = Vec::new();
+        let mut oldest: Option<Instant> = None;
+        for (group_id, group) in &self.groups {
+            if group.sockets.is_empty() {
+                continue;
+            }
+            let waits = group.batches.iter().flat_map(|batch| batch.waits.values());
+            let Some(since) = waits.min().copied() else {
+                continue;
+            };
+            if now.duration_since(since) >= limit {
+                stuck.push(group_id.clone());
+            } else {
+                oldest = Some(oldest.map_or(since, |oldest| oldest.min(since)));
+            }
+        }
+        self.stuck_at = oldest.map(|since| since + limit);
+        for group_id in stuck {
+            if let Some(group) = self.groups.get(&group_id) {
+                for socket in group.sockets.values() {
+                    let _ = socket.sink.send(Outbound::Close);
+                }
+            }
+            log_warn!(
+                "client group {group_id} dropped: a mutation ack waited {} ms for a read of its rows",
+                limit.as_millis()
+            );
+            self.stats.ack_hold_drops.fetch_add(1, Ordering::Relaxed);
+            self.drop_group(&group_id);
         }
     }
 
@@ -1434,9 +1879,9 @@ impl Groups {
         log_debug!("group {group_id}: query {hash} unregistered ({})", sub.0);
     }
 
-    /// A write to the mutation-id table: remember the change for the
-    /// group's next poke.
-    fn note_lmid(&mut self, write: &WriteQuery) {
+    /// A write to the mutation-id table, committed `at`: it goes with the
+    /// commit's batch of its group, when the group is this thread's.
+    fn note_lmid(&mut self, write: &WriteQuery, at: Lsn) {
         let Some(image) = write.new_row_image() else {
             return;
         };
@@ -1453,16 +1898,16 @@ impl Groups {
             _ => return,
         };
         self.stats.lmid_seen(&client, lmid);
-        self.dirty.insert(group.clone());
-        self.lmid_changes
-            .entry(group)
-            .or_default()
-            .insert(client, lmid);
+        let since = self.oldest;
+        if let Some(owned) = self.groups.get_mut(&group) {
+            owned.batch_at(at, since).lmids.insert(client, lmid);
+            self.dirty.insert(group);
+        }
     }
 
     /// A write to the mutation-result table: the result recorded for, or
-    /// cleaned up from, a client's mutation, for the group's next poke.
-    fn note_result(&mut self, write: &WriteQuery) {
+    /// cleaned up from, a client's mutation, going as [`Groups::note_lmid`]'s id does.
+    fn note_result(&mut self, write: &WriteQuery, at: Lsn) {
         let Some((group, entry)) = result_entry(write) else {
             log_warn!(
                 "a write to {} names no group, client and mutation, or a result that is not JSON; passed over",
@@ -1470,16 +1915,17 @@ impl Groups {
             );
             return;
         };
-        self.dirty.insert(group.clone());
-        self.result_changes.entry(group).or_default().push(entry);
+        let since = self.oldest;
+        if let Some(owned) = self.groups.get_mut(&group) {
+            owned.batch_at(at, since).results.push(entry);
+            self.dirty.insert(group);
+        }
     }
 
     /// Turn everything accumulated into one poke per group that has
     /// anything to hear, every row serialized once for all of them and
     /// for every later flush (the bytes stay on the row's image).
     fn flush(&mut self) {
-        let groups = &self.groups;
-        self.pending.retain(|group, _| groups.contains_key(group));
         if self.dirty.is_empty() {
             self.oldest = None;
             return;
@@ -1501,44 +1947,44 @@ impl Groups {
     /// waiting, coalesced, and stands still: no frames, no new version,
     /// so the client that returns with the group's cookie is owed exactly
     /// what waits here.
-    fn poke(&mut self, group_id: &str, since: Option<Instant>) {
-        let lmid_changes = self.lmid_changes.remove(group_id).unwrap_or_default();
-        let result_changes = self.result_changes.remove(group_id).unwrap_or_default();
+    fn poke(&mut self, group_id: &str, mut since: Option<Instant>) {
         let Some(group) = self.groups.get_mut(group_id) else {
             return;
         };
-        self.stats
-            .mutation_results
-            .fetch_add(result_changes.len() as u64, Ordering::Relaxed);
-        let updates = self.pending.remove(group_id).unwrap_or_default();
         let mut rows: Vec<RowOp> = std::mem::take(&mut group.queued_rows);
-        for Pending { delta, holders } in updates {
-            let (key, image) = match &delta.op {
-                DataFrameOperation::Add(key, row) => (key, Some(row)),
-                DataFrameOperation::Delete(key, _) => (key, None),
+        let updates = std::mem::take(&mut group.pending);
+        group.account_all(updates, &mut rows);
+        while group.ready() {
+            let Some(mut batch) = group.batches.pop_front() else {
+                break;
             };
-            let holders: IdSet<(SubId, QueryPart)> = holders
-                .into_iter()
-                .filter(|(sub, _)| group.subs.contains(sub))
-                .filter(|(sub, part)| {
-                    !group
-                        .hidden
-                        .get(sub)
-                        .is_some_and(|hidden| hidden.contains(part))
-                })
-                .collect();
-            if let Some(op) = account(&mut group.rows, &delta.table, key, image, holders) {
-                rows.push(op);
+            let later = &group.batches;
+            batch
+                .reads
+                .retain(|id| !later.iter().any(|other| other.reads.contains(id)));
+            forget_reads(&mut self.read_groups, group_id, &batch);
+            group.account_all(batch.rows, &mut rows);
+            if batch.waited {
+                self.stats.ack_hold.record(batch.heard.elapsed());
             }
-        }
-        for (client, lmid) in lmid_changes {
-            let known = group.lmids.entry(client.clone()).or_insert(0);
-            if lmid >= *known {
-                *known = lmid;
-                group.queued_lmids.insert(client, lmid);
+            since = since.into_iter().chain(batch.since).min();
+            for hash in batch.got {
+                if group.queries.get(&hash).is_some_and(|state| state.got) {
+                    group.queued_got.push(json!({"op": "put", "hash": hash}));
+                }
             }
+            for (client, lmid) in batch.lmids {
+                let known = group.lmids.entry(client.clone()).or_insert(0);
+                if lmid >= *known {
+                    *known = lmid;
+                    group.queued_lmids.insert(client, lmid);
+                }
+            }
+            self.stats
+                .mutation_results
+                .fetch_add(batch.results.len() as u64, Ordering::Relaxed);
+            group.queued_results.extend(batch.results);
         }
-        group.queued_results.extend(result_changes);
         if group.sockets.is_empty() {
             if rows.len() > group.queued_floor * 2 + 64 {
                 rows = coalesce(rows);
@@ -1548,17 +1994,17 @@ impl Groups {
             return;
         }
         group.queued_floor = 0;
+        let lmids = std::mem::take(&mut group.queued_lmids);
         if rows.is_empty()
             && group.queued_got.is_empty()
             && group.queued_desired.is_empty()
-            && group.queued_lmids.is_empty()
+            && lmids.is_empty()
             && group.queued_results.is_empty()
         {
             return;
         }
         let got = std::mem::take(&mut group.queued_got);
         let desired = std::mem::take(&mut group.queued_desired);
-        let lmids = std::mem::take(&mut group.queued_lmids);
         let results = std::mem::take(&mut group.queued_results);
         let rows = coalesce(rows);
         let patches: Vec<Patch<'_>> = rows
@@ -1784,7 +2230,11 @@ fn build_poke(
             frames.push(part_frame(poke_id, head.take(), &[]));
             current_bytes = frame_overhead;
         }
-        current_bytes += if entries.is_empty() { entry.len() } else { entry.len() + 1 };
+        current_bytes += if entries.is_empty() {
+            entry.len()
+        } else {
+            entry.len() + 1
+        };
         entries.push(entry);
     }
     frames.push(part_frame(poke_id, head.take(), &entries));
@@ -1960,6 +2410,8 @@ mod tests {
         commands: mpsc::UnboundedReceiver<Command<MultiTableReadQuery>>,
         /// The user the next connection is opened as.
         user: Option<String>,
+        /// Where the last commit was.
+        at: u64,
     }
 
     /// One fake connection: what its socket was sent.
@@ -2023,10 +2475,11 @@ mod tests {
                 groups: HashMap::new(),
                 by_sub: HashMap::new(),
                 awaiting: HashMap::new(),
-                pending: HashMap::new(),
-                lmid_changes: HashMap::new(),
-                result_changes: HashMap::new(),
                 dirty: HashSet::new(),
+                read_groups: IdMap::default(),
+                stuck_at: None,
+                failing: None,
+                failed_for: Duration::ZERO,
                 next_poke: 1,
                 next_generation: 0,
             };
@@ -2034,6 +2487,7 @@ mod tests {
                 core,
                 commands,
                 user: None,
+                at: 1,
             }
         }
 
@@ -2099,7 +2553,12 @@ mod tests {
         /// group `g`: the write to the clients table, as the feed carries
         /// it.
         fn mutation_recorded(&mut self, client: &str, lmid: i64) {
-            let table = self.core.clients_table.clone();
+            let write = self.lmid_write(client, lmid);
+            self.core.note_lmid(&write, Lsn(self.at));
+        }
+
+        /// The clients-table write recording mutation `lmid` of `client` in group `g`.
+        fn lmid_write(&self, client: &str, lmid: i64) -> WriteQuery {
             let key = DataFrameKey::from(HashMap::from([
                 (ColumnName::from("clientGroupID"), Value::from("g")),
                 (ColumnName::from("clientID"), Value::from(client)),
@@ -2109,12 +2568,82 @@ mod tests {
                 (ColumnName::from("clientID"), Value::from(client)),
                 (ColumnName::from("lastMutationID"), Value::Int(lmid)),
             ]));
-            self.core
-                .note_lmid(&WriteQuery::INSERT(crate::model::InsertQuery {
-                    table,
-                    pkey_value: key,
-                    record,
-                }));
+            WriteQuery::INSERT(crate::model::InsertQuery {
+                table: self.core.clients_table.clone(),
+                pkey_value: key,
+                record,
+            })
+        }
+
+        /// A transaction commits with `updates`, the reads it `opened` and, when given, a mutation ack; the thread flushes.
+        fn commit(&mut self, updates: Vec<Delta>, opened: Vec<Opened>, ack: Option<(&str, i64)>) {
+            self.commit_touching(updates, opened, Vec::new(), ack);
+        }
+
+        /// [`Bench::commit`], changing a query that has the `touched` reads out.
+        fn commit_touching(
+            &mut self,
+            updates: Vec<Delta>,
+            opened: Vec<Opened>,
+            touched: Vec<Opened>,
+            ack: Option<(&str, i64)>,
+        ) {
+            let watched = ack
+                .map(|(client, lmid)| vec![self.lmid_write(client, lmid)])
+                .unwrap_or_default();
+            self.at += 1;
+            self.core.event(Event::Committed {
+                updates,
+                position: Lsn(self.at),
+                floor: Lsn(1),
+                watched,
+                received: Instant::now(),
+                routed: Instant::now(),
+                at: Lsn(self.at),
+                opened,
+                touched,
+            });
+            self.core.flush();
+        }
+
+        /// A read lands with `updates`, closing `closed` and opening `opened`; the thread flushes.
+        fn land(&mut self, updates: Vec<Delta>, closed: u64, opened: Vec<Opened>) {
+            self.land_seen(updates, closed, opened, Vec::new(), 0);
+        }
+
+        /// [`Bench::land`] into a query that has the `touched` reads out, with a row the commit `seen` wrote.
+        fn land_seen(
+            &mut self,
+            updates: Vec<Delta>,
+            closed: u64,
+            opened: Vec<Opened>,
+            touched: Vec<Opened>,
+            seen: u64,
+        ) {
+            self.core.event(Event::Landed {
+                updates,
+                closed: Some(FetchId(closed)),
+                opened,
+                touched,
+                seen: Lsn(seen),
+            });
+            self.core.flush();
+        }
+
+        /// How many batches group `g` has waiting.
+        fn waiting(&self) -> usize {
+            self.core.groups["g"].batches.len()
+        }
+
+        /// Let `time` pass for every wait of group `g`.
+        fn elapse(&mut self, time: Duration) {
+            let group = self.core.groups.get_mut("g").expect("g");
+            group.alone = group.alone.map(|alone| alone - time);
+            for batch in &mut group.batches {
+                for since in batch.waits.values_mut() {
+                    *since -= time;
+                }
+            }
         }
 
         /// The application recorded `result` (JSON text, as the feed carries
@@ -2122,12 +2651,14 @@ mod tests {
         fn result_recorded(&mut self, client: &str, id: i64, result: &str) {
             let table = self.core.mutations_table.clone();
             let (key, record) = result_row("g", client, id, Some(result));
-            self.core
-                .note_result(&WriteQuery::INSERT(crate::model::InsertQuery {
+            self.core.note_result(
+                &WriteQuery::INSERT(crate::model::InsertQuery {
                     table,
                     pkey_value: key,
                     record,
-                }));
+                }),
+                Lsn(self.at),
+            );
         }
 
         /// The application cleaned up the result of mutation `id` of
@@ -2135,11 +2666,13 @@ mod tests {
         fn result_cleaned(&mut self, client: &str, id: i64) {
             let table = self.core.mutations_table.clone();
             let (key, _) = result_row("g", client, id, None);
-            self.core
-                .note_result(&WriteQuery::DELETE(crate::model::DeleteQuery {
+            self.core.note_result(
+                &WriteQuery::DELETE(crate::model::DeleteQuery {
                     table,
                     pkey_value: key,
-                }));
+                }),
+                Lsn(self.at),
+            );
         }
 
         /// The tab desires the query `hash`; the engine side registers it
@@ -2183,7 +2716,13 @@ mod tests {
 
         /// Deltas arrive from the engine side and the thread flushes.
         fn deliver(&mut self, updates: Vec<Delta>) {
-            self.core.event(Event::Landed { updates });
+            self.core.event(Event::Landed {
+                updates,
+                closed: None,
+                opened: Vec::new(),
+                touched: Vec::new(),
+                seen: Lsn(0),
+            });
             self.core.flush();
         }
 
@@ -2593,6 +3132,672 @@ mod tests {
         });
     }
 
+    /// A read opened for subscription 1.
+    fn read(id: u64) -> Vec<Opened> {
+        vec![(FetchId(id), vec![SubId(1)])]
+    }
+
+    #[test]
+    fn an_ack_waits_for_the_reads_its_rows_need() {
+        on_local(|| {
+            let mut bench = Bench::new("262144");
+            let mut tab = bench.connect("t", None).expect("accepted");
+            bench.hydrate(&tab, "q", 1, &[(1, "one")]);
+            tab.pokes();
+
+            bench.commit(vec![put(1, 2, "two")], read(7), Some(("c", 5)));
+            assert!(tab.pokes().is_empty(), "the ack waits for read 7");
+
+            bench.land(vec![put(1, 3, "three")], 7, Vec::new());
+            let heard = tab.pokes();
+            assert_eq!(heard.len(), 1, "{heard:?}");
+            assert_eq!(
+                heard[0].puts,
+                vec![(2, "two".to_owned()), (3, "three".to_owned())]
+            );
+            assert_eq!(heard[0].lmids, vec![("c".to_owned(), 5)]);
+            assert_eq!(bench.waiting(), 0);
+        });
+    }
+
+    #[test]
+    fn an_ack_waits_for_the_reads_a_landing_starts() {
+        on_local(|| {
+            let mut bench = Bench::new("262144");
+            let mut tab = bench.connect("t", None).expect("accepted");
+            bench.hydrate(&tab, "q", 1, &[(1, "one")]);
+            tab.pokes();
+
+            bench.commit(vec![put(1, 2, "two")], read(7), Some(("c", 5)));
+            bench.land(vec![put(1, 3, "three")], 7, read(8));
+            assert!(tab.pokes().is_empty(), "read 8 is still out");
+
+            bench.land(vec![put(1, 4, "four")], 8, Vec::new());
+            let heard = tab.pokes();
+            assert_eq!(heard.len(), 1, "{heard:?}");
+            assert_eq!(heard[0].puts.len(), 3);
+            assert_eq!(heard[0].lmids, vec![("c".to_owned(), 5)]);
+        });
+    }
+
+    #[test]
+    fn a_read_closing_with_no_rows_releases_the_ack() {
+        on_local(|| {
+            let mut bench = Bench::new("262144");
+            let mut tab = bench.connect("t", None).expect("accepted");
+            bench.hydrate(&tab, "q", 1, &[(1, "one")]);
+            tab.pokes();
+
+            bench.commit(vec![put(1, 2, "two")], read(7), Some(("c", 5)));
+            bench.land(Vec::new(), 7, Vec::new());
+            let heard = tab.pokes();
+            assert_eq!(heard.len(), 1, "{heard:?}");
+            assert_eq!(heard[0].puts, vec![(2, "two".to_owned())]);
+            assert_eq!(heard[0].lmids, vec![("c".to_owned(), 5)]);
+        });
+    }
+
+    #[test]
+    fn nothing_waits_without_both_an_ack_and_an_open_read() {
+        on_local(|| {
+            let mut bench = Bench::new("262144");
+            let mut tab = bench.connect("t", None).expect("accepted");
+            bench.hydrate(&tab, "q", 1, &[(1, "one")]);
+            tab.pokes();
+
+            bench.commit(vec![put(1, 2, "two")], Vec::new(), Some(("c", 5)));
+            let heard = tab.pokes();
+            assert_eq!(heard.len(), 1, "an ack with no read out goes at once");
+            assert_eq!(heard[0].lmids, vec![("c".to_owned(), 5)]);
+
+            bench.commit(vec![put(1, 3, "three")], read(7), None);
+            let heard = tab.pokes();
+            assert_eq!(heard.len(), 1, "rows with no ack go at once");
+            assert_eq!(heard[0].puts, vec![(3, "three".to_owned())]);
+            assert_eq!(bench.waiting(), 0);
+        });
+    }
+
+    /// A read opened for subscription 2.
+    fn other_read(id: u64) -> Vec<Opened> {
+        vec![(FetchId(id), vec![SubId(2)])]
+    }
+
+    /// The rows and the mutation ids of the one poke heard since the last look.
+    fn one_poke(tab: &mut Tab) -> (Vec<i64>, Vec<i64>) {
+        let heard = tab.pokes();
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        let mut ids: Vec<i64> = heard[0].puts.iter().map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        (ids, heard[0].lmids.iter().map(|(_, lmid)| *lmid).collect())
+    }
+
+    /// A tab with the queries 1 and 2, its first pokes read.
+    fn two_queries() -> (Bench, Tab) {
+        let mut bench = Bench::new("262144");
+        let mut tab = bench.connect("t", None).expect("accepted");
+        bench.hydrate(&tab, "q1", 1, &[(1, "one")]);
+        bench.hydrate(&tab, "q2", 2, &[]);
+        tab.pokes();
+        (bench, tab)
+    }
+
+    #[test]
+    fn overlapping_mutations_go_out_one_by_one_and_whole() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            bench.commit(vec![put(2, 60, "6")], other_read(8), Some(("c", 6)));
+            assert!(tab.pokes().is_empty());
+
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            assert_eq!(
+                one_poke(&mut tab),
+                (vec![50, 51], vec![5]),
+                "ack 5 goes with its rows and none of 6's"
+            );
+            bench.land(vec![put(2, 61, "6")], 8, Vec::new());
+            assert_eq!(one_poke(&mut tab), (vec![60, 61], vec![6]));
+            assert!(bench.core.read_groups.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_later_mutation_ready_first_waits_its_turn() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            bench.commit(vec![put(2, 60, "6")], Vec::new(), Some(("c", 6)));
+            assert!(tab.pokes().is_empty(), "ack 6 does not pass ack 5");
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            assert_eq!(one_poke(&mut tab), (vec![50, 51, 60], vec![6]));
+        });
+    }
+
+    #[test]
+    fn mutations_of_one_query_being_read_go_out_as_one() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            bench.commit_touching(vec![put(1, 60, "6")], read(8), read(7), Some(("c", 6)));
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            assert!(tab.pokes().is_empty(), "half of 6 is not told");
+            bench.land(vec![put(1, 61, "6")], 8, Vec::new());
+            assert_eq!(one_poke(&mut tab), (vec![50, 51, 60, 61], vec![6]));
+        });
+    }
+
+    #[test]
+    fn a_landed_row_a_later_mutation_wrote_brings_it_along() {
+        on_local(|| {
+            for (seen, alone) in [(2, true), (3, false)] {
+                let (mut bench, mut tab) = two_queries();
+                bench.commit(Vec::new(), read(7), Some(("c", 5)));
+                bench.commit(vec![put(2, 60, "6")], other_read(8), Some(("c", 6)));
+                bench.land_seen(vec![put(1, 51, "5")], 7, Vec::new(), Vec::new(), seen);
+                if alone {
+                    assert_eq!(one_poke(&mut tab), (vec![51], vec![5]));
+                } else {
+                    assert!(tab.pokes().is_empty(), "the row shows 6's write");
+                    bench.land(Vec::new(), 8, Vec::new());
+                    assert_eq!(one_poke(&mut tab), (vec![51, 60], vec![6]));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_landed_row_is_never_told_before_an_older_change_of_it() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(Vec::new(), read(7), Some(("c", 5)));
+            bench.commit(vec![gone(1, 1)], other_read(8), Some(("c", 6)));
+            bench.land(vec![put(1, 1, "back")], 7, Vec::new());
+            assert!(
+                tab.pokes().is_empty(),
+                "6 removed the row, so 5 waits for it"
+            );
+            bench.land(Vec::new(), 8, Vec::new());
+            let heard = tab.pokes();
+            assert_eq!(heard.len(), 1);
+            assert!(heard[0].dels.is_empty(), "{heard:?}");
+            assert_eq!(heard[0].puts, vec![(1, "back".to_owned())]);
+        });
+    }
+
+    #[test]
+    fn a_later_commits_read_does_not_hold_an_ack() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            bench.commit_touching(vec![put(1, 80, "8")], read(8), read(7), None);
+            bench.land_seen(vec![put(1, 51, "5")], 7, Vec::new(), read(8), 0);
+            assert_eq!(one_poke(&mut tab), (vec![50, 51, 80], vec![5]));
+            bench.land(vec![put(1, 81, "8")], 8, Vec::new());
+            assert_eq!(one_poke(&mut tab), (vec![81], vec![]));
+            assert!(bench.core.read_groups.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_query_complete_while_a_batch_waits_is_told_with_its_rows() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(Vec::new(), read(7), Some(("c", 5)));
+            bench.commit(Vec::new(), other_read(8), Some(("c", 6)));
+            bench.hydrate(&tab, "q3", 3, &[(30, "three")]);
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            let heard = tab.pokes();
+            let named = |poke: &Seen| poke.got.iter().any(|got| got.contains("q3"));
+            assert!(
+                heard
+                    .iter()
+                    .all(|poke| !named(poke) || poke.puts.iter().any(|(id, _)| *id == 30)),
+                "{heard:?}"
+            );
+            bench.land(Vec::new(), 8, Vec::new());
+            let heard = tab.pokes();
+            assert_eq!(heard.len(), 1);
+            assert!(named(&heard[0]), "{heard:?}");
+            assert_eq!(heard[0].puts, vec![(30, "three".to_owned())]);
+        });
+    }
+
+    #[test]
+    fn overlapping_reads_that_land_never_drop_the_group() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            let step = bench.core.config.ack_hold_limit * 2 / 3;
+            bench.commit(Vec::new(), read(7), Some(("c", 1)));
+            for id in 8..14 {
+                bench.elapse(step);
+                bench.commit(Vec::new(), read(id), Some(("c", id as i64)));
+                bench.land(vec![put(1, id as i64, "row")], id - 1, Vec::new());
+                bench.core.drop_stuck();
+                assert_eq!(tab.pokes().len(), 1, "each landing tells its ack");
+            }
+            assert!(bench.core.groups.contains_key("g"));
+        });
+    }
+
+    #[test]
+    fn a_connection_during_a_wait_does_not_let_a_later_ack_out_early() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(Vec::new(), read(7), Some(("c", 5)));
+            bench.commit(Vec::new(), other_read(8), Some(("c", 6)));
+            let cookie = bench.cookie();
+            bench
+                .connect_with("u", Some(&cookie), vec![("c".to_owned(), 6)])
+                .expect("current");
+            bench.core.flush();
+            assert!(tab.pokes().is_empty());
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            assert_eq!(one_poke(&mut tab), (vec![51], vec![5]));
+            bench.land(Vec::new(), 8, Vec::new());
+            assert_eq!(one_poke(&mut tab).1, vec![6]);
+        });
+    }
+
+    #[test]
+    fn an_outage_does_not_count_in_a_wait() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            let limit = bench.core.config.ack_hold_limit;
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            bench.elapse(limit / 2);
+
+            // Reads fail for ten times the limit; another mutation comes meanwhile.
+            bench.core.event(Event::Failing(true));
+            assert!(bench.core.hold_deadline().is_none());
+            bench.commit(Vec::new(), other_read(8), Some(("c", 6)));
+            let since = bench.core.failing.as_mut().expect("failing");
+            *since -= limit * 10;
+            let held = bench.core.groups.get_mut("g").expect("g");
+            for wait in held
+                .batches
+                .iter_mut()
+                .flat_map(|batch| batch.waits.values_mut())
+            {
+                *wait -= limit * 10;
+            }
+            bench.core.drop_stuck();
+            bench.core.event(Event::Failing(false));
+            bench.core.drop_stuck();
+            assert!(bench.core.groups.contains_key("g"));
+            let left =
+                bench.core.hold_deadline().expect("still waiting") - tokio::time::Instant::now();
+            assert!(left <= limit / 2 && left > limit / 4, "{left:?} left");
+
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            assert_eq!(one_poke(&mut tab), (vec![50, 51], vec![5]));
+            bench.elapse(limit);
+            bench.core.drop_stuck();
+            assert!(
+                !bench.core.groups.contains_key("g"),
+                "a read stuck on its own still is"
+            );
+        });
+    }
+
+    #[test]
+    fn time_with_no_connection_does_not_count_in_a_wait() {
+        on_local(|| {
+            let (mut bench, _tab) = two_queries();
+            let limit = bench.core.config.ack_hold_limit;
+            let cookie = bench.cookie();
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            bench.elapse(limit / 2);
+            bench.core.disconnect("g", "t");
+            bench.elapse(limit * 2);
+            bench.core.drop_stuck();
+            assert!(bench.core.groups.contains_key("g"));
+            assert!(
+                bench.core.hold_deadline().is_none(),
+                "nothing to look at again"
+            );
+
+            bench.connect("t", Some(&cookie)).expect("resumes");
+            bench.core.flush();
+            bench.elapse(limit / 4);
+            bench.core.drop_stuck();
+            assert!(bench.core.groups.contains_key("g"));
+            let left = bench.core.hold_deadline().expect("watched") - tokio::time::Instant::now();
+            assert!(left <= limit / 4, "{left:?} left");
+
+            // Coming and going does not put it off for ever.
+            bench.core.disconnect("g", "t");
+            bench.connect("t", Some(&cookie)).expect("resumes");
+            bench.elapse(limit / 4);
+            bench.core.drop_stuck();
+            assert!(!bench.core.groups.contains_key("g"));
+        });
+    }
+
+    #[test]
+    fn a_long_wait_keeps_each_row_once() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            for change in 0..20_000 {
+                let id = 60 + change % 10;
+                let update = match change % 7 {
+                    0 => gone(1 + change as u64 % 2, id),
+                    _ => put(1 + change as u64 % 2, id, &format!("v{change}")),
+                };
+                bench.commit(vec![update], Vec::new(), None);
+            }
+            let held = bench.core.groups["g"].batches[0].rows.len();
+            assert!(held < 1200, "{held} rows held for 11");
+            bench.land(Vec::new(), 7, Vec::new());
+            assert_eq!(one_poke(&mut tab).1, vec![5]);
+        });
+    }
+
+    #[test]
+    fn thinned_rows_leave_the_ledger_the_same() {
+        let holders = |bits: usize| -> Vec<(SubId, QueryPart)> {
+            (0..3)
+                .filter(|bit| bits & (1 << bit) != 0)
+                .map(|bit| (SubId(bit as u64 + 1), QueryPart::main()))
+                .collect()
+        };
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n) as usize
+        };
+        for _ in 0..3000 {
+            let mut group = Group::new(None);
+            let mut thinned = Group::new(None);
+            for sub in 1..4 {
+                group.subs.insert(SubId(sub));
+                thinned.subs.insert(SubId(sub));
+            }
+            for _ in 0..2 {
+                let changes: Vec<(Rc<Delta>, _)> = (0..below(12))
+                    .map(|change| {
+                        let id = below(2) as i64;
+                        let delta = match below(3) {
+                            0 => gone(1, id),
+                            _ => put(1, id, &format!("v{change}")),
+                        };
+                        (Rc::new(delta), holders(1 + below(7)))
+                    })
+                    .collect();
+                let pending = || {
+                    changes
+                        .iter()
+                        .map(|(delta, holders)| Pending {
+                            delta: delta.clone(),
+                            holders: holders.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let (mut told, mut told_thin) = (Vec::new(), Vec::new());
+                group.account_all(pending(), &mut told);
+                thinned.account_all(thin(pending()), &mut told_thin);
+                let ledger = |group: &Group| {
+                    let mut rows: Vec<String> = group
+                        .rows
+                        .values()
+                        .flatten()
+                        .map(|(key, held)| {
+                            let mut subs: Vec<u64> =
+                                held.holders.iter().map(|(sub, _)| sub.0).collect();
+                            subs.sort_unstable();
+                            format!("{key:?} {:?} {subs:?}", held.image.get("name"))
+                        })
+                        .collect();
+                    rows.sort();
+                    rows
+                };
+                assert_eq!(ledger(&group), ledger(&thinned));
+            }
+        }
+    }
+
+    #[test]
+    fn a_client_back_during_a_wait_hears_the_ack_with_its_rows() {
+        on_local(|| {
+            let (mut bench, _tab) = two_queries();
+            let cookie = bench.cookie();
+            bench.core.disconnect("g", "t");
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            let table = vec![("c".to_owned(), 5)];
+            let mut back = bench
+                .connect_with("t", Some(&cookie), table)
+                .expect("resumes");
+            bench.core.flush();
+            assert!(
+                back.pokes()
+                    .iter()
+                    .all(|poke| poke.lmids.is_empty() && poke.puts.is_empty())
+            );
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            assert_eq!(one_poke(&mut back), (vec![50, 51], vec![5]));
+        });
+    }
+
+    /// What the results table holds for mutation `id` of client `c`.
+    fn refusal(id: i64) -> MutationResult {
+        MutationResult {
+            client: "c".to_owned(),
+            id,
+            result: json!({"error": "app"}),
+        }
+    }
+
+    #[test]
+    fn a_tab_joining_during_a_wait_hears_only_what_was_told() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(vec![put(1, 40, "4")], Vec::new(), Some(("c", 4)));
+            assert_eq!(one_poke(&mut tab).1, vec![4]);
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            bench.hydrate(&tab, "q3", 3, &[(30, "three")]);
+            tab.pokes();
+
+            // The table is already at 6, which the feed has yet to bring.
+            let table = vec![("c".to_owned(), 6), ("d".to_owned(), 9)];
+            let mut late = bench
+                .connect_full("u", None, table, vec![refusal(4), refusal(5), refusal(6)])
+                .expect("accepted");
+            bench.core.flush();
+            let heard = late.pokes();
+            let ids = vec![("c".to_owned(), 4), ("d".to_owned(), 9)];
+            for poke in &heard {
+                assert_eq!(poke.lmids, ids, "{heard:?}");
+                assert_eq!(
+                    poke.results,
+                    vec![protocol::result_put("c", 4, json!({"error": "app"}))]
+                );
+                assert!(!poke.got.contains(&"q3".to_owned()), "{heard:?}");
+            }
+            assert!(heard[0].puts.contains(&(40, "4".to_owned())));
+            assert_eq!(bench.core.groups["g"].lmids["c"], 4, "a pull says the same");
+
+            tab.pokes();
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            let heard = late.pokes();
+            assert_eq!(heard, tab.pokes());
+            assert_eq!(heard.len(), 1);
+            assert_eq!(
+                heard[0].puts.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                vec![30, 50, 51]
+            );
+            assert_eq!(heard[0].got, vec!["q3"]);
+            assert_eq!(heard[0].lmids, vec![("c".to_owned(), 5)]);
+            assert_eq!(
+                heard[0].results,
+                vec![protocol::result_put("c", 5, json!({"error": "app"}))]
+            );
+        });
+    }
+
+    #[test]
+    fn a_tab_behind_that_returns_during_a_wait_hears_only_what_was_told() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            let behind = bench.cookie();
+            bench.commit(vec![put(1, 40, "4")], Vec::new(), Some(("c", 4)));
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            let mut back = bench
+                .connect_full(
+                    "u",
+                    Some(&behind),
+                    vec![("c".to_owned(), 5)],
+                    vec![refusal(5)],
+                )
+                .expect("the log reaches back");
+            bench.core.flush();
+            let heard = back.pokes();
+            assert!(!heard.is_empty());
+            for poke in &heard {
+                assert_eq!(poke.lmids, vec![("c".to_owned(), 4)], "{heard:?}");
+                assert!(poke.results.is_empty(), "{heard:?}");
+            }
+            tab.pokes();
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            assert_eq!(one_poke(&mut back), (vec![50, 51], vec![5]));
+        });
+    }
+
+    #[test]
+    fn a_result_read_during_a_wait_does_not_undo_its_removal() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(Vec::new(), read(7), Some(("c", 5)));
+            bench.result_cleaned("c", 5);
+            bench
+                .connect_full(
+                    "u",
+                    Some(&bench.cookie()),
+                    vec![("c".to_owned(), 5)],
+                    vec![refusal(5)],
+                )
+                .expect("current");
+            bench.core.flush();
+            assert!(tab.pokes().iter().all(|poke| poke.results.is_empty()));
+            bench.land(Vec::new(), 7, Vec::new());
+            let heard = tab.pokes();
+            assert_eq!(heard[0].results.last(), Some(&protocol::result_del("c", 5)));
+        });
+    }
+
+    #[test]
+    fn a_result_read_late_does_not_undo_a_removal_that_waits_for_a_connection() {
+        on_local(|| {
+            let (mut bench, _tab) = two_queries();
+            let cookie = bench.cookie();
+            bench.core.disconnect("g", "t");
+            bench.commit(Vec::new(), Vec::new(), Some(("c", 5)));
+            bench.result_cleaned("c", 5);
+            bench.core.flush();
+            let table = vec![("c".to_owned(), 5)];
+            let mut back = bench
+                .connect_full("t", Some(&cookie), table, vec![refusal(5)])
+                .expect("resumes");
+            bench.core.flush();
+            let heard = back.pokes();
+            assert_eq!(
+                heard.last().expect("a poke").results.last(),
+                Some(&protocol::result_del("c", 5))
+            );
+        });
+    }
+
+    #[test]
+    fn a_batch_told_keeps_the_read_a_later_one_waits_on() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(Vec::new(), read(7), Some(("c", 5)));
+            bench.commit(Vec::new(), read(9), None);
+            bench.commit(Vec::new(), other_read(8), Some(("c", 6)));
+            // What read 9 led to joins read 8, which the later ack waits on.
+            bench.land(Vec::new(), 9, read(8));
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            assert_eq!(one_poke(&mut tab), (vec![51], vec![5]));
+            bench.land(vec![put(2, 61, "6")], 8, Vec::new());
+            assert_eq!(one_poke(&mut tab), (vec![61], vec![6]));
+            assert!(bench.core.read_groups.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_batch_told_leaves_no_read_behind() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            bench.commit_touching(vec![put(1, 80, "8")], read(8), read(7), None);
+            bench.land_seen(vec![put(1, 51, "5")], 7, Vec::new(), read(8), 0);
+            assert_eq!(one_poke(&mut tab).1, vec![5]);
+            assert!(bench.core.read_groups.is_empty());
+        });
+    }
+
+    #[test]
+    fn dropping_many_groups_of_one_read_is_quick() {
+        let mut bench = Bench::new("262144");
+        let mut dropped = |count: usize| {
+            for index in 0..count {
+                let id = format!("g{index}");
+                let mut group = Group::new(None);
+                group.batch_at(Lsn(1), None);
+                bench.core.groups.insert(id.clone(), group);
+                bench.core.assign(&id, 0, &[FetchId(7)], true);
+            }
+            let started = Instant::now();
+            for index in 0..count {
+                bench.core.drop_group(&format!("g{index}"));
+            }
+            assert!(bench.core.read_groups.is_empty());
+            started.elapsed()
+        };
+        let took = dropped(20_000);
+        println!("20000 groups dropped in {took:?}");
+        assert!(took < Duration::from_secs(1), "{took:?}");
+    }
+
+    #[test]
+    fn a_group_held_past_the_limit_is_dropped() {
+        on_local(|| {
+            let (mut bench, mut tab) = two_queries();
+            bench.commit(vec![put(1, 50, "5")], read(7), Some(("c", 5)));
+            assert!(bench.core.hold_deadline().is_some());
+            bench.elapse(bench.core.config.ack_hold_limit / 2);
+            bench.core.drop_stuck();
+            assert!(bench.core.groups.contains_key("g"), "not yet");
+            assert!(bench.core.hold_deadline().is_some());
+            bench.elapse(bench.core.config.ack_hold_limit / 2);
+            bench.core.drop_stuck();
+
+            assert!(!bench.core.groups.contains_key("g"));
+            assert!(bench.core.hold_deadline().is_none());
+            assert_eq!(bench.core.stats.ack_hold_drops.load(Ordering::Relaxed), 1);
+            let mut closed = false;
+            while let Ok(outbound) = tab.frames.try_recv() {
+                assert!(
+                    !matches!(outbound, Outbound::Poke { .. }),
+                    "no ack before its rows"
+                );
+                closed |= matches!(outbound, Outbound::Close);
+            }
+            assert!(closed, "the connection is closed so the client starts over");
+            assert!(bench.core.read_groups.is_empty(), "nothing of it is kept");
+
+            // The group starts over while the old read is still out: its landing is not the new group's.
+            let mut again = bench.connect("t", None).expect("a new group");
+            bench.commit(Vec::new(), Vec::new(), Some(("c", 6)));
+            assert_eq!(one_poke(&mut again).1, vec![6]);
+            bench.land(vec![put(1, 51, "5")], 7, Vec::new());
+            assert!(again.pokes().is_empty());
+            assert!(bench.core.read_groups.is_empty());
+        });
+    }
+
     /// The result of a mutation the application refused goes out in the
     /// same poke as the mutation's id, to every connection of the group
     /// (the client settles its mutations from the results before it counts
@@ -2751,17 +3956,18 @@ mod tests {
             let at = bench.cookie();
             let table = bench.core.mutations_table.clone();
             let (key, record) = result_row("elsewhere", "client-x", 3, Some(r#"{"error":"app"}"#));
-            bench
-                .core
-                .note_result(&WriteQuery::INSERT(crate::model::InsertQuery {
+            bench.core.note_result(
+                &WriteQuery::INSERT(crate::model::InsertQuery {
                     table,
                     pkey_value: key,
                     record,
-                }));
+                }),
+                Lsn(1),
+            );
             bench.core.flush();
             assert!(tab.pokes().is_empty());
             assert_eq!(bench.cookie(), at);
-            assert!(bench.core.result_changes.is_empty());
+            assert_eq!(bench.waiting(), 0);
             assert!(bench.core.dirty.is_empty());
             assert_eq!(bench.core.stats.mutation_results.load(Ordering::Relaxed), 0);
         });
@@ -2780,9 +3986,8 @@ mod tests {
             let at = bench.cookie();
             bench.result_recorded("client-a", 9, "not JSON");
             let table = bench.core.mutations_table.clone();
-            bench
-                .core
-                .note_result(&WriteQuery::INSERT(crate::model::InsertQuery {
+            bench.core.note_result(
+                &WriteQuery::INSERT(crate::model::InsertQuery {
                     table,
                     pkey_value: DataFrameKey::from(HashMap::from([(
                         ColumnName::from("clientID"),
@@ -2792,7 +3997,9 @@ mod tests {
                         ColumnName::from("clientID"),
                         Value::from("client-a"),
                     )])),
-                }));
+                }),
+                Lsn(1),
+            );
             bench.core.flush();
             assert!(tab.pokes().is_empty());
             assert_eq!(bench.cookie(), at);
@@ -3481,10 +4688,11 @@ mod tests {
                 groups: HashMap::new(),
                 by_sub: HashMap::new(),
                 awaiting: HashMap::new(),
-                pending: HashMap::new(),
-                lmid_changes: HashMap::new(),
-                result_changes: HashMap::new(),
                 dirty: HashSet::new(),
+                read_groups: IdMap::default(),
+                stuck_at: None,
+                failing: None,
+                failed_for: Duration::ZERO,
                 next_poke: 1,
                 next_generation: 0,
             };
@@ -4141,10 +5349,11 @@ mod tests {
                     groups: HashMap::new(),
                     by_sub: HashMap::new(),
                     awaiting: HashMap::new(),
-                    pending: HashMap::new(),
-                    lmid_changes: HashMap::new(),
-                    result_changes: HashMap::new(),
                     dirty: HashSet::new(),
+                    read_groups: IdMap::default(),
+                    stuck_at: None,
+                    failing: None,
+                    failed_for: Duration::ZERO,
                     next_poke: 1,
                     next_generation: 0,
                 };
@@ -4257,6 +5466,10 @@ mod tests {
                             Step::Land(groups, updates) => {
                                 core.event(Event::Landed {
                                     updates: updates.clone(),
+                                    closed: None,
+                                    opened: Vec::new(),
+                                    touched: Vec::new(),
+                                    seen: Lsn(0),
                                 });
                                 let started = Instant::now();
                                 core.flush();

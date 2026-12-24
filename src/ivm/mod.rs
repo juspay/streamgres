@@ -126,7 +126,7 @@ mod update;
 mod window;
 
 pub use crate::model::SubId;
-pub use engine::{Engine, Fetch, FetchId, FetchKind, Footprint, SchemaChange, conform};
+pub use engine::{Engine, Fetch, FetchId, FetchKind, Footprint, Leaning, SchemaChange, conform};
 pub use multi::{MultiTableIVM, MultiTableUpdate};
 pub use predicate::{eval_condition, evaluate, evaluate_with};
 pub use stats::IvmStats;
@@ -187,9 +187,9 @@ pub struct SingleTableUpdate {
 ///   whenever it moves (see the `window` module).
 /// - `tables`: one routing index per table — the condition →
 ///   shared-disjunct-counter machinery (see the `index` module).
-/// - `pending`: subscription → how many storage reads it is waiting on,
-///   its own and its twins' (a read serves every subscription of its
-///   query); while nonzero the subscription publishes no admission
+/// - `pending`: subscription → the storage reads it is waiting on, its
+///   own and its twins' (a read serves every subscription of its query);
+///   while there are any the subscription publishes no admission
 ///   boundary and asks for no refill.
 /// - `readers`: read out → the subscriptions it will land into: the one
 ///   that asked and every subscription of its query, joined by twins
@@ -198,6 +198,7 @@ pub struct SingleTableUpdate {
 /// - `rows_out`: the rows being read again by primary key
 ///   ([`FetchKind::Row`]), by table and key: one read per row, which a
 ///   subscription needing the row meanwhile joins instead of asking again.
+/// - `notes`: who leaned on the reads out since the last [`Engine::leaning`]; `None` until someone asks for them.
 /// - `write_epoch`: monotonic write number; disjunct counters are lazily
 ///   invalidated by comparing against it, so no per-write reset sweep is
 ///   needed.
@@ -224,10 +225,11 @@ pub struct SingleTableIVM {
     held: IdMap<SubId, IdSet<RowId>>,
     windows: IdMap<SubId, Window>,
     tables: HashMap<TableName, TableIndex>,
-    pending: IdMap<SubId, u32>,
+    pending: IdMap<SubId, Vec<FetchId>>,
     readers: IdMap<FetchId, Vec<SubId>>,
     requests: Vec<Fetch>,
     rows_out: HashMap<(TableName, DataFrameKey), FetchId>,
+    notes: Option<Notes>,
     write_epoch: u64,
     next_sub: u64,
     next_fetch: u64,
@@ -241,6 +243,18 @@ pub struct SingleTableIVM {
 struct Layout {
     schema: Arc<RowSchema>,
     added: Vec<(ColumnName, Value)>,
+}
+
+/// Who leaned on the reads out.
+///
+/// - `joined`: the subscriptions that joined a read already out, by read.
+/// - `touched`: the ones a write reached while any read was out.
+/// - `landed`: the ones a read landed into while they wait on another.
+#[derive(Default)]
+pub(super) struct Notes {
+    joined: Vec<(FetchId, Vec<SubId>)>,
+    touched: Vec<SubId>,
+    landed: Vec<SubId>,
 }
 
 /// One confirmed impact of a write on a subscription, with the two facts
@@ -279,6 +293,7 @@ impl SingleTableIVM {
             readers: IdMap::default(),
             requests: Vec::new(),
             rows_out: HashMap::new(),
+            notes: None,
             write_epoch: 0,
             next_sub: 0,
             next_fetch: 0,
@@ -306,9 +321,33 @@ impl SingleTableIVM {
         std::mem::take(&mut self.requests)
     }
 
+    /// The storage reads `sub` is waiting on.
+    pub(super) fn reads_of(&self, sub: SubId) -> &[FetchId] {
+        self.pending.get(&sub).map_or(&[], Vec::as_slice)
+    }
+
+    /// Start keeping [`Notes`].
+    pub(super) fn keep_notes(&mut self) {
+        self.notes.get_or_insert_default();
+    }
+
+    /// The notes kept since the last call, or nothing, dropping them, when not `wanted`.
+    pub(super) fn take_notes(&mut self, wanted: bool) -> Notes {
+        match &mut self.notes {
+            Some(notes) if wanted => std::mem::take(notes),
+            Some(notes) => {
+                notes.joined.clear();
+                notes.touched.clear();
+                notes.landed.clear();
+                Notes::default()
+            }
+            None => Notes::default(),
+        }
+    }
+
     /// Whether a storage read `sub` is waiting on is still out.
     pub fn is_pending(&self, sub: SubId) -> bool {
-        self.pending.get(&sub).is_some_and(|count| *count > 0)
+        self.pending.contains_key(&sub)
     }
 
     /// The subscriptions a read out will land into (the one that asked
@@ -370,6 +409,13 @@ impl SingleTableIVM {
         let conformed = row_image.and_then(|image| self.conform(&table, image));
         let row_image = conformed.as_ref().or(row_image);
         let impacts = self.analyze(&table, &key, row_image);
+        if let Some(notes) = &mut self.notes
+            && !self.readers.is_empty()
+        {
+            notes
+                .touched
+                .extend(impacts.iter().map(|impact| impact.sub));
+        }
         if old_data.is_none()
             && !impacts.is_empty()
             && unconformed.is_some_and(|image| image.data.is_partial())
@@ -769,6 +815,36 @@ impl Engine for SingleTableIVM {
     /// [`SingleTableIVM::take_requests`].
     fn requests(&mut self) -> Vec<Fetch> {
         self.take_requests()
+    }
+
+    /// [`SingleTableIVM::keep_notes`].
+    fn note_leaning(&mut self) {
+        self.keep_notes();
+    }
+
+    /// The notes, a subscription at a time.
+    fn leaning(&mut self, told: Option<&[FetchId]>) -> Leaning {
+        let mut notes = self.take_notes(told.is_some());
+        let mut leaning = Leaning {
+            joined: std::mem::take(&mut notes.joined),
+            touched: Vec::new(),
+        };
+        for sub in &notes.landed {
+            if self.refill_due(*sub) {
+                let reads = self.reads_of(*sub).iter();
+                leaning.joined.extend(reads.map(|id| (*id, vec![*sub])));
+            }
+        }
+        notes.touched.append(&mut notes.landed);
+        let touched: IdSet<SubId> = notes.touched.into_iter().collect();
+        for id in told.unwrap_or_default() {
+            let readers = self.readers.get(id).into_iter().flatten().copied();
+            let subs: Vec<SubId> = readers.filter(|sub| touched.contains(sub)).collect();
+            if !subs.is_empty() {
+                leaning.touched.push((*id, subs));
+            }
+        }
+        leaning
     }
 
     /// [`SingleTableIVM::add_column`] for a column added; nothing for a
