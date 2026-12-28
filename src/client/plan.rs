@@ -107,11 +107,13 @@ pub enum Side {
 }
 
 /// The planner's settings: the most rows a whole node may hold (the same
-/// number a storage read may return) and the side that breaks a tie.
+/// number a storage read may return), the side that breaks a tie, and the
+/// most conditions a query's filters may expand to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
     pub limit: u64,
     pub preferred: Side,
+    pub filter_cost: u64,
 }
 
 /// One node of the tree being planned.
@@ -804,7 +806,7 @@ pub async fn plan<S: Storage + ?Sized>(
         query,
         hidden,
         uncursored,
-    } = translated;
+    } = translated.within(policy.filter_cost)?;
     if let Some(outcome) = cache.get(&query) {
         return outcome.map(|query| Translated {
             query,
@@ -998,7 +1000,7 @@ mod tests {
 
     /// The policy with `limit`, preferring `preferred`.
     fn policy(limit: u64, preferred: Side) -> Policy {
-        Policy { limit, preferred }
+        Policy { limit, preferred, filter_cost: 10_000 }
     }
 
     /// A node with inner subs is counted twice, alone (its `EXISTS`
@@ -1468,6 +1470,7 @@ mod tests {
         let sandbox = Policy {
             limit: 100_000,
             preferred: Side::Parent,
+            filter_cost: 10_000,
         };
         let (_, outcome) = drive(
             Planner::new(query, sandbox),
@@ -2060,6 +2063,25 @@ mod tests {
                 estimated.iter().all(|query| !has_cursor(query)),
                 "no estimate sees the cursor"
             );
+        });
+    }
+
+    /// A query whose filters cost too much is refused before the database is asked anything.
+    #[test]
+    fn a_costly_filter_is_refused_before_sizing() {
+        run(async {
+            let mut query = messages_in_channel(50);
+            let limit = Policy { filter_cost: 10, ..policy(100, Side::Child) };
+            let either = |name: &str| {
+                let one = |at| Where::condition(format!("{name}{at}"), ComparisonOperator::EQ, 1);
+                Where::OR((0..20).map(one).collect())
+            };
+            query.query.main_table.filter = Arc::new(Where::AND(vec![either("a"), either("b")]));
+            let cache = PlanCache::new(Duration::from_secs(60), 10);
+            let storage = Counting::new(1);
+            let refused = plan("q", query, limit, &cache, &storage).await.unwrap_err();
+            assert!(refused.contains("801 conditions"), "{refused}");
+            assert_eq!(storage.counts.get(), 0);
         });
     }
 

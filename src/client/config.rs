@@ -148,6 +148,8 @@ pub struct Config {
     /// neither does, and a storage read returning more is refused.
     /// `STREAMGRES_JOIN_LIMIT`, the planner's older name, is still read.
     pub row_limit: u64,
+    /// `STREAMGRES_FILTER_COST_LIMIT`: the most conditions a query's filters may expand to (10000).
+    pub filter_cost: u64,
     /// `STREAMGRES_JOIN_PREFERRED_SIDE`: which side of an INNER join drives
     /// it when reading the node whole and having its subs drive it would
     /// hold the same rows (the plan holding fewer wins otherwise, and a
@@ -290,6 +292,12 @@ impl Config {
                 None => Ok(Duration::from_millis(default)),
             }
         };
+        let positive = |names: &[&str], default: usize, unit: &str| match first(names) {
+            Some(text) => text.parse().ok().filter(|number| *number > 0).ok_or_else(|| {
+                format!("{} must be a positive number{unit}, got `{text}`", names[0])
+            }),
+            None => Ok(default),
+        };
         let dsn = first(&["STREAMGRES_PG_DSN", "ZERO_UPSTREAM_DB"])
             .ok_or("STREAMGRES_PG_DSN (or ZERO_UPSTREAM_DB) must name the database")?;
         let master_dsn = first(&["STREAMGRES_MASTER_PG_DSN"])
@@ -316,20 +324,11 @@ impl Config {
         };
         let forward_cookies = first(&["STREAMGRES_FORWARD_COOKIES", "ZERO_QUERY_FORWARD_COOKIES"])
             .is_none_or(|value| value != "false" && value != "0");
-        let row_limit = match first(&[
-            "STREAMGRES_ROW_LIMIT",
-            "STREAMGRES_READ_ROW_LIMIT",
-            "STREAMGRES_JOIN_LIMIT",
-        ]) {
-            Some(text) => text
-                .parse::<u64>()
-                .ok()
-                .filter(|limit| *limit > 0)
-                .ok_or_else(|| {
-                    format!("STREAMGRES_ROW_LIMIT must be a positive number of rows, got `{text}`")
-                })?,
-            None => 100_000,
-        };
+        let row_limit = positive(
+            &["STREAMGRES_ROW_LIMIT", "STREAMGRES_READ_ROW_LIMIT", "STREAMGRES_JOIN_LIMIT"],
+            100_000,
+            " of rows",
+        )? as u64;
         let join_preferred_side = match first(&["STREAMGRES_JOIN_PREFERRED_SIDE"]).as_deref() {
             None | Some("parent") => Side::Parent,
             Some("child") => Side::Child,
@@ -402,16 +401,7 @@ impl Config {
                 None => 16,
             },
             read_timeout: millis("STREAMGRES_READ_TIMEOUT_MS", 10_000)?,
-            read_threads: match first(&["STREAMGRES_READ_THREADS"]) {
-                Some(text) => text
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|threads| *threads > 0)
-                    .ok_or_else(|| {
-                        format!("STREAMGRES_READ_THREADS must be a positive number, got `{text}`")
-                    })?,
-                None => 2,
-            },
+            read_threads: positive(&["STREAMGRES_READ_THREADS"], 2, "")?,
             pg_keepalive_idle: millis("STREAMGRES_PG_KEEPALIVE_IDLE_MS", 30_000)?,
             pg_keepalive_interval: millis("STREAMGRES_PG_KEEPALIVE_INTERVAL_MS", 10_000)?,
             pg_keepalive_retries: match first(&["STREAMGRES_PG_KEEPALIVE_RETRIES"]) {
@@ -420,16 +410,7 @@ impl Config {
                 })?,
                 None => 3,
             },
-            group_threads: match first(&["STREAMGRES_GROUP_THREADS"]) {
-                Some(text) => text
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|threads| *threads > 0)
-                    .ok_or_else(|| {
-                        format!("STREAMGRES_GROUP_THREADS must be a positive number, got `{text}`")
-                    })?,
-                None => 1,
-            },
+            group_threads: positive(&["STREAMGRES_GROUP_THREADS"], 1, "")?,
             query_url,
             mutate_url,
             revalidate_interval: millis("STREAMGRES_REVALIDATE_INTERVAL_MS", 300_000)?,
@@ -448,18 +429,11 @@ impl Config {
                 })?,
                 None => 256 * 1024,
             },
-            max_message_bytes: match first(&["STREAMGRES_MAX_MESSAGE_BYTES"]) {
-                Some(text) => text
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|bytes| *bytes > 0)
-                    .ok_or_else(|| {
-                        format!(
-                            "STREAMGRES_MAX_MESSAGE_BYTES must be a positive number of bytes, got `{text}`"
-                        )
-                    })?,
-                None => 16 * 1024 * 1024,
-            },
+            max_message_bytes: positive(
+                &["STREAMGRES_MAX_MESSAGE_BYTES"],
+                16 * 1024 * 1024,
+                " of bytes",
+            )?,
             bytes_per_part: match first(&["STREAMGRES_BYTES_PER_PART"]) {
                 Some(text) => text.parse().map_err(|_| {
                     format!("STREAMGRES_BYTES_PER_PART must be a number of bytes, got `{text}`")
@@ -467,6 +441,7 @@ impl Config {
                 None => 750 * 1024,
             },
             row_limit,
+            filter_cost: positive(&["STREAMGRES_FILTER_COST_LIMIT"], 10_000, "")? as u64,
             join_preferred_side,
             plan_ttl: millis("STREAMGRES_PLAN_TTL_MS", 600_000)?,
             plan_cache: match first(&["STREAMGRES_PLAN_CACHE"]) {
@@ -517,6 +492,7 @@ impl Config {
     pub fn policy(&self) -> Policy {
         Policy {
             limit: self.row_limit,
+            filter_cost: self.filter_cost,
             preferred: self.join_preferred_side,
         }
     }
@@ -793,6 +769,15 @@ mod tests {
                 retries: 5,
             }
         );
+    }
+
+    /// The filter cost limit has a default, can be set, and is never zero.
+    #[test]
+    fn the_filter_cost_limit_is_a_positive_number() {
+        assert_eq!(config(&[]).unwrap().policy().filter_cost, 10_000);
+        let set = |value| config(&[("STREAMGRES_FILTER_COST_LIMIT", value)]);
+        assert_eq!(set("500").unwrap().policy().filter_cost, 500);
+        assert!(set("0").unwrap_err().contains("STREAMGRES_FILTER_COST_LIMIT"));
     }
 
     /// Zero disables the message size cap, so it is refused.

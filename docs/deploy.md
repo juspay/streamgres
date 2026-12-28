@@ -308,6 +308,7 @@ depend on what the defaults happen to be:
 | `STREAMGRES_READ_CONNECTIONS` | `32` | `16` | maximum concurrent storage reads; limits how many requests Streamgres can send to PostgreSQL/PgBouncer at once |
 | `STREAMGRES_READ_IDLE_CONNECTIONS` | `16` | `16` | maximum read connections Streamgres keeps idle for reuse; `0` closes them after use. With transaction pooling these are idle PgBouncer client connections, not PostgreSQL backends |
 | `STREAMGRES_ROW_LIMIT` | sized to your data | `100000` | the most rows read into memory at once. A larger read is refused, and the query named in logs and metrics |
+| `STREAMGRES_FILTER_COST_LIMIT` | `10000` | `10000` | the most conditions a query's filters may expand to. Past it, `OR`s on one column become an `IN`; a query still past it, and past ten times the values it was written with, is refused. Both are logged as `costly filters` |
 | `STREAMGRES_PLAN_FILE` | `/var/lib/streamgres/plans.json` | unset | query shapes seen so far, planned again at startup, so the first clients after a restart are fast. Needs a writable volume |
 | `STREAMGRES_LOG_FORMAT` | `json` | `text` | already set in the image |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://<collector>:4318` | unset | push metrics (and optionally logs) over OTLP. See [observability](observability.md) |
@@ -412,7 +413,8 @@ though nothing is wrong.
 ## 9. Known limits
 
 - **Unsupported queries are refused, not run.** This covers `LIKE`/`ILIKE`,
-  `NOT EXISTS`, and any read over `STREAMGRES_ROW_LIMIT`.
+  `NOT EXISTS`, any read over `STREAMGRES_ROW_LIMIT`, and filters over
+  `STREAMGRES_FILTER_COST_LIMIT`.
   Each one is refused by name, in `/stats.refused_queries` and in the
   `query refused` log event. The client sees that one query fail; the rest of
   the app is unaffected.

@@ -340,6 +340,7 @@ mod tests {
         let policy = Policy {
             limit: 1000,
             preferred: super::super::plan::Side::Parent,
+            filter_cost: 10_000,
         };
         let raw = |ast: Json| RawValue::from_string(ast.to_string()).unwrap();
         let shapes = vec![

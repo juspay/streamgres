@@ -59,6 +59,7 @@ fn policy() -> Policy {
     Policy {
         limit: 100_000,
         preferred: Side::Parent,
+        filter_cost: 10_000,
     }
 }
 

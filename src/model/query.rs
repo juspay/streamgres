@@ -6,6 +6,7 @@
 //! (to route writes), neither of which text allows. The SQL parser
 //! (`crate::parser`) produces these types from query text.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::frame::{DataFrameKey, DataFrameRow};
@@ -506,6 +507,14 @@ impl Condition {
             value: value.into(),
         }
     }
+
+    /// How many values the condition holds: a list's length, one otherwise.
+    pub fn values(&self) -> u64 {
+        match &self.value {
+            Value::List(values) => values.len().max(1) as u64,
+            _ => 1,
+        }
+    }
 }
 
 impl Where {
@@ -641,6 +650,61 @@ impl Where {
         }
     }
 
+    /// What [`Where::to_dnf`] would build: disjuncts, values in them, and the most held at any step (the cost).
+    pub fn dnf_cost(&self) -> (u64, u64, u64) {
+        match self {
+            Where::Condition(condition) => {
+                let held = condition.values();
+                (1, held, held)
+            }
+            Where::OR(children) => children.iter().fold((0, 0, 0), |(count, held, most), child| {
+                let (more, holding, peak) = child.dnf_cost();
+                let held = held.saturating_add(holding);
+                (count.saturating_add(more), held, most.max(peak).max(held))
+            }),
+            Where::AND(children) => children.iter().fold((1, 0, 0), |(count, held, most), child| {
+                let (times, holding, peak) = child.dnf_cost();
+                let held = held
+                    .saturating_mul(times)
+                    .saturating_add(holding.saturating_mul(count));
+                (count.saturating_mul(times), held, most.max(peak).max(held))
+            }),
+        }
+    }
+
+    /// The same filter with each `OR`'s `=` and `IN` tests of one column as one `IN`.
+    pub fn with_lists(&self) -> Where {
+        match self {
+            Where::Condition(_) => self.clone(),
+            Where::AND(children) => Where::AND(children.iter().map(Where::with_lists).collect()),
+            Where::OR(children) => {
+                let mut kept = Vec::new();
+                let mut lists: BTreeMap<ColumnName, Vec<Value>> = BTreeMap::new();
+                for child in children.iter().map(Where::with_lists) {
+                    match child {
+                        Where::Condition(Condition {
+                            column,
+                            comparison_operator: ComparisonOperator::EQ,
+                            value,
+                        }) => lists.entry(column).or_default().push(value),
+                        Where::Condition(Condition {
+                            column,
+                            comparison_operator: ComparisonOperator::IN,
+                            value: Value::List(values),
+                        }) => lists.entry(column).or_default().extend(values),
+                        other => kept.push(other),
+                    }
+                }
+                kept.extend(lists.into_iter().map(|(column, mut values)| {
+                    values.sort_by(Value::canonical_cmp);
+                    values.dedup();
+                    Where::condition(column, ComparisonOperator::IN, Value::List(values))
+                }));
+                if kept.len() == 1 { kept.remove(0) } else { Where::OR(kept) }
+            }
+        }
+    }
+
     /// Normalize to disjunctive normal form: an OR of [`Disjunct`]s (each an
     /// AND of leaf conditions), logically equivalent to this tree.
     ///
@@ -652,10 +716,8 @@ impl Where {
     /// collapsed so each disjunct's length is its exact match requirement.
     ///
     /// The result can be exponential in the alternation depth of the tree —
-    /// `(a1 OR b1) AND … AND (an OR bn)` yields `2^n` disjuncts. Typical
-    /// subscription filters (ANDs with small OR/IN sprinkles) stay tiny;
-    /// a size cap with a tree-evaluation fallback is deliberately deferred
-    /// until real workloads show the need.
+    /// `(a1 OR b1) AND … AND (an OR bn)` yields `2^n` disjuncts — so a
+    /// client's query is measured first ([`Where::dnf_cost`]).
     /// Every disjunct comes out in canonical form ([`Disjunct::new`]), so
     /// condition order in the source filter never affects identity.
     ///
@@ -752,6 +814,7 @@ impl WriteQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use ComparisonOperator::EQ;
 
     /// Shorthand for a single `column = value` leaf [`Where`].
@@ -815,6 +878,74 @@ mod tests {
             Where::OR(vec![c("x", 1), Where::AND(vec![])]).to_dnf(),
             vec![disjunct(&[("x", 1)]), disjunct(&[])]
         );
+    }
+
+    /// A random filter up to `depth` deep over columns `a` to `d`, `next` giving the choices.
+    fn random_filter(next: &mut impl FnMut(u64) -> u64, depth: u64) -> Where {
+        use ComparisonOperator::*;
+        let kind = if depth == 0 { 0 } else { next(3) };
+        if kind > 0 {
+            let children = (0..next(4)).map(|_| random_filter(next, depth - 1)).collect();
+            return if kind == 1 { Where::AND(children) } else { Where::OR(children) };
+        }
+        let column = ["a", "b", "c", "d"][next(4) as usize];
+        let mut value = || match next(5) {
+            0 => Value::Null,
+            1 => Value::Float(1.0),
+            2 => Value::List(vec![Value::Int(1)]),
+            int => Value::Int(int as i64 - 2),
+        };
+        let values = Value::List(vec![value(), value()]);
+        let single = value();
+        match next(6) {
+            0 | 1 => Where::condition(column, EQ, single),
+            2 => Where::condition(column, IN, values),
+            3 => Where::condition(column, NOT_IN, values),
+            4 => Where::condition(column, IS, Value::Null),
+            _ => Where::condition(column, GT, single),
+        }
+    }
+
+    /// Over many random filters: the cost is what the expansion holds, and lists match the same rows.
+    #[test]
+    fn cost_and_lists_agree_with_the_expansion() {
+        let mut seed = 7_u64;
+        let mut next = |below: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % below
+        };
+        let cells = [None, Some(Value::Null), Some(Value::Int(1)), Some(Value::Int(2))];
+        for _ in 0..3_000 {
+            let filter = random_filter(&mut next, 3);
+            let dnf = filter.to_dnf();
+            let (count, held, most) = filter.dnf_cost();
+            let values = dnf.iter().flat_map(|one| &one.conditions).map(Condition::values).sum();
+            assert_eq!(count, dnf.len() as u64, "{filter:?}");
+            assert!(held >= values && most >= held, "{filter:?}");
+            let listed = filter.with_lists();
+            assert!(listed.dnf_cost().0 <= count, "{filter:?}");
+            for _ in 0..8 {
+                let row = ["a", "b", "c", "d"].into_iter().filter_map(|column| {
+                    Some((ColumnName::from(column), cells[next(4) as usize].clone()?))
+                });
+                let row = crate::model::RowData::from(row.collect::<HashMap<_, _>>());
+                let matches = |filter: &Where| crate::ivm::evaluate(filter, &row, &mut 0);
+                let expanded = listed.to_dnf().into_iter().any(|one| {
+                    matches(&Where::AND(one.conditions.into_iter().map(Where::Condition).collect()))
+                });
+                assert_eq!(matches(&filter), matches(&listed), "{filter:?} on {row:?}");
+                assert_eq!(matches(&filter), expanded, "{filter:?} on {row:?}");
+            }
+        }
+    }
+
+    /// The worked example, an empty `OR` after a costly step, and a cost past any number.
+    #[test]
+    fn the_cost_is_the_most_held_at_any_step() {
+        let or = |count: i32| Where::OR((0..count).map(|value| c("x", value)).collect());
+        assert_eq!(Where::AND(vec![c("a", 1), or(2), or(3)]).dnf_cost(), (6, 18, 18));
+        assert_eq!(Where::AND(vec![or(2), or(3), or(0)]).dnf_cost(), (0, 0, 12));
+        assert_eq!(Where::AND(vec![or(10); 100]).dnf_cost().2, u64::MAX);
     }
 
     /// `a AND a` must require ONE match, not two — the disjunct's length is

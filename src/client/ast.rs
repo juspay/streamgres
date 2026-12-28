@@ -15,11 +15,13 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::Value as Json;
 
 use crate::ivm::QueryPart;
+use crate::log::{Level, log_event};
 use crate::model::ComparisonOperator::{EQ, GT, GTE, IN, LT, LTE, NEQ, NOT_IN};
 use crate::model::{
     Catalog, ColumnName, ComparisonOperator, DbTable, Join, MultiTableReadQuery, Order, OrderBy,
@@ -123,6 +125,47 @@ pub struct Translated {
     pub query: MultiTableReadQuery,
     pub hidden: HashSet<QueryPart>,
     pub uncursored: Option<MultiTableReadQuery>,
+}
+
+impl Translated {
+    /// The query as it is, or with its `OR`s as lists, if its filters cost at most `limit` or ten times their values.
+    pub fn within(mut self, limit: u64) -> Result<Self, String> {
+        fn cost(query: &MultiTableReadQuery) -> (u64, u64) {
+            let filter = &query.main_table.filter;
+            let values = filter.leaf_conditions().iter().map(|leaf| leaf.values()).sum();
+            query.joins.iter().map(|join| cost(&join.sub)).fold(
+                (filter.dnf_cost().2, values),
+                |all, sub| (all.0.saturating_add(sub.0), all.1 + sub.1),
+            )
+        }
+        fn merge(query: &mut MultiTableReadQuery) {
+            query.main_table.filter = Arc::new(query.main_table.filter.with_lists());
+            query.joins.iter_mut().for_each(|join| merge(&mut join.sub));
+        }
+        let over = |translated: &Translated| {
+            let (cost, values) = cost(translated.uncursored.as_ref().unwrap_or(&translated.query));
+            (cost > limit.max(values.saturating_mul(10))).then_some(cost)
+        };
+        let Some(before) = over(&self) else {
+            return Ok(self);
+        };
+        merge(&mut self.query);
+        self.uncursored.iter_mut().for_each(merge);
+        let after = over(&self);
+        log_event!(
+            Level::Warn,
+            "costly filters",
+            table = self.query.main_table.table,
+            cost = before,
+            refused = after.is_some()
+        );
+        match after {
+            Some(cost) => Err(format!(
+                "filters that expand to {cost} conditions are not supported, the limit is {limit}"
+            )),
+            None => Ok(self),
+        }
+    }
 }
 
 /// Translate `ast` against `catalog`; an error says what the engine
@@ -1122,6 +1165,72 @@ mod tests {
         let turned = translate(&turned, &catalog()).unwrap();
         assert_ne!(turned.query, first.query, "the cursor is in the tree");
         assert_eq!(turned.uncursored, Some(first.query), "and not in its uncursored tree");
+    }
+
+    /// `messages` under `filter`, as [`translate`] gives it.
+    fn filtered(filter: Where) -> Translated {
+        let table = SingleTableReadQuery::new("messages", filter, vec![], 10);
+        Translated {
+            query: MultiTableReadQuery::single(table),
+            hidden: HashSet::new(),
+            uncursored: None,
+        }
+    }
+
+    /// `column = 0 OR … OR column = count - 1`.
+    fn any_of(column: &str, count: i64) -> Where {
+        Where::OR((0..count).map(|value| Where::condition(column, EQ, value)).collect())
+    }
+
+    /// `left0 = 0 OR right0 = 0 OR …`: an `OR` no list can replace.
+    fn mixed(name: &str, count: i64) -> Where {
+        Where::OR((0..count).map(|at| Where::condition(format!("{name}{at}"), EQ, at)).collect())
+    }
+
+    /// Filters within the limit, and long ones that hardly multiply, are left exactly as they are.
+    #[test]
+    fn an_affordable_filter_is_untouched() {
+        let long = Where::condition("a", IN, Value::List((0..50_000).map(Value::Int).collect()));
+        for filter in [
+            Where::AND(vec![]),
+            Where::AND(vec![any_of("a", 20), any_of("b", 20)]),
+            any_of("a", 50_000),
+            Where::AND(vec![long, mixed("m", 4)]),
+        ] {
+            let kept = filtered(filter.clone()).within(10_000).unwrap();
+            assert_eq!(*kept.query.main_table.filter, filter);
+        }
+    }
+
+    /// Lists of one column that multiply become `IN`s, in joined tables too.
+    #[test]
+    fn multiplying_lists_become_ins() {
+        let costly = || Where::AND(vec![any_of("a", 100), any_of("b", 100), any_of("c", 100)]);
+        let mut translated = filtered(Where::AND(vec![]));
+        let sub = filtered(costly()).query;
+        let edge = Join::new(sub, "conversationId", "conversationId", crate::model::Driver::Main, false);
+        translated.query.joins = vec![edge];
+        let kept = translated.within(10_000).unwrap();
+        assert_eq!(kept.query.joins[0].sub.main_table.filter.to_dnf().len(), 1);
+    }
+
+    /// `OR`s over different columns that multiply past the limit are refused, without their values.
+    #[test]
+    fn a_filter_no_list_can_save_is_refused() {
+        let filter = Where::AND(vec![mixed("l", 100), mixed("m", 100), mixed("r", 100)]);
+        let error = filtered(filter).within(10_000).unwrap_err();
+        assert_eq!(crate::stats::refusal_kind(&error), "unsupported");
+        assert!(error.contains("3000000 conditions"), "{error}");
+    }
+
+    /// A later page is served whenever its first page is, though its cursor adds conditions.
+    #[test]
+    fn a_page_is_judged_without_its_cursor() {
+        let first = Where::AND(vec![mixed("l", 60), mixed("m", 60)]);
+        let mut page = filtered(Where::AND(vec![first.clone(), mixed("cursor", 3)]));
+        assert!(page.clone().within(10_000).is_err());
+        page.uncursored = Some(filtered(first).query);
+        assert!(page.within(10_000).is_ok());
     }
 
     /// A row's time travels to the client as milliseconds; a filter the
