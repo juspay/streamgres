@@ -1,0 +1,103 @@
+---
+// The roadmap's items in one state, as tiles. The four squares say how far each
+// one is: not started, being built, in review, shipped.
+import { asHtml, prUrl, roadmap, states, type State } from '../data/roadmap';
+import PixelIcon from './PixelIcon.astro';
+
+interface Props {
+	state: State;
+}
+
+const { state } = Astro.props;
+const at = Object.keys(states).indexOf(state);
+---
+
+<ul class="roadmap not-content">
+	{roadmap[state].map((item) => (
+		<li>
+			<PixelIcon name={item.icon} />
+			<p class="state">
+				<span class="steps" aria-hidden="true">{Object.keys(states).map((_, i) => <i class:list={{ past: i < at, now: i === at }} />)}</span>
+				{states[state]}
+				{item.pr && <a href={prUrl(item.pr)} aria-label={`Pull request ${item.pr}`}>#{item.pr}</a>}
+			</p>
+			<b>{item.name}</b>
+			<p set:html={asHtml(item.gives)} />
+		</li>
+	))}
+</ul>
+
+<style is:global>
+	.roadmap {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 16.5rem), 1fr));
+		gap: 1rem;
+		margin: 1.25rem 0 0;
+		padding: 0;
+		list-style: none;
+		font-size: 0.95rem;
+		line-height: 1.5;
+	}
+	.roadmap li {
+		display: grid;
+		grid-template-columns: auto 1fr;
+		align-content: start;
+		align-items: center;
+		gap: 0.75rem;
+		padding: 1rem;
+		border: 2px solid var(--sl-color-gray-5);
+		border-radius: 5px;
+	}
+	.roadmap li > :is(b, p:last-child) {
+		grid-column: 1 / -1;
+	}
+	.roadmap li > svg,
+	.roadmap b {
+		color: var(--sl-color-white);
+	}
+	.roadmap b {
+		font-size: 1.1rem;
+		line-height: 1.3;
+	}
+	.roadmap p {
+		margin: 0;
+		color: var(--sl-color-gray-2);
+	}
+	.roadmap p:last-child {
+		margin-top: -0.4rem;
+	}
+	.roadmap .state {
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 0.5rem;
+		font-size: 0.85rem;
+		font-weight: 600;
+	}
+	.roadmap a {
+		color: var(--sl-color-text-accent);
+	}
+	.roadmap .steps {
+		display: flex;
+		gap: 3px;
+	}
+	.roadmap .steps i {
+		width: 10px;
+		height: 10px;
+		border: 2px solid var(--sl-color-gray-4);
+	}
+	.roadmap .steps .past {
+		border-color: var(--sl-color-white);
+		background: var(--sl-color-white);
+	}
+	.roadmap .steps .now {
+		border-color: #ff6a13;
+		background: #ff6a13;
+	}
+	.roadmap code {
+		padding: 0.05rem 0.3rem;
+		border-radius: 2px;
+		background: var(--sl-color-gray-6);
+		font-size: 0.875em;
+	}
+</style>

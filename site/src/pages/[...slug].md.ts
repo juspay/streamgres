@@ -2,6 +2,7 @@ import type { APIRoute, GetStaticPaths } from 'astro';
 import { getCollection, type CollectionEntry } from 'astro:content';
 import { docSections } from '../data/doc-sections';
 import { queries, writes } from '../data/matching';
+import { asMarkdown, type State } from '../data/roadmap';
 
 // Every docs page as plain Markdown, at its path plus `.md`
 // (/docs/concepts/how-it-works.md), for AI agents and tools that read text.
@@ -36,6 +37,7 @@ function plain(body: string): string {
 		.replace(/<Pending what="([^"]*)"\s*\/>/g, '> Coming: $1')
 		.replace(/<DocSections\s*\/>/g, () => docSections.map((s) => `- [${s.name}](${s.href}): ${s.say}`).join('\n'))
 		.replace(/<Matching\s*\/>/g, matching)
+		.replace(/<Roadmap state="(\w+)"\s*\/>/g, (_, state: State) => asMarkdown(state))
 		.replace(/<LiveCounters\s*\/>/g, '')
 		.replace(/<Sequence[\s\S]*?\n\/>/g, sequence)
 		.replace(/<\/?Tabs>/g, '')
