@@ -1,0 +1,40 @@
+---
+// The one-core benchmark as a dial. Each stop is a rate that was tested; the
+// stream above it is a slowed-down drawing. Without a script it shows the best rate.
+import Mark from '../assets/mark.svg';
+import { along, arrival, BEST, FRAMES, rates, verdict } from '../data/core';
+import PixelIcon from './PixelIcon.astro';
+
+const best = rates[BEST];
+const last = rates.length - 1;
+---
+
+<div class="case core" id="core">
+	<div class="core-top">
+		<p><b id="core-writes">{best.writes.toLocaleString('en')}</b> writes a second</p>
+		<p><span id="core-verdict">{verdict(best)}</span><button type="button" class="plain" id="core-pause" hidden>Pause</button></p>
+	</div>
+
+	<div class="stream" id="core-stream">
+		<canvas aria-hidden="true"></canvas>
+		<div class="stop"><PixelIcon name="operate" /><span>PostgreSQL</span></div>
+		<div class="stop engine"><Mark width="42" height="42" aria-hidden="true" /><span>One core<br /><b id="core-busy">{best.busy}%</b> busy</span></div>
+		<div class="screens">
+			<div class="stop"><PixelIcon name="monitor" /></div>
+			<div class="stop"><PixelIcon name="monitor" /></div>
+		</div>
+	</div>
+
+	<div class="dial" id="core-dial" style={`--at: ${BEST / last}`} hidden>
+		<input type="range" min="0" max={last} value={BEST} step="1" aria-label="Writes a second" aria-valuetext={best.writes.toLocaleString('en')} />
+		<p aria-hidden="true">{rates.map((r, i) => <span style={`--i: ${i / last}`}>{r.writes / 1000}k</span>)}</p>
+	</div>
+
+	<div class="film">
+		<p id="core-arrival" aria-live="polite">{arrival(best)}</p>
+		<div class="frames" id="core-frames" style={`--half: ${along(best.half)}%; --most: ${along(best.most)}%`} aria-hidden="true">
+			{Array.from({ length: FRAMES }, () => <i />)}
+		</div>
+		<p class="film-key" aria-hidden="true">Each box is one frame of a 60 Hz screen, 16.7 ms</p>
+	</div>
+</div>

@@ -4,6 +4,7 @@ import { getCollection } from 'astro:content';
 import { repo } from '../data/links.mjs';
 import PixelIcon from '../components/PixelIcon.astro';
 import { guides, uses } from '../data/uses';
+import CoreDial from '../components/CoreDial.astro';
 import DemoThumb from '../components/DemoThumb.astro';
 import { kinds } from '../data/kinds';
 import Flaps from '../components/Flaps.astro';
@@ -194,20 +195,14 @@ const featured = (await getCollection('demos'))
 		</div>
 	</section>
 
-	<!-- the benchmark, one dot for each write -->
+	<!-- the benchmark, as a dial -->
 	<section class="bench" id="measure">
 		<div class="section-head">
-			<h2>22,500 writes a second on one CPU core</h2>
-			<p>Every dot is one write. One core of Streamgres keeps up with this many every second, each sent to two clients.</p>
+			<h2>How far one CPU core goes</h2>
+			<p>Turn it up until it stops keeping up. Every stop is a rate we tested.</p>
 		</div>
-		<canvas id="dots" role="img" aria-label="22,500 dots, one for each write"></canvas>
-		<p class="bench-key"><span><b id="dots-lit">22,500</b> writes</span><a class="link" href="/docs/project/benchmarks/">Every result, setup and limit</a></p>
-		<ul class="facts">
-			<li><b>2.1 ms</b>for half the changes to reach the client</li>
-			<li><b>13 ms</b>for 99 of 100</li>
-			<li><b>300</b>clients each getting 2,000 changes a second, the most tested</li>
-			<li><b>30,000</b>writes a second is where five of six runs fell behind</li>
-		</ul>
+		<CoreDial />
+		<p class="bench-key"><span>Each write goes to two of 200 clients. All on one machine, so a network adds its own time. The stream is drawn slower than life.</span><a class="link" href="/docs/project/benchmarks/">Every result, setup and limit</a></p>
 	</section>
 
 	<!-- built with streamgres -->
@@ -242,14 +237,14 @@ const featured = (await getCollection('demos'))
 
 <script>
 	import { copyButton } from '../scripts/copy';
-	import { startDots } from '../scripts/dots';
+	import { startCore } from '../scripts/core';
 	import { startHero } from '../scripts/hero';
 	import { startPlumbing } from '../scripts/plumbing';
 	import { startUses } from '../scripts/uses';
 	startHero();
 	startPlumbing();
 	startUses();
-	startDots();
+	startCore();
 	// The assistant reads the instructions itself, so it needs the full address.
 	copyButton(document.getElementById('ask-ai')!, () => `Read ${location.origin}/skill.md, then add Streamgres to this project and keep one of its PostgreSQL queries live.`);
 </script>
