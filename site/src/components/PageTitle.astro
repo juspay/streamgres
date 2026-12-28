@@ -22,10 +22,7 @@ const chats = [
 			<Default />
 			<page-actions data-markdown={markdown} data-pagefind-ignore>
 				<button class="copy" type="button">
-					<svg viewBox="0 0 16 16" aria-hidden="true">
-						<rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
-						<path d="M10.5 3.5v-.3c0-.7-.5-1.2-1.2-1.2H3.7C3 2 2.5 2.5 2.5 3.2v5.6c0 .7.5 1.2 1.2 1.2H4" />
-					</svg>
+					<PixelIcon name="copy" size={21} then="tick" />
 					<span aria-live="polite">Copy page</span>
 				</button>
 				<details>
@@ -53,13 +50,13 @@ const chats = [
 }
 
 <script>
+	import { copyButton } from '../scripts/copy';
+
 	class PageActions extends HTMLElement {
 		connectedCallback() {
 			const path = this.dataset.markdown!;
 			const button = this.querySelector<HTMLButtonElement>('.copy')!;
-			const label = button.querySelector('span')!;
 			const menu = this.querySelector('details')!;
-			let reset: number | undefined;
 
 			// The chat reads the page itself, so it needs the full public address.
 			const ask = `Read ${new URL(path, location.origin)} and help me with my questions about it.`;
@@ -67,16 +64,7 @@ const chats = [
 				link.href += encodeURIComponent(ask);
 			}
 
-			button.addEventListener('click', async () => {
-				try {
-					await copy(path);
-					label.textContent = 'Copied';
-				} catch {
-					label.textContent = 'Copy failed';
-				}
-				clearTimeout(reset);
-				reset = window.setTimeout(() => (label.textContent = 'Copy page'), 2000);
-			});
+			copyButton(button, () => load(path));
 
 			document.addEventListener('click', (e) => {
 				if (!menu.contains(e.target as Node)) menu.open = false;
@@ -96,15 +84,6 @@ const chats = [
 		const response = await fetch(path);
 		if (!response.ok) throw new Error(`${path}: ${response.status}`);
 		return response.text();
-	}
-
-	// Safari allows a copy only while the click is being handled, so it is given
-	// the text as a promise; browsers without that wait for the text first.
-	async function copy(path: string): Promise<void> {
-		const text = load(path);
-		if (typeof ClipboardItem === 'undefined') return navigator.clipboard.writeText(await text);
-		const blob = text.then((t) => new Blob([t], { type: 'text/plain' }));
-		return navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
 	}
 
 	customElements.define('page-actions', PageActions);
@@ -164,7 +143,7 @@ const chats = [
 		background: var(--sl-color-gray-6);
 		color: var(--sl-color-white);
 	}
-	page-actions svg {
+	summary svg {
 		width: 1rem;
 		height: 1rem;
 		fill: none;
@@ -172,9 +151,6 @@ const chats = [
 		stroke-width: 1.3;
 		stroke-linecap: round;
 		stroke-linejoin: round;
-	}
-	.copy svg {
-		color: var(--sl-color-accent);
 	}
 	.menu {
 		position: absolute;

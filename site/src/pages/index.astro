@@ -109,6 +109,7 @@ const featured = (await getCollection('demos'))
 			<div class="acts">
 				<a class="btn" href="/docs/start/library/">Get started</a>
 				<a class="link" href="/docs/concepts/how-it-works/">Read how it works</a>
+				<button type="button" class="copy" id="ask-ai"><PixelIcon name="agents" size={21} then="tick" /><span aria-live="polite">Copy prompt for your AI</span></button>
 			</div>
 		</div>
 		<div class="case">
@@ -161,7 +162,7 @@ const featured = (await getCollection('demos'))
 							<button type="button" role="tab" id={`way-${w.id}`} aria-controls={`way-${w.id}-code`} aria-selected={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1}>{w.name}</button>
 						))}
 					</div>
-					<button type="button" class="plain" id="way-copy">Copy</button>
+					<button type="button" class="copy" id="way-copy"><PixelIcon name="copy" size={21} then="tick" /><span aria-live="polite">Copy</span></button>
 				</div>
 				{ways.map((w, i) => (
 					<div class="way" role="tabpanel" id={`way-${w.id}-code`} aria-labelledby={`way-${w.id}`} hidden={i > 0}>
@@ -239,6 +240,7 @@ const featured = (await getCollection('demos'))
 </SiteLayout>
 
 <script>
+	import { copyButton } from '../scripts/copy';
 	import { startDots } from '../scripts/dots';
 	import { startHero } from '../scripts/hero';
 	import { startPlumbing } from '../scripts/plumbing';
@@ -247,4 +249,6 @@ const featured = (await getCollection('demos'))
 	startPlumbing();
 	startUses();
 	startDots();
+	// The assistant reads the instructions itself, so it needs the full address.
+	copyButton(document.getElementById('ask-ai')!, () => `Read ${location.origin}/skill.md, then add Streamgres to this project and keep one of its PostgreSQL queries live.`);
 </script>

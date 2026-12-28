@@ -148,6 +148,23 @@ section {
 .btn:focus-visible {
 	outline-color: var(--ink);
 }
+.copy {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 9px;
+	padding: 0;
+	border: 0;
+	background: none;
+	font-weight: 600;
+}
+.copy span {
+	text-decoration: underline;
+	text-underline-offset: 4px;
+}
+.copy:hover span {
+	text-decoration-thickness: 3px;
+}
 .acts {
 	display: flex;
 	flex-wrap: wrap;

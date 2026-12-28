@@ -6,8 +6,10 @@ import { iconPath, type Icon } from '../data/icons';
 interface Props {
 	name: Icon;
 	size?: number;
+	/** The icon it turns into once a copy button has copied (scripts/copy.ts). */
+	then?: Icon;
 }
-const { name, size = 42 } = Astro.props;
+const { name, size = 42, then } = Astro.props;
 ---
 
-<svg viewBox="0 0 21 21" width={size} height={size} fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d={iconPath(name)} /></svg>
+<svg viewBox="0 0 21 21" width={size} height={size} fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d={iconPath(name)} data-then={then && iconPath(then)} /></svg>

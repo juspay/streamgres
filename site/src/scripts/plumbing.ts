@@ -2,6 +2,7 @@
 // out line by line while a counter runs to zero, then the new code arrives. The
 // tabs show one way to use Streamgres each.
 
+import { copyButton } from './copy';
 import { whenSeen } from './flaps';
 
 const LINE = 75; // between one struck line and the next; site.css uses it too
@@ -32,16 +33,7 @@ export function startPlumbing() {
 			target.focus();
 		});
 	});
-	copy.addEventListener('click', async () => {
-		const code = panel(tabs.find((tab) => tab.tabIndex === 0)!).querySelector('pre')!;
-		try {
-			await navigator.clipboard.writeText(code.textContent!);
-			copy.textContent = 'Copied';
-		} catch {
-			copy.textContent = 'Select to copy';
-		}
-		setTimeout(() => (copy.textContent = 'Copy'), 1600);
-	});
+	copyButton(copy, () => panel(tabs.find((tab) => tab.tabIndex === 0)!).querySelector('pre')!.textContent!, 'Select to copy');
 
 	// Without motion the page keeps its finished state, as built.
 	if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
