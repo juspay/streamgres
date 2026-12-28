@@ -316,3 +316,24 @@ starlight-menu-button button {
 	box-shadow: none;
 	color: var(--sign);
 }
+
+/* Search: the hourglass while it looks, the ghost when nothing matches. */
+.pagefind-ui__message:is(:last-child, :has(+ .pagefind-ui__results:empty)) {
+	display: flex !important;
+	align-items: center;
+	gap: 0.9rem;
+	height: auto !important;
+}
+.pagefind-ui__message:is(:last-child, :has(+ .pagefind-ui__results:empty))::before {
+	flex: none;
+	width: 42px;
+	height: 42px;
+	background: currentColor;
+	mask: var(--icon-wait) center / contain no-repeat;
+	content: '';
+}
+.pagefind-ui__message:has(+ .pagefind-ui__results:empty)::before {
+	width: 63px;
+	height: 63px;
+	mask-image: var(--icon-none);
+}

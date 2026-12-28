@@ -2,6 +2,7 @@
 name: Deep Dig
 pitch: One mountain, everyone mining it at once.
 by: Streamgres team
+kind: game
 tags: [multiplayer, shared state]
 added: 2026-11-01
 featured: true

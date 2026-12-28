@@ -1,9 +1,11 @@
 ---
 import { Image } from 'astro:assets';
 import type { CollectionEntry } from 'astro:content';
+import { kinds } from '../data/kinds';
+import PixelIcon from './PixelIcon.astro';
 
 // What a demo looks like on a card, a homepage tile or its own page:
-// its screenshot, else a drawn preview, else a placeholder with its initial.
+// its screenshot, else a drawn preview, else the icon of its kind.
 interface Props {
 	demo: CollectionEntry<'demos'>['data'];
 	eager?: boolean;
@@ -18,6 +20,6 @@ const { demo, eager = false } = Astro.props;
 	) : demo.preview ? (
 		<canvas class="thumb" data-preview={demo.preview} aria-hidden="true" />
 	) : (
-		<span class="thumb thumb-empty" aria-hidden="true">{demo.name.charAt(0)}</span>
+		<span class="thumb thumb-empty" aria-hidden="true"><PixelIcon name={kinds[demo.kind]} size={126} /></span>
 	)
 }

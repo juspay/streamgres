@@ -31,6 +31,7 @@ The build checks every field, so a missing or misspelled one fails with a messag
 | `pitch` | Yes | - One line, up to 90 characters<br />- Shown on the card |
 | `by` | Yes | - Your name or team |
 | `byUrl` | No | - Link for your name |
+| `kind` | No | - `game`, `market`, `chat`, `shop`, `dashboard`, `agents` or `app`<br />- Sets the icon beside the name; `app` if you leave it out |
 | `tags` | Yes | - One to three<br />- Reuse existing tags where they fit; they become the filters |
 | `added` | Yes | - Date, `YYYY-MM-DD` |
 | `image` | Yes | - Path to the screenshot, e.g. `./your-demo.png` |

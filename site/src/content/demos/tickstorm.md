@@ -2,6 +2,7 @@
 name: Tickstorm
 pitch: Ten thousand live alerts over real market data.
 by: Streamgres team
+kind: market
 tags: [market data, alerts]
 added: 2026-11-01
 featured: true

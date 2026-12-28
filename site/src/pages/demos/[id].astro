@@ -2,6 +2,8 @@
 import { getCollection, render, type CollectionEntry } from 'astro:content';
 import SiteLayout from '../../layouts/SiteLayout.astro';
 import DemoThumb from '../../components/DemoThumb.astro';
+import PixelIcon from '../../components/PixelIcon.astro';
+import { kinds } from '../../data/kinds';
 
 export async function getStaticPaths() {
 	const demos = (await getCollection('demos')).sort(
@@ -28,7 +30,7 @@ const links = [
 <SiteLayout title={`${d.name} · Streamgres demos`} description={d.pitch} current="demos">
 	<section class="sign page-head">
 		<a class="link" href="/demos/">All demos</a>
-		<h1>{d.name}</h1>
+		<h1 class="with-icon"><PixelIcon name={kinds[d.kind]} size={63} />{d.name}</h1>
 		<p class="lead">{d.pitch}</p>
 	</section>
 

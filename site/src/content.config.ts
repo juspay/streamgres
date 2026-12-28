@@ -3,6 +3,7 @@ import { glob } from 'astro/loaders';
 import { z } from 'astro/zod';
 import { docsLoader } from '@astrojs/starlight/loaders';
 import { docsSchema } from '@astrojs/starlight/schema';
+import { kindNames } from './data/kinds';
 
 // One Markdown file per demo in src/content/demos/. The file name is the
 // demo's URL (/demos/<file name>/); the body is its longer description.
@@ -15,6 +16,7 @@ const demos = defineCollection({
 			pitch: z.string().max(90),
 			by: z.string(),
 			byUrl: z.url().optional(),
+			kind: z.enum(kindNames).default('app'),
 			tags: z.array(z.string()).min(1).max(3),
 			added: z.coerce.date(),
 			featured: z.boolean().default(false),

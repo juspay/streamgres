@@ -2,9 +2,15 @@
 // The docs' <head>: Starlight's own, plus the text font early, as on the homepage.
 import Default from '@astrojs/starlight/components/Head.astro';
 import FontPreload from './FontPreload.astro';
+import { iconPath, type Icon } from '../data/icons';
 import ShareImage from './ShareImage.astro';
+
+// Search says it is looking, or found nothing, with an icon beside the words.
+const mask = (icon: Icon) =>
+	`url('data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" shape-rendering="crispEdges"><path d="${iconPath(icon)}"/></svg>`)}')`;
 ---
 
 <FontPreload />
 <ShareImage />
+<style is:inline set:html={`:root{--icon-wait:${mask('hourglass')};--icon-none:${mask('lost')}}`} />
 <Default />

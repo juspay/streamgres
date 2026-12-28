@@ -5,6 +5,7 @@ import { repo } from '../data/links.mjs';
 import PixelIcon from '../components/PixelIcon.astro';
 import { guides, uses } from '../data/uses';
 import DemoThumb from '../components/DemoThumb.astro';
+import { kinds } from '../data/kinds';
 import Flaps from '../components/Flaps.astro';
 import SiteLayout from '../layouts/SiteLayout.astro';
 import { COLS, MINE, row, seedFlights, sentence, watches } from '../scripts/flights';
@@ -217,7 +218,7 @@ const featured = (await getCollection('demos'))
 		</div>
 		<div class="tiles two">
 			{featured.map((d) => (
-				<a class="tile" href={`/demos/${d.id}/`}><DemoThumb demo={d.data} /><b>{d.data.name}</b><span>{d.data.pitch}</span></a>
+				<a class="tile" href={`/demos/${d.id}/`}><DemoThumb demo={d.data} /><b><PixelIcon name={kinds[d.data.kind]} />{d.data.name}</b><span>{d.data.pitch}</span></a>
 			))}
 		</div>
 	</section>

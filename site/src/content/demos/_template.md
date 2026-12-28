@@ -5,6 +5,7 @@ name: Your demo
 pitch: One line on what it does, under 90 characters.
 by: Your name or team
 byUrl: https://github.com/you
+kind: game                   # or market, chat, shop, dashboard, agents, app
 tags: [multiplayer]          # one to three
 added: 2027-01-15
 image: ./your-demo.png

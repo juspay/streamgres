@@ -2,6 +2,8 @@
 import { getCollection } from 'astro:content';
 import SiteLayout from '../../layouts/SiteLayout.astro';
 import DemoThumb from '../../components/DemoThumb.astro';
+import PixelIcon from '../../components/PixelIcon.astro';
+import { kinds } from '../../data/kinds';
 
 const all = await getCollection('demos');
 const newest = (a: (typeof all)[number], b: (typeof all)[number]) => b.data.added.getTime() - a.data.added.getTime();
@@ -22,7 +24,7 @@ const guide = '/docs/project/add-a-demo/';
 			{featured.map((d) => (
 				<a class="tile" href={`/demos/${d.id}/`}>
 					<DemoThumb demo={d.data} eager />
-					<b>{d.data.name}</b>
+					<b><PixelIcon name={kinds[d.data.kind]} />{d.data.name}</b>
 					<span>{d.data.pitch}</span>
 				</a>
 			))}
@@ -46,7 +48,7 @@ const guide = '/docs/project/add-a-demo/';
 				{community.map((d) => (
 					<a class="tile" data-tags={d.data.tags.join('|')} href={`/demos/${d.id}/`}>
 						<DemoThumb demo={d.data} />
-						<b>{d.data.name}</b>
+						<b><PixelIcon name={kinds[d.data.kind]} />{d.data.name}</b>
 						<span>{d.data.pitch}</span>
 						<span class="by">By {d.data.by}</span>
 					</a>
@@ -55,7 +57,7 @@ const guide = '/docs/project/add-a-demo/';
 			</div>
 		) : (
 			<a class="first" href={guide}>
-				<b>No community demos yet</b>
+				<b><PixelIcon name="hourglass" size={63} />No community demos yet</b>
 				<span>Yours would be the first. Open a pull request with a short Markdown file and a screenshot.</span>
 				<span class="btn">Add your demo</span>
 			</a>
