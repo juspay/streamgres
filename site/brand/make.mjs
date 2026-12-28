@@ -13,8 +13,9 @@ import { iconPath } from '../src/data/icons.ts';
 const CHROME = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const site = fileURLToPath(new URL('..', import.meta.url));
 const font = readFileSync(site + 'node_modules/@fontsource-variable/archivo/files/archivo-latin-wdth-normal.woff2').toString('base64');
+/** Sizes in steps of 8 keep the pixels of the mark sharp. */
 const mark = (size, color) =>
-	readFileSync(site + 'src/assets/mark.svg', 'utf8').replace('<svg ', `<svg width="${size}" height="${size}" `).replace('color="#111110"', `color="${color}"`);
+	readFileSync(site + 'src/assets/mark.svg', 'utf8').replace('<svg ', `<svg width="${size * 1.0625}" height="${size}" `).replace('color="#111110"', `color="${color}"`);
 const icon = (name, size) => `<svg width="${size}" height="${size}" viewBox="0 0 21 21" shape-rendering="crispEdges"><path fill="currentColor" d="${iconPath(name)}"/></svg>`;
 
 const INK = '#111110';
@@ -65,7 +66,7 @@ try {
 	draw(
 		'public/share.png', 1200, 630,
 		`body { display: flex; flex-direction: column; justify-content: space-between; padding: 52px 56px; background: ${SIGN} } h1 { font-size: 82px }`,
-		`${name(50)}<h1>Live queries on the<br>PostgreSQL you already run</h1>${board(['15:50 214 OSLO           |B7  BOARDING', '16:15 226 OSAKA          B7  ON TIME', '16:25 230 BOGOTA         B3  ON TIME'], 1060, 38)}`,
+		`${name(48)}<h1>Live queries on the<br>PostgreSQL you already run</h1>${board(['15:50 214 OSLO           |B7  BOARDING', '16:15 226 OSAKA          B7  ON TIME', '16:25 230 BOGOTA         B3  ON TIME'], 1060, 38)}`,
 	);
 	// README banner: 1600 × 400, drawn to be shown at half that.
 	draw(
@@ -74,7 +75,7 @@ try {
 		`${name(104)}${board(['214 OSLO     |B7  BOARDING', '226 OSAKA    B7  ON TIME', '230 BOGOTA   B3  ON TIME'], 732, 25)}`,
 	);
 	// Discord rounds the icon to a circle, so the mark keeps clear of the corners.
-	draw('brand/discord-icon.png', 512, 512, `body { display: grid; place-items: center; background: ${SIGN} }`, mark(300, INK));
+	draw('brand/discord-icon.png', 512, 512, `body { display: grid; place-items: center; background: ${SIGN} }`, mark(256, INK));
 	// Stickers: 640 × 640, clear around the cut line.
 	const sticker = (file, art, words, dark) =>
 		draw(
@@ -82,7 +83,7 @@ try {
 			`body { padding: 16px } main { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 44px; height: 608px; border: 14px solid #fff; border-radius: 72px; background: ${dark ? INK : SIGN}; color: ${dark ? SIGN : INK} } p { font-size: 54px; font-weight: 700; letter-spacing: -0.04em; line-height: 1.05; text-align: center }`,
 			`<main>${art}<p>${words}</p></main>`,
 		);
-	sticker('sticker-mark', mark(320, INK), 'streamgres', false);
+	sticker('sticker-mark', mark(304, INK), 'streamgres', false);
 	sticker('sticker-ghost', icon('lost', 315), '0 rows', true);
 	sticker('sticker-poll', icon('hourglass', 315), 'Stop polling', false);
 	sticker('sticker-live', icon('monitor', 315), 'Still current', true);

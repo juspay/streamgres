@@ -14,7 +14,7 @@ import PixelIcon from './PixelIcon.astro';
 	<div class="map">
 		<div class="node db"><PixelIcon name="operate" size={63} /><span>PostgreSQL</span></div>
 		<i class="line" aria-hidden="true"></i>
-		<div class="node mid"><Mark width="63" height="63" aria-hidden="true" /><span>Streamgres</span></div>
+		<div class="node mid"><Mark width="59.5" height="56" aria-hidden="true" /><span>Streamgres</span></div>
 		<ul aria-live="polite">
 			{queries.map((q, i) => (
 				<li class:list={{ on: writes[0].gets[i] !== 'Nothing' }}>
@@ -167,6 +167,7 @@ import PixelIcon from './PixelIcon.astro';
 		justify-items: center;
 	}
 	match-demo .node svg {
+		--mark-lit: #ff6a13;
 		color: inherit;
 	}
 	match-demo .node span {

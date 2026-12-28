@@ -209,8 +209,9 @@ section {
 	text-decoration: none;
 }
 .brand svg {
-	width: 30px;
-	height: 30px;
+	/* every pixel of the mark is 4 px here, so its steps stay sharp */
+	width: 34px;
+	height: 32px;
 }
 .top nav {
 	display: flex;
@@ -270,7 +271,7 @@ section {
 	padding: 0 var(--pad);
 	font-size: 15px;
 }
-/* The name from edge to edge, cut like the S in the logo. */
+/* The name from edge to edge, cut like the tiles of the board. */
 .word {
 	position: relative;
 	height: 0.98em;
@@ -1139,6 +1140,7 @@ section {
 	text-align: center;
 }
 .engine {
+	--mark-lit: var(--sign);
 	grid-column: 3;
 	border-color: #efeee9;
 	background: #efeee9;
