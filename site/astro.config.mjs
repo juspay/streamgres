@@ -42,7 +42,9 @@ export default defineConfig({
 					},
 				},
 			},
+			disable404Route: true, // src/pages/404.astro
 			components: {
+				Footer: './src/components/DocsFooter.astro',
 				Head: './src/components/Head.astro',
 				PageTitle: './src/components/PageTitle.astro',
 				SocialIcons: './src/components/SocialIcons.astro',

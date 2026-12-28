@@ -2,6 +2,8 @@
 // The page title with one control beside it: copy the page as Markdown, or open
 // it in an AI chat. Both use the page's Markdown twin (src/pages/[...slug].md.ts).
 import Default from '@astrojs/starlight/components/PageTitle.astro';
+import { sectionOf } from '../data/doc-sections';
+import PixelIcon from './PixelIcon.astro';
 
 const { id } = Astro.locals.starlightRoute;
 const isDoc = id === 'docs' || id.startsWith('docs/');
@@ -14,6 +16,8 @@ const chats = [
 
 {
 	isDoc ? (
+		<>
+		<div class="section-icon"><PixelIcon name={sectionOf(id).icon} /></div>
 		<div class="title-row">
 			<Default />
 			<page-actions data-markdown={markdown} data-pagefind-ignore>
@@ -42,6 +46,7 @@ const chats = [
 				</details>
 			</page-actions>
 		</div>
+		</>
 	) : (
 		<Default />
 	)
@@ -106,6 +111,11 @@ const chats = [
 </script>
 
 <style>
+	.section-icon {
+		display: flex;
+		margin-bottom: -0.75rem;
+		color: var(--sl-color-white);
+	}
 	.title-row {
 		display: flex;
 		flex-wrap: wrap;
@@ -154,7 +164,7 @@ const chats = [
 		background: var(--sl-color-gray-6);
 		color: var(--sl-color-white);
 	}
-	svg {
+	page-actions svg {
 		width: 1rem;
 		height: 1rem;
 		fill: none;

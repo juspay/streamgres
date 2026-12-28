@@ -1,0 +1,67 @@
+---
+import { docSections } from '../data/doc-sections';
+import PixelIcon from './PixelIcon.astro';
+---
+
+<ul class="sections not-content">
+	{docSections.map((s) => (
+		<li>
+			<a href={s.href}>
+				<PixelIcon name={s.icon} />
+				<b>{s.name}</b>
+				<span>{s.say}</span>
+			</a>
+		</li>
+	))}
+</ul>
+
+<style>
+	.sections {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
+		gap: 0.75rem;
+		padding: 0;
+		list-style: none;
+	}
+	a {
+		display: flex;
+		flex-direction: column;
+		height: 100%;
+		padding: 1.25rem;
+		border-radius: 5px;
+		background: var(--sl-color-gray-6);
+		color: var(--sl-color-gray-2);
+		line-height: 1.4;
+		text-decoration: none;
+	}
+	a > :global(svg) {
+		margin-bottom: 1.25rem;
+		color: var(--sl-color-white);
+	}
+	b {
+		color: var(--sl-color-white);
+		font-size: 1.2rem;
+		letter-spacing: -0.02em;
+	}
+	a:hover {
+		background: var(--sign);
+	}
+	a:hover,
+	a:hover b,
+	a:hover > :global(svg) {
+		color: var(--ink);
+	}
+	@media (max-width: 30rem) {
+		a {
+			display: grid;
+			grid-template-columns: auto 1fr;
+			align-items: center;
+			column-gap: 1rem;
+			padding: 1rem;
+		}
+		a > :global(svg) {
+			grid-row: span 2;
+			margin: 0;
+		}
+	}
+</style>

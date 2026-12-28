@@ -94,14 +94,14 @@ header.header select {
 }
 .site-title,
 .site-title:hover {
-	gap: 11px;
+	gap: 10px;
 	color: var(--ink);
-	font-size: 1.5rem;
+	font-size: 21px;
 	font-weight: 700;
 	letter-spacing: -0.03em;
 }
 .site-title img {
-	height: 36px;
+	height: 30px;
 }
 
 /* The outline when you move by keyboard: thick, in the ink of its surface. On

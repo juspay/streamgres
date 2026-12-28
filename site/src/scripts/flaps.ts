@@ -1,4 +1,4 @@
-// Moves the split-flap boards drawn by src/components/Flaps.astro. A flap turns
+// Moves the split-flap board drawn by src/components/Flaps.astro. A flap turns
 // only when its own letter changes; asking for the letter it already shows does
 // nothing.
 
@@ -18,8 +18,10 @@ class Flap {
 		this.shown = this.want = this.face.data || ' ';
 	}
 
-	to(ch: string, delay = 0, spins = 3) {
+	/** With `hot`, a letter that changes is marked until someone clears it. */
+	to(ch: string, delay = 0, spins = 3, hot = false) {
 		if (ch === this.want) return;
+		if (hot) this.el.classList.add('hot');
 		this.turn(ch, delay, spins);
 	}
 
@@ -32,12 +34,12 @@ class Flap {
 		this.want = ch;
 		if (still.matches || document.hidden) {
 			this.spins = 0;
-			this.put(ch);
+			this.face.data = ch;
 			this.shown = ch;
 			return;
 		}
-		// A blank and a bar have no letters to pass through.
-		this.spins = ch === ' ' || this.el.classList.contains('bar') ? 0 : spins;
+		// A blank has no letters to pass through.
+		this.spins = ch === ' ' ? 0 : spins;
 		if (!this.busy) void this.run(delay);
 	}
 
@@ -54,15 +56,10 @@ class Flap {
 		this.busy = false;
 	}
 
-	private put(ch: string) {
-		this.face.data = ch;
-		if (this.el.classList.contains('bar')) this.el.classList.toggle('on', ch !== ' ');
-	}
-
 	/** One half of the flap, showing `ch`. It exists only while the flap turns. */
 	private half(side: 't' | 'b', ch: string) {
 		const half = document.createElement('i');
-		half.className = ch === ' ' ? side : `${side} on`;
+		half.className = side;
 		half.append(document.createElement('b'));
 		half.firstElementChild!.textContent = ch;
 		return half;
@@ -73,7 +70,7 @@ class Flap {
 	private async flip(ch: string, ms: number) {
 		const old = this.half('b', this.shown);
 		const falling = this.half('t', this.shown);
-		this.put(ch);
+		this.face.data = ch;
 		this.el.append(old, falling);
 		await falling.animate(
 			[{ transform: 'perspective(300px) rotateX(0)' }, { transform: 'perspective(300px) rotateX(-90deg)' }],
@@ -90,7 +87,7 @@ class Flap {
 	}
 }
 
-type Turn = { wait?: number; gap?: number; spins?: number };
+type Turn = { gap?: number; spins?: number; hot?: boolean };
 
 export class Board {
 	readonly rows: { el: HTMLElement; label: HTMLElement; flaps: Flap[] }[];
@@ -118,10 +115,10 @@ export class Board {
 	}
 
 	/** Shows one string per column in row `y`. */
-	set(y: number, values: string[], { wait = 0, gap = 0, spins }: Turn = {}, label = values.join(' ').trim()) {
+	set(y: number, values: string[], { gap = 0, spins, hot }: Turn = {}, label = values.join(' ').trim()) {
 		const row = this.rows[y];
 		const text = this.widths.map((n, x) => (values[x] ?? '').toUpperCase().slice(0, n).padEnd(n)).join('');
-		row.flaps.forEach((flap, x) => flap.to(text[x], wait + x * gap, spins));
+		row.flaps.forEach((flap, x) => flap.to(text[x], x * gap, spins, hot));
 		row.label.textContent = label;
 	}
 

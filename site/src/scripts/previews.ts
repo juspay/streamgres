@@ -4,7 +4,7 @@
 
 type Draw = (ctx: CanvasRenderingContext2D, w: number, h: number, t: number) => void;
 
-const BG = '#0a0a09';
+const BG = '#0f0f0e';
 const SIGN = '#ff6a13';
 const FONT = '600 12px "Archivo Variable", Helvetica, Arial, sans-serif';
 const WHITE = '#ffffff';
@@ -43,7 +43,7 @@ function book(): Draw {
 			const aw = asks[i] * (cx - 24);
 			ctx.fillStyle = SIGN;
 			ctx.fillRect(cx - 4 - bw, y, bw, rowH - 3);
-			ctx.fillStyle = '#4a4a45';
+			ctx.fillStyle = '#efeee9';
 			ctx.fillRect(cx + 4, y, aw, rowH - 3);
 		}
 		if (flash > 0) {

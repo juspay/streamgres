@@ -1,0 +1,30 @@
+---
+import PixelIcon from '../components/PixelIcon.astro';
+import SiteLayout from '../layouts/SiteLayout.astro';
+---
+
+<SiteLayout title="Page not found | Streamgres" description="There is no page at this address.">
+	<section class="night lost">
+		<button class="ghost" type="button" aria-label="Draw the ghost again"><PixelIcon name="lost" size={336} /></button>
+		<div>
+			<h1>There is no page here</h1>
+			<pre>SELECT * FROM pages WHERE path = <b id="path">'?'</b>
+0 rows</pre>
+			<div class="acts">
+				<a class="btn" href="/docs/">Read the docs</a>
+				<a class="link" href="/">Go to the homepage</a>
+				<a class="link" href="/demos/">See the demos</a>
+			</div>
+		</div>
+	</section>
+</SiteLayout>
+
+<script>
+	import { build } from '../scripts/pixel';
+
+	document.getElementById('path')!.textContent = `'${location.pathname.replaceAll("'", "''")}'`;
+	const ghost = document.querySelector<HTMLButtonElement>('.ghost')!;
+	const draw = () => build(ghost.querySelector('path')!, 1100);
+	ghost.addEventListener('click', draw);
+	draw();
+</script>

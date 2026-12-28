@@ -1,5 +1,6 @@
 import type { APIRoute, GetStaticPaths } from 'astro';
 import { getCollection, type CollectionEntry } from 'astro:content';
+import { docSections } from '../data/doc-sections';
 
 // Every docs page as plain Markdown, at its path plus `.md`
 // (/docs/concepts/how-it-works.md), for AI agents and tools that read text.
@@ -24,6 +25,7 @@ function plain(body: string): string {
 	return body
 		.replace(/^import .*$/gm, '')
 		.replace(/<Pending what="([^"]*)"\s*\/>/g, '> Coming: $1')
+		.replace(/<DocSections\s*\/>/g, () => docSections.map((s) => `- [${s.name}](${s.href}): ${s.say}`).join('\n'))
 		.replace(/<LiveCounters\s*\/>/g, '')
 		.replace(/<Sequence[\s\S]*?\n\/>/g, sequence)
 		.replace(/<\/?Tabs>/g, '')

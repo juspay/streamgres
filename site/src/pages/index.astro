@@ -2,12 +2,12 @@
 import { execSync } from 'node:child_process';
 import { getCollection } from 'astro:content';
 import { repo } from '../data/links.mjs';
-import { LINES, sides } from '../data/uses';
-import { writeRate } from '../data/write-rate';
+import PixelIcon from '../components/PixelIcon.astro';
+import { guides, uses } from '../data/uses';
 import DemoThumb from '../components/DemoThumb.astro';
 import Flaps from '../components/Flaps.astro';
 import SiteLayout from '../layouts/SiteLayout.astro';
-import { fullRow, GATE, gateRows, MINE, phoneRows, seedFlights } from '../scripts/flights';
+import { COLS, MINE, row, seedFlights, sentence } from '../scripts/flights';
 
 // The last five commits on main, read from git when the site builds.
 type Commit = { sha: string; subject: string; pr?: string; date: string };
@@ -29,65 +29,59 @@ const commits: Commit[] = (() => {
 	}
 	return [];
 })();
-const day = (date: string) => new Date(date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
-// A board has a fixed width: a longer subject ends at its last whole word.
-const SUBJECT = 56;
-const fit = (text: string) =>
-	text.length <= SUBJECT ? text : text.slice(0, SUBJECT + 1).replace(/\s+\S*$/, '').replace(/\s+(a|an|and|as|from|in|of|only|the|to|with)$/i, '');
+const day = (date: string) => new Date(date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
 const title = 'Streamgres: a live query and sync engine for PostgreSQL';
 const description =
 	'Live SQL results on the PostgreSQL you already run. Streamgres follows every commit and updates only the queries it changes. A Rust crate, or a server for Zero clients.';
 const flights = seedFlights();
-const flightCols = [{ n: 6, name: 'Time', wide: true }, { n: 5, name: 'Flight', wide: true }, { n: 15, name: 'To' }, { n: 5, name: 'Gate', lit: true }, { n: 8, name: 'Status', lit: true }];
+const mine = flights[MINE];
 
-// The benchmark board: one row per write rate, its bar as long as its 99th percentile.
-const last = writeRate[writeRate.length - 1];
-const bench = (bar: number) =>
-	writeRate.map((p) => [
-		p.writes.toLocaleString('en').padStart(6),
-		'█'.repeat(Math.max(1, Math.round((p.p99 / last.p99) * bar))),
-		Math.round(p.p99).toString().padStart(3),
-	]);
-const benchLabels = writeRate.map((p) => `${p.writes.toLocaleString('en')} writes a second: 99% within ${Math.round(p.p99)} milliseconds, ${p.kept} of ${p.runs} runs kept up`);
-const benchCols = (bar: number, gap: number) => [
-	{ n: 6 + gap, name: 'Writes/s' },
-	{ n: bar + gap, bar: true },
-	{ n: 3, name: 'ms', lit: true },
-];
+// The code an app keeps today to hold one result fresh.
+const plumbing = `const timer = setInterval(refetch, 2000);
+onUnmount(() => clearInterval(timer));
 
-// What replaces the plumbing, one tab each. The Rust lines compile against the published crate.
+await db.query('LISTEN ticket_changes');
+db.on('notification', async (msg) => {
+  const { team } = JSON.parse(msg.payload);
+  await cache.del(\`tickets:\${team}\`);
+  await refetch(team);
+});
+
+async function load(team) {
+  const hit = await cache.get(\`tickets:\${team}\`);
+  if (hit) return JSON.parse(hit);
+  const rows = await db.query(SQL, [team]);
+  await cache.set(\`tickets:\${team}\`, rows, { ttl: 30 });
+  return rows;
+}`.split('\n');
+
+// What replaces it, one tab each. The Rust lines compile against the published crate.
 const ways = [
 	{
-		id: 'rust', name: 'Rust library', file: 'main.rs', result: 'In your service’s memory', guide: 'Library quickstart', href: '/docs/start/library/',
-		code: [
-			'// Cargo.toml: streamgres = "0.1.2"',
-			'let sg = Streamgres::start(Config::new(url)).await?;',
-			'',
-			'let rows = sg.load_live(Sql::new(',
-			'    "SELECT * FROM flights WHERE terminal = 2",',
-			')).await?;',
-		],
+		id: 'rust', name: 'Rust library', guide: 'Library quickstart', href: '/docs/start/library/',
+		code: `// Cargo.toml: streamgres = "0.1.2"
+let sg = Streamgres::start(Config::new(url)).await?;
+
+let rows = sg.load_live(Sql::new(
+    "SELECT * FROM tickets WHERE status = 'open'",
+)).await?;`,
 	},
 	{
-		id: 'server', name: 'Sync server', file: 'terminal', result: 'Pushed to every connected client', guide: 'Server quickstart', href: '/docs/start/server/',
-		code: [
-			'# set your database and app server in .env',
-			'cp .env.example .env',
-			'docker build -f docker/server/Dockerfile -t streamgres .',
-			'docker run --env-file .env -p 4848:4848 streamgres',
-		],
+		id: 'server', name: 'Sync server', guide: 'Server quickstart', href: '/docs/start/server/',
+		code: `# set your database and app server in .env
+cp .env.example .env
+docker build -f docker/server/Dockerfile -t streamgres .
+docker run --env-file .env -p 4848:4848 streamgres`,
 	},
 	{
-		id: 'zero', name: 'Zero client', file: 'app.ts', result: 'On the device, ready to read', guide: 'Connect Zero', href: '/docs/build/zero-clients/',
-		code: [
-			'const zero = new Zero({',
-			"  server: 'http://localhost:4848/sync',",
-			'  // the rest of your options are unchanged',
-			'});',
-			'',
-			'const [flights] = useQuery(queries.flights.byTerminal(2));',
-		],
+		id: 'zero', name: 'Zero client', guide: 'Connect Zero', href: '/docs/build/zero-clients/',
+		code: `const zero = new Zero({
+  server: 'http://localhost:4848/sync',
+  // the rest of your options are unchanged
+});
+
+const [tickets] = useQuery(queries.tickets.open());`,
 	},
 ];
 const paint = (text: string) =>
@@ -97,9 +91,8 @@ const paint = (text: string) =>
 		.replace(/^(\s*)((?:\/\/|#) .*)$|("[^"]*"|'[^']*')|\b(let|const|new|await)\b/g, (_, pad, note, str, kw) =>
 			note ? `${pad}<span class="cm">${note}</span>` : str ? `<span class="st">${str}</span>` : `<span class="kw">${kw}</span>`,
 		);
-
-const uses = sides.flatMap((side) => side.uses);
-const first = uses[0];
+// One element per line, so lines can arrive one by one.
+const lines = (code: string) => code.split('\n').map((line, i) => `<span class="ln" style="--i:${i}">${paint(line)}</span>`).join('\n');
 
 const featured = (await getCollection('demos'))
 	.filter((d) => d.data.featured)
@@ -108,200 +101,146 @@ const featured = (await getCollection('demos'))
 ---
 
 <SiteLayout title={title} description={description}>
-	<!-- hero: one write, and only what shows it changes -->
+	<!-- hero: one write, on the board and on the phone that shows it -->
 	<section class="sign hero">
-		<h1>Your data, live</h1>
-		<div class="hero-under">
-			<p>The live query and sync engine for the PostgreSQL you already run. Change a row, and every screen showing it changes too.</p>
+		<div class="hero-text">
+			<h1>Live queries on the PostgreSQL you already run</h1>
+			<p>Change a row, and every screen showing it changes too.</p>
 			<div class="acts">
-				<a class="btn" href="/docs/start/library/">Add the Rust crate</a>
-				<a class="link" href="/docs/start/server/">or run the server</a>
+				<a class="btn" href="/docs/start/library/">Get started</a>
+				<a class="link" href="/docs/concepts/how-it-works/">Read how it works</a>
 			</div>
 		</div>
-		<div class="boards">
-			<div class="case">
-				<p class="case-head"><span>Departures</span><code>SELECT * FROM flights</code><span class="hint">Press a row to change it</span></p>
-				<Flaps id="all" press cols={flightCols} rows={flights.map(fullRow)} />
+		<div class="case">
+			<p class="case-head"><span>Departures</span><code>SELECT * FROM flights</code><span class="hint">Press a row to change it</span></p>
+			<div class="board">
+				<Flaps id="board" cols={COLS} rows={flights.map(row)} />
+				<span class="wire" id="wire" style={`--row:${MINE};--rows:${flights.length}`} aria-hidden="true"></span>
 			</div>
-			<div class="boards-side">
-				<div class="case">
-					<p class="case-head"><span>Your phone</span><code>WHERE id = {MINE}</code></p>
-					<Flaps id="phone" cols={[{ n: 8 }, { n: 8, lit: true }]} rows={phoneRows(flights)} />
-				</div>
-				<div class="case">
-					<p class="case-head"><span>Gate {GATE}</span><code>WHERE gate = '{GATE}'</code></p>
-					<Flaps id="gate" cols={[{ n: 8 }, { n: 8, lit: true }]} rows={gateRows(flights)} />
-				</div>
+		</div>
+		<div class="phone" id="phone">
+			<div class="screen">
+				<p>Boarding pass, {mine.id}</p>
+				<h2>{mine.to}</h2>
+				<dl>
+					<div><dt>Departs</dt><dd data-departs>{mine.departs}</dd></div>
+					<div><dt>Gate</dt><dd data-gate>{mine.gate}</dd></div>
+					<div><dt>Status</dt><dd data-status>{sentence(mine.status)}</dd></div>
+				</dl>
+				<div class="barcode" aria-hidden="true"></div>
+				<code>WHERE id = {mine.id}</code>
+				<div class="toast" id="toast" aria-hidden="true"><b></b>Flight {mine.id} to {mine.to}</div>
 			</div>
 		</div>
 		<div class="hero-said">
-			<p><code id="hero-sql">UPDATE flights SET gate = 'B3' WHERE id = 214;</code><span id="hero-hit">Changes only the boards that show it.</span></p>
-			<button type="button" id="hero-pause" hidden>Pause</button>
-			<a href="https://xyne.ai" target="_blank" rel="noopener">In production in Xyne Spaces</a>
+			<code id="hero-sql">Orange marks what just changed.</code>
+			<button type="button" class="plain" id="hero-pause" hidden>Pause</button>
 		</div>
 	</section>
+	<p class="runs"><span>Running in production today</span><a class="link" href="https://xyne.ai" target="_blank" rel="noopener">Xyne Spaces</a></p>
 
-	<!-- what it replaces: a file that shrinks to one query as you scroll -->
-	<section class="replaces" id="replaces" data-lines="22">
-		<div class="replaces-in">
-			<div class="cut-text">
-				<h2><span class="r-cut">Delete the plumbing.</span> <span class="r-keep">Keep the SQL.</span></h2>
-				<p>Polling, change hints and cache rules keep a result fresh by running its query again. Streamgres follows each commit and updates the result it already has.</p>
-				<p class="cut-next">Your data stays in PostgreSQL. Add a crate to your Rust service, or run one server beside your database.</p>
-				<div class="cut-stat" aria-hidden="true">
-					<div><Flaps id="cut-count" cols={[{ n: 3 }]} rows={[['−22']]} /><span>lines of plumbing</span></div>
-					<div class="gain"><Flaps id="way-lines" cols={[{ n: 3, lit: true }]} rows={[[' +5']]} /><span>of Streamgres</span></div>
-				</div>
+	<!-- what it replaces: old code struck out, new code in its place -->
+	<section id="replaces">
+		<div class="section-head">
+			<h2>Delete the plumbing. Keep the SQL.</h2>
+			<p>No polling, change hints or cache rules to keep a result fresh.</p>
+		</div>
+		<div class="compare">
+			<div class="old">
+				<p class="old-head"><span>Before</span><b id="lines-left">0 lines</b></p>
+				<pre tabindex="0" aria-label="Code you no longer need" set:html={plumbing.map((line, i) => (line.trim() ? `${line.match(/^ */)![0]}<span class="cut" style="--i:${i}">${line.trim().replace(/</g, '&lt;')}</span>` : '')).join('\n')} />
 			</div>
-			<div class="case editor">
-				<p class="case-head"><span id="cut-file">flights.ts</span><button type="button" class="way-copy" id="way-copy">Copy</button></p>
-				<div class="code">
-					<div class="kept-line">SELECT * FROM flights WHERE terminal = 2</div>
-							<div class="cut" style="--n:4"><span class="ln"><span class="cm">// poll, in case we miss something</span></span><span class="ln"><span class="kw">const</span> timer = setInterval(refetch, <span class="nu">2000</span>);</span><span class="ln">onUnmount(() =&gt; clearInterval(timer));</span><span class="ln gap"> </span></div>
-							<div class="cut" style="--n:8"><span class="ln"><span class="cm">// wake up when anything changes</span></span><span class="ln"><span class="kw">await</span> db.query(<span class="st">'LISTEN flight_changes'</span>);</span><span class="ln">db.on(<span class="st">'notification'</span>, <span class="kw">async</span> (msg) =&gt; &#123;</span><span class="ln">  <span class="kw">const</span> &#123; terminal &#125; = JSON.parse(msg.payload);</span><span class="ln">  <span class="kw">await</span> cache.del(<span class="st">`flights:$&#123;terminal&#125;`</span>);</span><span class="ln">  <span class="kw">await</span> refetch(terminal);</span><span class="ln">&#125;);</span><span class="ln gap"> </span></div>
-							<div class="cut" style="--n:9"><span class="ln"><span class="cm">// and hope the cache expires in time</span></span><span class="ln"><span class="kw">async</span> <span class="kw">function</span> load(terminal) &#123;</span><span class="ln">  <span class="kw">const</span> hit = <span class="kw">await</span> cache.get(<span class="st">`flights:$&#123;terminal&#125;`</span>);</span><span class="ln">  <span class="kw">if</span> (hit) <span class="kw">return</span> JSON.parse(hit);</span><span class="ln">  <span class="kw">const</span> rows = <span class="kw">await</span> db.query(SQL, [terminal]);</span><span class="ln">  <span class="kw">await</span> cache.set(<span class="st">`flights:$&#123;terminal&#125;`</span>, rows, &#123; ttl: <span class="nu">30</span> &#125;);</span><span class="ln">  <span class="kw">return</span> rows;</span><span class="ln">&#125;</span><span class="ln gap"> </span></div>
-							<div class="cut" style="--n:5"><span class="ln"><span class="cm">// then tell every open screen</span></span><span class="ln"><span class="kw">for</span> (<span class="kw">const</span> screen <span class="kw">of</span> screens.get(terminal)) &#123;</span><span class="ln">  screen.send(<span class="kw">await</span> load(terminal));</span><span class="ln">&#125;</span><span class="ln gap"> </span></div>
-						</div>
-				<div class="after" id="after">
-					<div class="new">
+			<div class="new">
+				<div class="new-head">
 					<div class="ways" role="tablist" aria-label="Ways to use Streamgres">
-								{ways.map((w, i) => (
-									<button type="button" role="tab" id={`way-${w.id}`} aria-controls={`way-${w.id}-code`} aria-selected={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1} data-file={w.file}>{w.name}</button>
-								))}
-							</div>
-							{ways.map((w, i) => (
-								<div class="way" role="tabpanel" id={`way-${w.id}-code`} aria-labelledby={`way-${w.id}`} hidden={i > 0}>
-									<pre class="mono" tabindex="0" aria-label={`${w.name} code`}>{w.code.map((line) => <span class:list={['ln', { add: line.trim(), same: line.includes('SELECT') }]} set:html={paint(line) || ' '} />)}</pre>
-									<p class="way-foot"><span>{w.result}</span><a href={w.href}>{w.guide}</a></p>
-								</div>
-							))}
+						{ways.map((w, i) => (
+							<button type="button" role="tab" id={`way-${w.id}`} aria-controls={`way-${w.id}-code`} aria-selected={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1}>{w.name}</button>
+						))}
 					</div>
-					<div class="res">
-						<p class="case-head result-head"><span>The live result</span></p>
-						<Flaps id="cut-rows" class="result" cols={flightCols.map((c) => ({ ...c, name: undefined }))} rows={flights.map(fullRow)} />
-					</div>
+					<button type="button" class="plain" id="way-copy">Copy</button>
 				</div>
+				{ways.map((w, i) => (
+					<div class="way" role="tabpanel" id={`way-${w.id}-code`} aria-labelledby={`way-${w.id}`} hidden={i > 0}>
+						<pre tabindex="0" aria-label={`${w.name} code`} set:html={lines(w.code)} />
+						<a class="link" href={w.href}>{w.guide}</a>
+					</div>
+				))}
+				<p>Your data stays in PostgreSQL. Add the crate to a Rust service, or run one server beside your database.</p>
 			</div>
 		</div>
 	</section>
 
-	<!-- what to use it for: the app on one side, the database on the other -->
-	<section class="sign uses" id="uses">
+	<!-- what to use it for: small apps that play their own writes -->
+	<section class="night" id="uses">
 		<div class="section-head">
 			<h2>What to use it for</h2>
-			<a class="link" href="/docs/why/#when-you-dont-need-it">And when you don’t need it</a>
+			<a class="link" href="/docs/why/#when-you-dont-need-it">When you don’t need it</a>
 		</div>
-		<div class="uses-in">
-			{sides.map((side) => (
-				<div class={`uses-${side.id}`} role="group" aria-labelledby={`uses-${side.id}`}>
-					<h3 id={`uses-${side.id}`}>{side.name}</h3>
-					{side.uses.map((use) => <button type="button" data-use={use.id} aria-pressed={use === first ? 'true' : 'false'}>{use.name}</button>)}
-				</div>
-			))}
-			<div class="case use">
-				<p class="case-head stack">
-					{sides.map((side) => <span class:list={{ on: side.uses.includes(first) }} data-for={side.uses.map((u) => u.id).join(' ')}>{side.where}</span>)}
-				</p>
-				<p class="stack use-sql">
-					{uses.map((use) => <code class:list={{ on: use === first }} data-for={use.id}>{use.sql}</code>)}
-				</p>
-				<Flaps id="use-board" cols={[{ n: 14 }, { n: 9, lit: true }]} rows={Array.from({ length: LINES }, (_, y) => first.rows[y] ?? ['', ''])} />
-				<p class="use-write"><code id="use-write"></code></p>
-				<div class="use-foot">
-					<p class="stack" aria-live="polite">
-						{uses.map((use) => <span class:list={{ on: use === first }} data-for={use.id}>{use.say}</span>)}
-					</p>
-					<p class="stack">
-						{sides.map((side) => <a class:list={['link', { on: side.uses.includes(first) }]} data-for={side.uses.map((u) => u.id).join(' ')} href={side.href}>{side.guide}</a>)}
-					</p>
-				</div>
+		<div class="uses">
+			<div class="uses-list" role="group" aria-label="Uses">
+				{uses.map((use, i) => <button type="button" data-use={use.id} aria-pressed={i === 0 ? 'true' : 'false'}><PixelIcon name={use.id} />{use.name}</button>)}
+			</div>
+			<div class="use" id="use">
+				<p class="use-top"><code id="use-sql">{uses[0].sql}</code><button type="button" class="plain" id="use-pause" hidden>Pause</button></p>
+				<div class="app" id="use-app" set:html={uses[0].frames[0]} />
+				<p class="use-foot"><span id="use-say" aria-live="polite">{uses[0].say}</span><a class="link" id="use-guide" href={guides[uses[0].runs].href}>{guides[uses[0].runs].text}</a></p>
 			</div>
 		</div>
 	</section>
 
-	<!-- benchmarks -->
-	<section class="night bench" id="measure">
-		<h2>22,500 writes a second on one CPU core</h2>
-		<p class="lead">At that rate every run kept up for its full two minutes. Half the changes were in the client within 2.1&nbsp;ms of PostgreSQL’s commit, and 99 of 100 within 13&nbsp;ms. At 30,000, five of six runs could not keep up.</p>
-		<p class="bench-name">Commit to client on one core, 99th percentile</p>
-		<Flaps id="bench-wide" class="only-wide" cols={benchCols(30, 2)} rows={bench(30)} labels={benchLabels} />
-		<Flaps id="bench-small" class="only-small" cols={benchCols(10, 1)} rows={bench(10)} labels={benchLabels} />
-		<dl class="times">
-			<div><dt>Clients that each receive every change, one core</dt><dd>2,000 writes a second, 99% within 20 ms. The most tested.</dd><dd class="num">300</dd></div>
-			<div><dt>Writes a second, two cores</dt><dd>99% within 7 ms. PostgreSQL and the writers gave out first.</dd><dd class="num">28,000</dd></div>
-			<div><dt>Viewers of one busy channel, two cores</dt><dd>100 writes a second, 99% within 60 ms. 3,200 viewers did not hold.</dd><dd class="num">2,800</dd></div>
-			<div><dt>First 500 rows of a query that is already live</dt><dd>3.9 ms when the query is new.</dd><dd class="num">2.0 ms</dd></div>
-			<div><dt>Routing a write among 10,000 live queries</dt><dd>0.9 µs among 100. Single run, Apple M4 Max.</dd><dd class="num">3.7 µs</dd></div>
-		</dl>
-		<div class="bench-end">
-			<a class="btn" href="/docs/project/benchmarks/">Every result, setup and limit</a>
-			<p><code id="bench-command">cargo run --release --bin bench</code><button type="button" id="bench-copy">Copy</button></p>
+	<!-- the benchmark, one dot for each write -->
+	<section class="bench" id="measure">
+		<div class="section-head">
+			<h2>22,500 writes a second on one CPU core</h2>
+			<p>Every dot is one write. One core of Streamgres keeps up with this many every second, each sent to two clients.</p>
 		</div>
+		<canvas id="dots" role="img" aria-label="22,500 dots, one for each write"></canvas>
+		<p class="bench-key"><span><b id="dots-lit">22,500</b> writes</span><a class="link" href="/docs/project/benchmarks/">Every result, setup and limit</a></p>
+		<ul class="facts">
+			<li><b>2.1 ms</b>for half the changes to reach the client</li>
+			<li><b>13 ms</b>for 99 of 100</li>
+			<li><b>300</b>clients each getting 2,000 changes a second, the most tested</li>
+			<li><b>30,000</b>writes a second is where five of six runs fell behind</li>
+		</ul>
 	</section>
 
 	<!-- built with streamgres -->
-	<section class="demos-row" id="demos">
+	<section class="follows" id="demos">
 		<div class="section-head">
 			<h2>Built with Streamgres</h2>
-			<a class="link" href="/demos/">All demos</a>
+			<a class="link" href="/docs/project/add-a-demo/">Add yours</a>
 		</div>
-		<div class="tiles lead-tile">
+		<div class="tiles two">
 			{featured.map((d) => (
 				<a class="tile" href={`/demos/${d.id}/`}><DemoThumb demo={d.data} /><b>{d.data.name}</b><span>{d.data.pitch}</span></a>
 			))}
-			<a class="tile yours" href="/docs/project/add-a-demo/"><b>Your project here</b><span>One Markdown file and a screenshot, added by pull request.</span></a>
 		</div>
 	</section>
 
-	<!-- close: what was merged last, read from git -->
-	<section class="sign close">
-		<div class="section-head">
-			<h2>Latest on main</h2>
-			<p>Every change is a pull request, reviewed in public.</p>
-		</div>
-		{commits.length > 0 && (
-			<>
-				<div class="case only-wide">
-					<Flaps
-						cols={[{ n: 7, name: 'Merged' }, { n: 5, name: 'PR', lit: true }, { n: SUBJECT, name: 'Change' }]}
-						rows={commits.map((c) => [day(c.date), c.pr ? `#${c.pr}` : '', fit(c.subject)])}
-						labels={commits.map((c) => `${day(c.date)}: ${c.subject}`)}
-					/>
-				</div>
-				<ul class="merged only-small">
-					{commits.map((c) => <li><span>{day(c.date)}</span>{c.subject}</li>)}
-				</ul>
-			</>
-		)}
-		<div class="acts">
-			<a class="btn" href={repo}>Read the code on GitHub</a>
-			<a class="link" href="/docs/project/contributing/">Send a change</a>
-		</div>
-	</section>
+	<!-- what was merged last, read from git -->
+	{commits.length > 0 && (
+		<section class="merged">
+			<div>
+				<h2>Latest on main</h2>
+				<p>Every change is a pull request, reviewed in public.</p>
+				<a class="link" href={repo}>Read the code</a>
+			</div>
+			<ul>
+				{commits.map((c) => (
+					<li><a href={c.pr ? `${repo}/pull/${c.pr}` : `${repo}/commit/${c.sha}`}><span>{day(c.date)}</span>{c.subject}<span>{c.pr ? `PR ${c.pr}` : c.sha}</span></a></li>
+				))}
+			</ul>
+		</section>
+	)}
 </SiteLayout>
 
 <script>
-	import { Board, whenSeen } from '../scripts/flaps';
+	import { startDots } from '../scripts/dots';
 	import { startHero } from '../scripts/hero';
 	import { startPlumbing } from '../scripts/plumbing';
 	import { startUses } from '../scripts/uses';
 	startHero();
 	startPlumbing();
 	startUses();
-	for (const id of ['bench-wide', 'bench-small']) {
-		const root = document.getElementById(id)!;
-		const board = new Board(root);
-		whenSeen(root, () => board.fill());
-	}
-
-	const copy = document.getElementById('bench-copy')!;
-	copy.addEventListener('click', async () => {
-		try {
-			await navigator.clipboard.writeText(document.getElementById('bench-command')!.textContent!);
-			copy.textContent = 'Copied';
-		} catch {
-			copy.textContent = 'Select to copy';
-		}
-		setTimeout(() => (copy.textContent = 'Copy'), 1600);
-	});
+	startDots();
 </script>

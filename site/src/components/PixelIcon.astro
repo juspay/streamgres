@@ -1,0 +1,13 @@
+---
+// One pixel icon in the colour of the text around it. Give it a size that is a
+// multiple of 21px, so that each square lands on whole pixels.
+import { iconPath, type Icon } from '../data/icons';
+
+interface Props {
+	name: Icon;
+	size?: number;
+}
+const { name, size = 42 } = Astro.props;
+---
+
+<svg viewBox="0 0 21 21" width={size} height={size} fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path d={iconPath(name)} /></svg>

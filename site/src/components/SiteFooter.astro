@@ -1,26 +1,28 @@
 ---
-import Mark from '../assets/mark.svg';
 import { discord, repo } from '../data/links.mjs';
 
-const lines: [string, [string, string][]][] = [
+const columns: [string, [string, string][]][] = [
 	['Start', [['Rust library', '/docs/start/library/'], ['Sync server', '/docs/start/server/'], ['Zero clients', '/docs/build/zero-clients/'], ['Migrate from zero-cache', '/docs/build/migrate-from-zero-cache/']]],
-	['Read', [['Why Streamgres', '/docs/why/'], ['How it works', '/docs/concepts/how-it-works/'], ['Benchmarks', '/docs/project/benchmarks/']]],
-	['Look up', [['Supported SQL', '/docs/reference/queries/'], ['Limits', '/docs/reference/limits/'], ['Configuration', '/docs/reference/configuration/'], ['Troubleshooting', '/docs/operate/troubleshooting/'], ['docs.rs', 'https://docs.rs/streamgres/latest/streamgres/']]],
-	['Take part', [...(discord ? [['Discord', discord] as [string, string]] : []), ['GitHub', repo], ['Issues', `${repo}/issues`], ['Contributing', '/docs/project/contributing/'], ['Add a demo', '/docs/project/add-a-demo/']]],
+	['Learn', [['How it works', '/docs/concepts/how-it-works/'], ['Supported SQL', '/docs/reference/queries/'], ['Limits', '/docs/reference/limits/'], ['Troubleshooting', '/docs/operate/troubleshooting/']]],
+	['Join in', [...(discord ? [['Discord', discord] as [string, string]] : []), ['GitHub', repo], ['Contribute', '/docs/project/contributing/'], ['Apache-2.0 license', `${repo}/blob/main/LICENSE`]]],
 ];
 ---
 
 <footer class="foot">
-	<div class="foot-mark">
-		<a class="brand" href="/" aria-label="Streamgres home"><Mark aria-hidden="true" />streamgres</a>
-		<a href={`${repo}/blob/main/LICENSE`}>Apache-2.0 license</a>
+	<div class="foot-in">
+		<div>
+			<h2>Put one query live</h2>
+			<a class="btn" href="/docs/start/library/">Get started</a>
+		</div>
+		<nav aria-label="Footer">
+			{columns.map(([name, links]) => (
+				<div>
+					<h3>{name}</h3>
+					<ul>{links.map(([text, href]) => <li><a href={href}>{text}</a></li>)}</ul>
+				</div>
+			))}
+		</nav>
 	</div>
-	<nav aria-label="Footer">
-		{lines.map(([name, links]) => (
-			<div>
-				<h2>{name}</h2>
-				<ul>{links.map(([text, href]) => <li><a href={href}>{text}</a></li>)}</ul>
-			</div>
-		))}
-	</nav>
+	<p class="credit">Icons from <a href="https://www.streamlinehq.com">Streamline</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>
+	<p class="word" aria-hidden="true"><span>streamgres</span><span>streamgres</span></p>
 </footer>

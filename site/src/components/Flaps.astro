@@ -1,50 +1,29 @@
 ---
-// A split-flap board. The letters are in the HTML, so it reads without scripts;
-// src/scripts/flaps.ts flips the ones that change. A letter at rest is one plain
-// element: a page holds hundreds, and only a flipping one is worth more.
+// A split-flap board whose rows are buttons. The letters are in the HTML, so it
+// reads without scripts; src/scripts/flaps.ts flips the ones that change. A
+// letter at rest is one plain element: only a flipping one is worth more.
 interface Column {
 	/** How many flaps wide, including the blank one that separates columns. */
 	n: number;
-	name?: string;
-	/** Orange letters: the part of the row that is live. */
-	lit?: boolean;
 	/** Left out on phones. */
 	wide?: boolean;
-	/** Draws a bar: each letter that is not blank becomes a lit flap. */
-	bar?: boolean;
 }
 interface Props {
-	id?: string;
+	id: string;
 	cols: Column[];
 	rows: string[][];
-	/** Rows are buttons. */
-	press?: boolean;
-	/** What a screen reader hears for each row; by default, its text. */
-	labels?: string[];
-	class?: string;
 }
-const { id, cols, rows, press = false, labels, class: name } = Astro.props;
+const { id, cols, rows } = Astro.props;
 const all = cols.reduce((sum, c) => sum + c.n, 0);
 const small = cols.reduce((sum, c) => sum + (c.wide ? 0 : c.n), 0);
-const named = cols.some((c) => c.name);
-const Row = press ? 'button' : 'div';
 const letters = (text: string, n: number) => [...text.toUpperCase().slice(0, n).padEnd(n)];
 ---
 
-<div id={id} class:list={['flaps', name]} style={`--all:${all};--small:${small}`} data-cols={cols.map((c) => c.n).join()}>
-	{named && (
-		<div class="flap-names" aria-hidden="true">
-			{cols.map((c) => <span class:list={{ wide: c.wide }} style={`--n:${c.n}`}>{c.name}</span>)}
-		</div>
-	)}
-	{rows.map((row, y) => (
-		<Row class="flap-row" type={press ? 'button' : undefined}>
-			<span class="sr-only">{labels?.[y] ?? row.join(' ').trim()}</span>
-			{cols.map((c, x) =>
-				letters(row[x] ?? '', c.n).map((ch) => (
-					<i class:list={['flap', { lit: c.lit, wide: c.wide, bar: c.bar, on: c.bar && ch.trim() }]} aria-hidden="true">{ch}</i>
-				)),
-			)}
-		</Row>
+<div id={id} class="flaps" style={`--all:${all};--small:${small}`} data-cols={cols.map((c) => c.n).join()}>
+	{rows.map((row) => (
+		<button class="flap-row" type="button">
+			<span class="sr-only">{row.join(' ')}</span>
+			{cols.map((c, x) => letters(row[x], c.n).map((ch) => <i class:list={['flap', { wide: c.wide }]} aria-hidden="true">{ch}</i>))}
+		</button>
 	))}
 </div>
