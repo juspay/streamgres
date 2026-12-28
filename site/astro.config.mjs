@@ -7,6 +7,7 @@ import { boardCode } from './src/plugins/board-code.mjs';
 import { cellBullets } from './src/plugins/cell-bullets.mjs';
 
 export default defineConfig({
+	site: process.env.SITE_URL, // where the site is served, such as https://example.com
 	markdown: { processor: satteri({ hastPlugins: [cellBullets] }) },
 	integrations: [
 		starlight({

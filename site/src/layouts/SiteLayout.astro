@@ -1,5 +1,6 @@
 ---
 import FontPreload from '../components/FontPreload.astro';
+import ShareImage from '../components/ShareImage.astro';
 import SiteFooter from '../components/SiteFooter.astro';
 import Mark from '../assets/mark.svg';
 import { discord, repo } from '../data/links.mjs';
@@ -25,6 +26,7 @@ const { title, description, current } = Astro.props;
 		<meta name="description" content={description} />
 		<meta property="og:title" content={title} />
 		<meta property="og:description" content={description} />
+		<ShareImage />
 		<meta name="theme-color" content="#ff6a13" />
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 		<FontPreload />
