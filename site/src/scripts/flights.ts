@@ -36,6 +36,14 @@ export function timetable() {
 	};
 }
 
+/** What the phone can watch: a query, and what plays while it is watched. */
+export type Watch = { id: string; name: string; where: string; kind: string; title: string; takes: (f: Flight) => boolean; order: number[] };
+export const watches: Watch[] = [
+	{ id: 'flight', name: 'Flight 214', where: 'id = 214', kind: 'Boarding pass, 214', title: 'Oslo', takes: (f) => f.id === 214, order: [1, 3, 1, 4, 1, 0] },
+	{ id: 'gate', name: 'Gate B7', where: "gate = 'B7'", kind: 'Leaving from gate', title: 'B7', takes: (f) => f.gate === 'B7', order: [4, 0, 1, 4, 2, 1] },
+	{ id: 'late', name: 'Delayed', where: "status = 'delayed'", kind: 'Status', title: 'Delayed', takes: (f) => f.status === 'delayed', order: [2, 5, 4, 3, 2, 5] },
+];
+
 /** The flight on the phone, as its row on the board. */
 export const MINE = 1;
 

@@ -7,7 +7,7 @@ import { guides, uses } from '../data/uses';
 import DemoThumb from '../components/DemoThumb.astro';
 import Flaps from '../components/Flaps.astro';
 import SiteLayout from '../layouts/SiteLayout.astro';
-import { COLS, MINE, row, seedFlights, sentence } from '../scripts/flights';
+import { COLS, MINE, row, seedFlights, sentence, watches } from '../scripts/flights';
 
 // The last five commits on main, read from git when the site builds.
 type Commit = { sha: string; subject: string; pr?: string; date: string };
@@ -120,16 +120,20 @@ const featured = (await getCollection('demos'))
 		</div>
 		<div class="phone" id="phone">
 			<div class="screen">
-				<p>Boarding pass, {mine.id}</p>
-				<h2>{mine.to}</h2>
-				<dl>
+				<p id="phone-kind">{watches[0].kind}</p>
+				<h2 id="phone-title">{watches[0].title}</h2>
+				<ul id="phone-list" hidden></ul>
+				<dl id="phone-pass">
 					<div><dt>Departs</dt><dd data-departs>{mine.departs}</dd></div>
 					<div><dt>Gate</dt><dd data-gate>{mine.gate}</dd></div>
 					<div><dt>Status</dt><dd data-status>{sentence(mine.status)}</dd></div>
 				</dl>
-				<div class="barcode" aria-hidden="true"></div>
-				<code>WHERE id = {mine.id}</code>
-				<div class="toast" id="toast" aria-hidden="true"><b></b>Flight {mine.id} to {mine.to}</div>
+				<div class="barcode" id="phone-code" aria-hidden="true"></div>
+				<div class="watch" id="phone-watch" role="group" aria-label="What the phone watches" hidden>
+					{watches.map((w, i) => <button type="button" aria-pressed={i === 0 ? 'true' : 'false'}>{w.name}</button>)}
+				</div>
+				<code id="phone-where">WHERE {watches[0].where}</code>
+				<div class="toast" id="toast" aria-hidden="true"><b></b><span></span></div>
 			</div>
 		</div>
 		<div class="hero-said">

@@ -511,6 +511,9 @@ section {
 	background: #fff;
 	opacity: 0;
 }
+.wire {
+	transition: top 0.2s var(--ease);
+}
 .wire.go::before {
 	animation: travel 0.5s ease-in;
 }
@@ -595,6 +598,81 @@ section {
 	border-radius: 3px;
 	font-size: calc(20 * var(--u));
 	font-weight: 650;
+}
+.screen ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.screen li {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	height: calc(50 * var(--u));
+	overflow: hidden;
+	border-top: 1px solid var(--rule);
+	font-size: calc(18 * var(--u));
+	white-space: nowrap;
+}
+.screen li b {
+	margin-right: calc(-8 * var(--u));
+	padding: 1px calc(8 * var(--u));
+	border-radius: 3px;
+	font-weight: 650;
+}
+.screen li.hot {
+	background: none;
+}
+.screen li.hot b {
+	background: var(--sign);
+}
+.screen li.none {
+	color: var(--soft);
+}
+.screen li.in {
+	animation: row-in 0.42s var(--ease);
+}
+.screen li.out {
+	animation: row-in 0.42s var(--ease) reverse forwards;
+	background: var(--wash);
+	color: var(--soft);
+	text-decoration: line-through;
+}
+@keyframes row-in {
+	from {
+		height: 0;
+		opacity: 0;
+	}
+}
+.watch {
+	display: flex;
+	gap: calc(4 * var(--u));
+	margin: auto 0 calc(8 * var(--u));
+	padding: calc(4 * var(--u));
+	border-radius: calc(12 * var(--u));
+	background: var(--wash);
+}
+.barcode:not([hidden]) + .watch {
+	margin-top: calc(6 * var(--u));
+}
+.watch button {
+	flex: 1 1 auto;
+	padding: calc(9 * var(--u)) 0;
+	border: 0;
+	border-radius: calc(9 * var(--u));
+	background: none;
+	font-size: calc(14 * var(--u));
+	font-weight: 600;
+	line-height: 1.2;
+	white-space: nowrap;
+}
+.watch button:hover {
+	background: var(--rule);
+}
+.watch button[aria-pressed='true'] {
+	background: var(--ink);
+	color: #fff;
 }
 .screen > code {
 	color: var(--soft);
