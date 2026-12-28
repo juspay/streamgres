@@ -1,6 +1,7 @@
 import type { APIRoute, GetStaticPaths } from 'astro';
 import { getCollection, type CollectionEntry } from 'astro:content';
 import { docSections } from '../data/doc-sections';
+import { queries, writes } from '../data/matching';
 
 // Every docs page as plain Markdown, at its path plus `.md`
 // (/docs/concepts/how-it-works.md), for AI agents and tools that read text.
@@ -19,6 +20,14 @@ function sequence(block: string): string {
 	return [...steps, ...(caption ? ['', caption] : [])].join('\n');
 }
 
+// <Matching /> as a table: what each live query receives for each write.
+const matching = () =>
+	[
+		`| Live query | ${writes.map((w) => w.name).join(' | ')} |`,
+		`| --- |${' --- |'.repeat(writes.length)}`,
+		...queries.map((q, i) => `| ${q} | ${writes.map((w) => w.gets[i]).join(' | ')} |`),
+	].join('\n');
+
 // MDX imports and component tags mean nothing as text: drop the imports and
 // replace each component with plain Markdown.
 function plain(body: string): string {
@@ -26,6 +35,7 @@ function plain(body: string): string {
 		.replace(/^import .*$/gm, '')
 		.replace(/<Pending what="([^"]*)"\s*\/>/g, '> Coming: $1')
 		.replace(/<DocSections\s*\/>/g, () => docSections.map((s) => `- [${s.name}](${s.href}): ${s.say}`).join('\n'))
+		.replace(/<Matching\s*\/>/g, matching)
 		.replace(/<LiveCounters\s*\/>/g, '')
 		.replace(/<Sequence[\s\S]*?\n\/>/g, sequence)
 		.replace(/<\/?Tabs>/g, '')

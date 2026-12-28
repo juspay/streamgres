@@ -3,6 +3,7 @@ title: How it works
 description: "How Streamgres turns a SQL query into a live query: one read, then only the changes that matter to it."
 ---
 
+import Matching from '../../../../components/Matching.astro';
 import Sequence from '../../../../components/Sequence.astro';
 
 An ordinary query answers once. A **live query** keeps answering: when the data changes, so does the result you already have. Streamgres does this without asking PostgreSQL the same question again.
@@ -31,14 +32,9 @@ PostgreSQL already publishes its committed changes for replicas, through logical
 
 Streamgres does not try each write against every live query. It keeps an index of what the queries are looking for, and looks the changed row up in it, much as PostgreSQL uses an index to find rows.
 
-Say someone closes a ticket that belongs to team 3:
+Send a write and see which screens hear about it:
 
-| Live query | What it receives |
-| --- | --- |
-| Open tickets of team 3 | The ticket is removed |
-| Closed tickets | The ticket is added |
-| All tickets of team 3 | The ticket is updated |
-| Open tickets of team 5 | Nothing |
+<Matching />
 
 The number of open queries hardly changes the cost of a write. In the benchmark, 100 times more live queries made this lookup about 4 times slower: 3.7 µs instead of 0.9 µs. See [Performance](/docs/project/benchmarks/).
 

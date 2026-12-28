@@ -1,0 +1,290 @@
+---
+// One write leaves PostgreSQL as a square, passes through Streamgres and lands
+// only on the screens whose query it matters to. Press a write to send it.
+// Without a script it shows the first write, already delivered.
+import Mark from '../assets/mark.svg';
+import { queries, writes } from '../data/matching';
+import PixelIcon from './PixelIcon.astro';
+---
+
+<match-demo class="not-content" data-writes={JSON.stringify(writes.map((w) => w.gets))}>
+	<div class="writes" role="group" aria-label="Send a write">
+		{writes.map((w, i) => <button type="button" aria-pressed={i === 0 ? 'true' : 'false'}>{w.name}</button>)}
+	</div>
+	<div class="map">
+		<div class="node db"><PixelIcon name="operate" size={63} /><span>PostgreSQL</span></div>
+		<i class="line" aria-hidden="true"></i>
+		<div class="node mid"><Mark width="63" height="63" aria-hidden="true" /><span>Streamgres</span></div>
+		<ul aria-live="polite">
+			{queries.map((q, i) => (
+				<li class:list={{ on: writes[0].gets[i] !== 'Nothing' }}>
+					<PixelIcon name="monitor" />
+					<span class="q">{q}</span>
+					<b>{writes[0].gets[i]}</b>
+				</li>
+			))}
+		</ul>
+	</div>
+</match-demo>
+
+<script>
+	const still = matchMedia('(prefers-reduced-motion: reduce)');
+	const SQUARE = 12;
+
+	class MatchDemo extends HTMLElement {
+		private run = 0;
+		private squares: HTMLElement[] = [];
+
+		connectedCallback() {
+			const buttons = [...this.querySelectorAll('button')];
+			const writes: string[][] = JSON.parse(this.dataset.writes!);
+			const send = (i: number) => {
+				buttons.forEach((b, j) => b.setAttribute('aria-pressed', String(i === j)));
+				void this.send(writes[i]);
+			};
+			buttons.forEach((b, i) => b.addEventListener('click', () => send(i)));
+			if (still.matches) return;
+			// Once by itself, when the reader gets to it.
+			new IntersectionObserver((seen, watcher) => {
+				if (!seen.some((s) => s.isIntersecting)) return;
+				watcher.disconnect();
+				if (!this.run) send(0);
+			}, { threshold: 0.6 }).observe(this);
+		}
+
+		private async send(gets: string[]) {
+			const run = ++this.run;
+			this.squares.forEach((s) => s.remove());
+			this.squares = [];
+			const screens = [...this.querySelectorAll('li')];
+			const land = (li: HTMLElement, what: string) => {
+				li.classList.toggle('on', what !== 'Nothing');
+				li.querySelector('b')!.textContent = what;
+			};
+			if (still.matches) return screens.forEach((li, i) => land(li, gets[i]));
+
+			for (const li of screens) {
+				li.classList.remove('on');
+				li.querySelector('b')!.textContent = '';
+			}
+			const map = this.querySelector('.map')!;
+			const box = map.getBoundingClientRect();
+			const at = (el: Element) => {
+				const r = el.getBoundingClientRect();
+				return { left: r.left - box.left, right: r.right - box.left, x: r.left - box.left + r.width / 2, y: r.top - box.top + r.height / 2 };
+			};
+			const db = at(this.querySelector('.db svg')!);
+			const mid = at(this.querySelector('.mid svg')!);
+			const bus = at(this.querySelector('ul')!).left;
+
+			const first = this.square(map);
+			await this.travel(first, [[db.right, db.y], [mid.left - SQUARE / 2, mid.y]], 520);
+			if (run !== this.run) return;
+			first.remove();
+			this.querySelector('.mid')!.animate([{ transform: 'none' }, { transform: 'scale(1.08)' }, { transform: 'none' }], 260);
+			await new Promise((done) => setTimeout(done, 200));
+			if (run !== this.run) return;
+
+			await Promise.all(
+				screens.map(async (li, i) => {
+					if (gets[i] === 'Nothing') return;
+					const screen = at(li.querySelector('svg')!);
+					const square = this.square(map);
+					await this.travel(square, [[mid.right, mid.y], [bus, mid.y], [bus, screen.y], [screen.left, screen.y]], 780);
+					square.remove();
+					if (run === this.run) land(li, gets[i]);
+				}),
+			);
+			if (run === this.run) screens.forEach((li, i) => land(li, gets[i]));
+		}
+
+		private square(map: Element) {
+			const el = document.createElement('i');
+			el.className = 'square';
+			el.setAttribute('aria-hidden', 'true');
+			map.append(el);
+			this.squares.push(el);
+			return el;
+		}
+
+		/** Along the corners of a path, at one speed. */
+		private travel(el: HTMLElement, path: number[][], duration: number) {
+			const far = path.map(([x, y], i) => (i ? Math.abs(x - path[i - 1][0]) + Math.abs(y - path[i - 1][1]) : 0));
+			const total = far.reduce((a, b) => a + b);
+			let gone = 0;
+			const frames = path.map(([x, y], i) => ({
+				offset: Math.min(1, (gone += far[i]) / total),
+				transform: `translate(${x - SQUARE / 2}px, ${y - SQUARE / 2}px)`,
+			}));
+			return el.animate(frames, { duration, fill: 'both' }).finished.catch(() => {});
+		}
+	}
+	customElements.define('match-demo', MatchDemo);
+</script>
+
+<style is:global>
+	match-demo {
+		display: block;
+		margin: 1.5rem 0;
+		padding: 1rem;
+		border: 2px solid var(--sl-color-gray-5);
+		border-radius: 5px;
+		line-height: 1.3;
+	}
+	match-demo .writes {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem;
+		margin-bottom: 1.5rem;
+	}
+	match-demo button {
+		padding: 0.5rem 0.7rem;
+		border: 2px solid var(--sl-color-gray-5);
+		border-radius: 4px;
+		background: none;
+		color: var(--sl-color-white);
+		font: 600 0.875rem/1.2 var(--__sl-font);
+		cursor: pointer;
+	}
+	match-demo button:hover {
+		border-color: var(--sl-color-white);
+	}
+	match-demo button[aria-pressed='true'] {
+		border-color: var(--sl-color-white);
+		background: var(--sl-color-white);
+		color: var(--sl-color-black);
+	}
+	match-demo .map {
+		position: relative;
+		display: grid;
+		grid-template-columns: auto minmax(1.5rem, 1fr) auto minmax(0, auto);
+		align-items: center;
+		color: var(--sl-color-white);
+	}
+	match-demo .node {
+		position: relative;
+		display: grid;
+		justify-items: center;
+	}
+	match-demo .node svg {
+		color: inherit;
+	}
+	match-demo .node span {
+		position: absolute;
+		top: calc(100% + 0.5rem);
+		font-size: 0.8rem;
+		font-weight: 600;
+	}
+	match-demo .line,
+	match-demo li::before {
+		height: 2px;
+		background: var(--sl-color-gray-4);
+	}
+	match-demo ul {
+		position: relative;
+		margin: 0 0 0 2.5rem;
+		padding: 0;
+		border-left: 2px solid transparent;
+		list-style: none;
+	}
+	/* from Streamgres to the upright line, then down it, first screen to last */
+	match-demo ul::before {
+		position: absolute;
+		top: calc(50% - 1px);
+		left: -2.5rem;
+		width: 2.5rem;
+		height: 2px;
+		background: var(--sl-color-gray-4);
+		content: '';
+	}
+	match-demo ul::after {
+		position: absolute;
+		top: 2.25rem;
+		bottom: 2.25rem;
+		left: -2px;
+		width: 2px;
+		background: var(--sl-color-gray-4);
+		content: '';
+	}
+	match-demo li {
+		position: relative;
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		column-gap: 0.75rem;
+		align-content: center;
+		height: 4.5rem;
+		padding-left: 1.75rem;
+		color: var(--sl-color-gray-3);
+	}
+	match-demo li::before {
+		position: absolute;
+		top: calc(50% - 1px);
+		left: 0;
+		width: 1.4rem;
+		content: '';
+	}
+	match-demo li svg {
+		grid-row: 1 / 3;
+		align-self: center;
+	}
+	match-demo .q {
+		align-self: end;
+		font-size: 0.875rem;
+	}
+	match-demo li b {
+		justify-self: start;
+		min-height: 1.35em;
+		padding: 0.05rem 0.35rem;
+		margin-left: -0.35rem;
+		border-radius: 3px;
+		font-size: 0.9rem;
+	}
+	match-demo li.on {
+		color: var(--sl-color-white);
+	}
+	match-demo li.on b {
+		background: #ff6a13;
+		color: #111110;
+	}
+	match-demo .square {
+		position: absolute;
+		z-index: 1;
+		top: 0;
+		left: 0;
+		width: 12px;
+		height: 12px;
+		background: #ff6a13;
+		outline: 2px solid var(--sl-color-black);
+	}
+	@media (max-width: 480px) {
+		match-demo .node svg {
+			width: 42px;
+			height: 42px;
+		}
+		match-demo .node span {
+			font-size: 0.7rem;
+		}
+		/* side by side the two names would touch */
+		match-demo .mid span {
+			top: auto;
+			bottom: calc(100% + 0.5rem);
+		}
+		match-demo .map {
+			grid-template-columns: auto minmax(0.75rem, 1fr) auto minmax(0, auto);
+		}
+		match-demo ul {
+			margin-left: 1.25rem;
+		}
+		match-demo ul::before {
+			left: -1.25rem;
+			width: 1.25rem;
+		}
+		match-demo li {
+			column-gap: 0.5rem;
+			padding-left: 1rem;
+		}
+		match-demo li::before {
+			width: 0.75rem;
+		}
+	}
+</style>
