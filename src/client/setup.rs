@@ -708,7 +708,11 @@ mod tests {
             }
         }
         for app in apps {
-            client.batch_execute(&app_cleanup_sql(&app)).await.unwrap();
+            // One leftover that cannot be dropped (e.g. owned by another
+            // role) must not fail every setup test; log it and move on.
+            if let Err(err) = client.batch_execute(&app_cleanup_sql(&app)).await {
+                eprintln!("skipping stale test stack {app} that could not be dropped: {err}");
+            }
         }
     }
 
