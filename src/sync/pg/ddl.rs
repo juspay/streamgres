@@ -35,9 +35,10 @@ pub struct DdlSource {
 }
 
 /// What one message meant: the changes to absorb, in the order they
-/// apply, and the catalog they make. A column added carries the row
-/// layout of that catalog's table, the one every row decoded from then on
-/// shares, so a row on it is known complete at a glance.
+/// apply, and the catalog they make. A column added carries its table's
+/// row layout up to that column. The last one's is the layout of that
+/// catalog's table, the one every row decoded from then on shares, so a
+/// row on it is known complete at a glance.
 #[derive(Debug)]
 pub struct Classified {
     pub changes: Vec<SchemaChange>,
