@@ -77,6 +77,8 @@ struct Linked {
 ///   containing it, plus the handle the column index files it under.
 /// - `columns`: column → the value index over that column's conditions;
 ///   the probe path of a write.
+/// - `always_true`: empty literal NOT IN leaves, independent of row values;
+///   these still participate in shared disjunct counting and replacement.
 /// - `by_disjunct`: [`Disjunct`] (as produced by
 ///   [`crate::model::Where::to_dnf`], its conditions carried inside) → its
 ///   shared counter, so an identical disjunct registered again reuses the
@@ -99,6 +101,10 @@ struct Linked {
 pub(super) struct TableIndex {
     by_condition: HashMap<Condition, Linked>,
     columns: HashMap<ColumnName, ColumnIndex>,
+    /// Empty literal NOT IN leaves match independently of the row's column
+    /// values, including a NULL or absent composite component. Keep their
+    /// handles indexed so condition replacement still works in place.
+    always_true: Vec<CondRef>,
     /// The composite keys among `columns`: a row has no column of such a
     /// name, so a probe computes their values from the row
     /// ([`ColumnName::of`]) after the row's own columns are probed.
@@ -165,7 +171,11 @@ impl TableIndex {
         for condition in &disjunct.conditions {
             if !self.by_condition.contains_key(condition) {
                 let handle = CondRef(Rc::new(condition.clone()));
-                self.column_index(&condition.column).file(&handle);
+                if condition.is_empty_not_in() {
+                    self.always_true.push(handle.clone());
+                } else {
+                    self.column_index(&condition.column).file(&handle);
+                }
                 self.by_condition.insert(
                     condition.clone(),
                     Linked {
@@ -198,6 +208,10 @@ impl TableIndex {
         let Some(linked) = self.by_condition.remove(condition) else {
             return;
         };
+        if condition.is_empty_not_in() {
+            self.always_true.retain(|handle| *handle != linked.handle);
+            return;
+        }
         if let Some(column) = self.columns.get_mut(&condition.column) {
             column.unfile(&linked.handle);
             if column.is_empty() {
@@ -362,8 +376,8 @@ impl TableIndex {
     ///
     /// Looks each column value of the row up in that column's index (and
     /// each composite key's value, computed from the row, up in the
-    /// key's), which yields exactly the conditions the value satisfies
-    /// (each at most once); every one bumps the shared counters of the disjuncts
+    /// key's), then includes the always-true leaves, yielding exactly the
+    /// conditions the row satisfies (each at most once); every one bumps the shared counters of the disjuncts
     /// containing it, and a counter reaching its size fires all of its
     /// subscribers. `epoch` must be a
     /// fresh, monotonically increased write number — it is what lazily
@@ -380,7 +394,7 @@ impl TableIndex {
         stats: &mut IvmStats,
     ) -> Vec<SubId> {
         let mut fired: Vec<SubId> = Vec::new();
-        let mut candidates: Vec<CondRef> = Vec::new();
+        let mut candidates = self.always_true.clone();
         for (column, value) in row.iter() {
             if let Some(index) = self.columns.get(column.as_str()) {
                 stats.columns_probed += 1;

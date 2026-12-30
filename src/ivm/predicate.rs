@@ -2,10 +2,12 @@
 //!
 //! NULL semantics follow SQL, collapsed to two-valued logic: any comparison
 //! that touches `Null` — the row's value, the condition's value, or a
-//! missing column — evaluates to `false`, for every operator including
-//! `NEQ` and `NOT_IN`. The null tests are the exception: `IS NULL` holds
+//! missing column — evaluates to `false` for ordinary comparisons including
+//! `NEQ` and nonempty `NOT_IN`. The null tests are an exception: `IS NULL` holds
 //! for a `Null` or missing column and `IS NOT NULL` for a present,
-//! non-`Null` one; with any operand but `Null` neither ever holds.
+//! non-`Null` one; with any operand but `Null` neither ever holds. An empty
+//! literal NOT IN list is another exception: it makes no comparisons and
+//! is always true, matching the SQL renderer's constant TRUE.
 //!
 //! Every function threads an `evaluated` counter so callers can observe how
 //! much work routing a write actually costs (see `crate::ivm::IvmStats`).
@@ -73,6 +75,7 @@ pub fn eval_condition(cond: &Condition, row: &RowData, evaluated: &mut u64) -> b
                     .is_some_and(|actual| !actual.is_null());
         }
         EXISTS => return false,
+        NOT_IN if cond.is_empty_not_in() => return true,
         _ => {}
     }
     let Some(actual) = cond.column.of(row) else {
@@ -203,6 +206,22 @@ mod tests {
         assert!(check(&Where::condition("priority", NOT_IN, cold), &r));
     }
 
+    /// No comparison is performed against an empty literal list.
+    #[test]
+    fn empty_not_in_matches_null_and_missing_values() {
+        let empty = Value::List(vec![]);
+        let not_in = Where::condition("status", NOT_IN, empty.clone());
+        let in_empty = Where::condition("status", IN, empty);
+        for image in [
+            row(vec![("status", Value::String("OPEN".into()))]),
+            row(vec![("status", Value::Null)]),
+            row(vec![]),
+        ] {
+            assert!(check(&not_in, &image));
+            assert!(!check(&in_empty, &image));
+        }
+    }
+
     /// NULL semantics: a `Null` row value is `false` for every operator
     /// (`NEQ` and `NOT_IN` included), and a missing column behaves the same;
     /// a `Null` *inside* an IN/NOT_IN list is never matched by `IN` and
@@ -265,7 +284,7 @@ mod tests {
 
     /// A composite key compares as one value: equal to a list of its
     /// components, a member of a list or set of such lists; a `NULL`
-    /// component makes every comparison false, `NOT IN` included, and an
+    /// component makes nonempty comparisons false, `NOT IN` included, and an
     /// ordering or null test on a composite is never true.
     #[test]
     fn composite_keys_compare_whole() {
@@ -305,6 +324,7 @@ mod tests {
             &leaf(NOT_IN, Value::List(vec![pair(7, 43)])),
             &null_part
         ));
+        assert!(check(&leaf(NOT_IN, Value::List(vec![])), &null_part));
         assert!(!check(&leaf(IS, Value::Null), &null_part));
     }
 
