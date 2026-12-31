@@ -197,7 +197,8 @@ DDL in that transaction's WAL.
   named `"public"."a.b"`, and table `x` of schema `a.b` is `"a.b"."x"`. No
   two tables share a name, so `public."a.b"` and table `b` of schema `a`
   (named `a.b`) are both served.
-- Tables with large TOASTed columns need `REPLICA IDENTITY FULL`.
+- Tables with large TOASTed columns need no `REPLICA IDENTITY FULL`: a value
+  an update left alone is taken from the row already held, or read by key.
 
 ### Schema changes
 

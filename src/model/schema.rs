@@ -248,6 +248,13 @@ impl ColumnName {
         }
         Some(Cow::Owned(Value::List(components)))
     }
+
+    /// Whether the row's value under this name is not known: the change
+    /// feed left the column, or a component of the key, out of the image
+    /// ([`RowData::partial`]).
+    pub fn unknown_in(&self, row: &RowData) -> bool {
+        row.is_partial() && self.parts().any(|part| !row.contains_key(part))
+    }
 }
 
 impl From<&str> for ColumnName {

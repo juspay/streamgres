@@ -1750,7 +1750,10 @@ fn unchanged_out_of_line_values_are_never_lost() {
 
         let (sub, step) = runtime.register(MultiTableReadQuery::single(SingleTableReadQuery::new(
             table.as_str(),
-            Where::condition("channel", ComparisonOperator::EQ, "a"),
+            Where::AND(vec![
+                Where::condition("channel", ComparisonOperator::EQ, "a"),
+                Where::is_not_null("md"),
+            ]),
             OrderBy::new("id", Order::ASC),
             u32::MAX,
         )));

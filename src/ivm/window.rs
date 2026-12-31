@@ -1155,6 +1155,12 @@ fn lexicographic(
     }
 }
 
+/// Whether where `row` sorts under `order` is not known: the change feed
+/// left out a column it orders by.
+pub fn order_unknown(order: &[OrderBy], row: &DataFrameRow) -> bool {
+    order.iter().any(|by| by.column.unknown_in(&row.data))
+}
+
 /// The order of two rows under `order`: the first differing column
 /// decides, reversed for DESC; a full tie is `Equal`. The comparison the
 /// storage doubles sort by.

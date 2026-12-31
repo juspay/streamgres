@@ -7,6 +7,11 @@
 //! for a `Null` or missing column and `IS NOT NULL` for a present,
 //! non-`Null` one; with any operand but `Null` neither ever holds.
 //!
+//! A column the change feed left out of a partial image is not `Null` but
+//! unknown, and a condition on it holds: a partial image satisfies a filter
+//! when the whole row might. Nobody is sent such a row; it is read again by
+//! primary key, and the whole row decides.
+//!
 //! Every function threads an `evaluated` counter so callers can observe how
 //! much work routing a write actually costs (see `crate::ivm::IvmStats`).
 
@@ -63,6 +68,9 @@ pub fn eval_condition(cond: &Condition, row: &RowData, evaluated: &mut u64) -> b
     use ComparisonOperator::*;
     if cond.column.is_composite() && !matches!(cond.comparison_operator, EQ | NEQ | IN | NOT_IN) {
         return false;
+    }
+    if cond.comparison_operator != EXISTS && cond.column.unknown_in(row) {
+        return true;
     }
     match cond.comparison_operator {
         IS => return cond.value.is_null() && row.get(&cond.column).is_none_or(Value::is_null),
