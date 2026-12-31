@@ -38,7 +38,12 @@
 //!   refill at the frontier rather than at the worst *held* row is what
 //!   keeps the top-`L` exact: a row admitted while the buffer had room
 //!   can never push the refill threshold past storage rows that were
-//!   never fetched, and rows tying the frontier stay reachable.
+//!   never fetched, and rows tying the frontier stay reachable. A refill
+//!   can add nothing while storage still has rows, when later writes took
+//!   its rows out. If the page is short then, the next refill asks for
+//!   twice as many rows, which reaches past a bulk delete in few reads and
+//!   past rows that tie. Refills stop once the page has its limit up to the
+//!   frontier, or storage is exhausted.
 //!
 //! `ORDER BY` may name several columns, compared in turn. The order value
 //! of a row is then a tuple, the frontier one too, and the boundary and
@@ -219,9 +224,10 @@ const MERGE_FROM: usize = 32;
 /// key (`held`, so whether a row is held and where it sits cost a lookup
 /// and a binary search, never a walk), the storage frontier the boundary
 /// and the refill threshold are anchored at, the keys last delivered to
-/// the layer above (the prefix at the last step), whether the last
-/// refill brought nothing new (`stalled`: no further refill is asked for
-/// until the held rows change), whether the order is unique (`unique`:
+/// the layer above (the prefix at the last step), whether another refill
+/// would not help (`stalled`: none is asked for until the held rows
+/// change), the fewest rows the next refill asks for (`refill_floor`, see
+/// [`Window::note_refill`]), whether the order is unique (`unique`:
 /// it ends in the row key, so no row ties the frontier), whether the
 /// frontier row itself is still to be read (`inclusive`: an evicted row
 /// sits at the frontier, unheld; a read's worst row was decided already),
@@ -235,6 +241,7 @@ pub(super) struct Window {
     inclusive: bool,
     shown: Vec<DataFrameKey>,
     stalled: bool,
+    refill_floor: u32,
     unique: bool,
     page: Option<Page>,
     version: u64,
@@ -257,6 +264,7 @@ impl Window {
             inclusive: false,
             shown: Vec::new(),
             stalled: false,
+            refill_floor: 0,
             unique: false,
             page: None,
             version: 0,
@@ -897,13 +905,39 @@ impl Window {
         }
     }
 
-    /// Record that a landed refill tagged `added` new rows: none means
-    /// storage has nothing the window lacks, and asking again would ask
-    /// for the same rows.
-    pub(super) fn note_refill(&mut self, added: usize) {
-        if added == 0 {
-            self.stalled = true;
-        }
+    /// Record that a refill of `limit` rows landed and tagged `added` new
+    /// ones. The window stalls when the page has its limit, or when storage
+    /// is exhausted and nothing was added. A refill that added nothing to a
+    /// short page makes the next one ask for twice as many rows, up to
+    /// `row_limit`. A page read in batches grows its batches itself.
+    pub(super) fn note_refill(&mut self, added: usize, limit: u32, row_limit: usize) {
+        self.stalled = match &self.frontier {
+            None => added == 0,
+            Some(frontier) => self.filled_up_to(frontier),
+        };
+        self.refill_floor = if added > 0 || self.stalled || self.page.is_some() {
+            0
+        } else {
+            limit.saturating_mul(2).min(row_limit as u32)
+        };
+    }
+
+    /// Whether the settled rows at or better than `frontier` make up the
+    /// user's limit. Every row better than the frontier is held, so the page
+    /// is then exact, whichever of the tied rows it shows.
+    fn filled_up_to(&self, frontier: &[Value]) -> bool {
+        let within = self
+            .entries
+            .partition_point(|(value, _)| !is_worse(value, frontier, &self.order));
+        self.entries[..within]
+            .iter()
+            .filter(|(_, key)| {
+                self.page
+                    .as_ref()
+                    .is_none_or(|page| page.admitted.contains(key))
+            })
+            .count()
+            >= self.user_limit
     }
 
     /// Start the next round (see [`Round`]): for a window that is not a
@@ -1481,6 +1515,7 @@ impl SingleTableIVM {
         if limit == 0 {
             return;
         }
+        let limit = limit.max(window.refill_floor);
         let mut parts = vec![(*query.filter).clone()];
         parts.extend(threshold);
         let refill_query = SingleTableReadQuery {

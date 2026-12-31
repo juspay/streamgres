@@ -284,6 +284,54 @@ async fn drain(
     }
 }
 
+/// A transaction archives a LIMIT page's rows and all those of a refill
+/// already read. The page still shows the rows PostgreSQL has left.
+#[test]
+fn a_refill_archived_before_it_lands_reads_on() {
+    let Some(dsn) = dsn() else { return };
+    block_on(async {
+        let names = Names::new("limitrefill");
+        let client = prepare(&dsn, &names).await;
+        let run = async |sql: &str| {
+            let sql = sql.replace("tickets", &names.tickets);
+            client.batch_execute(&sql).await.expect("write");
+        };
+        run("TRUNCATE tickets;
+             INSERT INTO tickets SELECT id, 'OPEN', 7, id FROM generate_series(1, 40) AS id")
+        .await;
+        let catalog = Arc::new(names.catalog());
+        let mut stream = PgStream::open(&dsn, &names.slot, &names.publication, catalog.clone())
+            .await
+            .expect("open stream");
+        let storage = PgStorage::connect(&dsn, catalog).await.expect("connect");
+        let mut runtime = Runtime::new(MultiTableIVM::new());
+        catch_up(&mut runtime, &mut stream, &[&storage]).await;
+        let mut query = names.spec().main_table;
+        query.limit = 5;
+        let (sub, step) = runtime.register(MultiTableReadQuery::single(query));
+        drain(&mut runtime, &storage, &mut stream, step.selects).await;
+
+        run("DELETE FROM tickets WHERE id <= 6").await;
+        let refill = catch_up(&mut runtime, &mut stream, &[&storage])
+            .await
+            .remove(0);
+        let read = storage.select(&refill.query).await.expect("select");
+        assert_eq!(
+            read.rows.len(),
+            refill.query.limit as usize,
+            "a full refill"
+        );
+        run("UPDATE tickets SET status = 'ARCHIVED' WHERE id <= 30").await;
+        let mut pending = catch_up(&mut runtime, &mut stream, &[&storage]).await;
+        pending.extend(runtime.fetched(refill.id, read).selects);
+        drain(&mut runtime, &storage, &mut stream, pending).await;
+
+        let shown = ids(runtime.engine().rows_for(sub, QueryPart::main()));
+        assert_eq!(shown, (31..=35).collect());
+        cleanup(&dsn, &client, &names).await;
+    });
+}
+
 /// The registration scenario: the main part's snapshot is held open while
 /// writes commit behind it, including one from a transaction that was
 /// already open when the snapshot was taken; the snapshot is behind the
