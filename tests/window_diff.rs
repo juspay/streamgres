@@ -2,14 +2,16 @@
 //! subscriptions (ascending, descending, several columns, ties, filters)
 //! under a long run of inserts, updates and deletes. After every write,
 //! each client's view, built from nothing but the operations it was sent,
-//! must equal the best `L` rows storage holds for its query. Debug builds
+//! must equal the best `L` rows storage holds for its query — by order
+//! value, since rows tying under an order that is not unique may stand
+//! in for each other, as in SQL. Debug builds
 //! also compare every diff with a whole comparison of the prefix inside
 //! the engine, so this run checks the fast path step by step as well.
 
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use streamgres::ivm::{SingleTableIVM, SubId, evaluate, order_rows};
+use streamgres::ivm::{SingleTableIVM, SubId, evaluate, order_cmp, order_rows};
 use streamgres::model::*;
 use streamgres::sync::{Local, MemoryStorage};
 
@@ -97,6 +99,10 @@ fn queries() -> Vec<SingleTableReadQuery> {
         q(&low_b, vec![by("a", Order::ASC), by("id", Order::DESC)], 6),
         q(&low_b, vec![by("b", Order::DESC), by("id", Order::ASC)], 30),
         q(&all, vec![by("a", Order::ASC), by("id", Order::ASC)], 500),
+        q(&all, vec![by("a", Order::ASC)], 3),
+        q(&all, vec![by("a", Order::DESC)], 8),
+        q(&low_b, vec![by("b", Order::ASC)], 5),
+        q(&all, vec![by("b", Order::DESC), by("a", Order::ASC)], 20),
     ]
 }
 
@@ -193,7 +199,29 @@ fn run(seed: u64, initial: i64, writes: usize) {
                     other => panic!("a row without an id: {other:?}"),
                 })
                 .collect();
-            if have != want {
+            let values = |keys: &[DataFrameKey], image: &dyn Fn(i64) -> Option<DataFrameRow>| {
+                keys.iter()
+                    .map(|key| {
+                        let id = match key.pkey_value.get("id") {
+                            Some(Value::Int(id)) => *id,
+                            _ => -1,
+                        };
+                        let image = image(id);
+                        query
+                            .order_by
+                            .iter()
+                            .map(|clause| {
+                                image
+                                    .as_ref()
+                                    .and_then(|row| row.data.get(&clause.column).cloned())
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let shown = |id: i64| view.get(&key(id)).cloned();
+            let stored = |id: i64| rows.get(&id).cloned();
+            if values(&have, &shown) != values(&want, &stored) {
                 let show = |keys: &[DataFrameKey]| -> Vec<String> {
                     keys.iter()
                         .map(|key| {
@@ -255,4 +283,45 @@ fn windows_stay_exact_over_a_larger_table() {
     for seed in [0x1234_5678_9ABC_DEF1, 0x0FED_CBA9_8765_4321] {
         run(seed, 400, 2_000);
     }
+}
+
+/// Under an order that is not unique, a held row tying the frontier is as
+/// good as any row storage holds at that value: when an update moves a
+/// shown row down to tie the frontier, the page is complete, with the
+/// held tie in the freed seat, and no refill is asked for (one would
+/// trade tying rows in and out of the window forever, as nothing better
+/// than the frontier exists to fetch).
+#[test]
+fn a_page_ending_in_ties_with_the_frontier_needs_no_refill() {
+    let storage = Rc::new(MemoryStorage::new());
+    for id in 1..=8 {
+        storage.apply(&upsert(id, if id <= 3 { 1 } else { 2 }, 0, true));
+    }
+    let mut ivm: Ivm = Local::new(SingleTableIVM::new(), storage.clone());
+    let (sub, _) = ivm.register_query(SingleTableReadQuery::new(
+        "items",
+        Where::AND(vec![]),
+        vec![by("a", Order::ASC)],
+        3,
+    ));
+    let refills = ivm.engine().stats().window_refills;
+
+    let write = upsert(1, 2, 0, false);
+    storage.apply(&write);
+    ivm.incremental_update(&write);
+
+    let mut shown: Vec<Value> = ivm
+        .engine()
+        .rows_for(sub)
+        .expect("registered")
+        .values()
+        .map(|row| row.data["a"].clone())
+        .collect();
+    shown.sort_by(order_cmp);
+    assert_eq!(shown, [Value::Int(1), Value::Int(1), Value::Int(2)]);
+    assert_eq!(
+        ivm.engine().stats().window_refills,
+        refills,
+        "the held ties fill the page: nothing better is left to read"
+    );
 }

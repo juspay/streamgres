@@ -259,6 +259,11 @@ impl SingleTableIVM {
         }
         let evictions = self.evict_overflow(sub);
         updates.extend(self.tagged(sub, evictions));
+        if fetch.kind == FetchKind::Refill
+            && let Some(window) = self.windows.get_mut(&sub)
+        {
+            window.settle_refill();
+        }
         if outstanding == 0
             && self
                 .windows

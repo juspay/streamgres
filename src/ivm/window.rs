@@ -225,9 +225,11 @@ const CHANGES_TRACKED: usize = 64;
 /// and a binary search, never a walk), the storage frontier the boundary
 /// and the refill threshold are anchored at, the keys last delivered to
 /// the layer above (the prefix at the last step), whether the last
-/// refill brought nothing new (`stalled`: no further refill is asked for
-/// until the held rows change), whether the order is unique (`unique`:
-/// it ends in the row key, so no row ties the frontier), whether the
+/// refill brought nothing new or got nowhere (`stalled`: no further
+/// refill is asked for until the held rows change; `refill_from`, where
+/// the refill out started, tells the second), whether the order is
+/// unique (`unique`: it ends in the row key, so no row ties the
+/// frontier), whether the
 /// frontier row itself is still to be read (`inclusive`: an evicted row
 /// sits at the frontier, unheld; a read's worst row was decided already),
 /// and, for a page under a gate, the page's state.
@@ -244,6 +246,7 @@ pub(super) struct Window {
     #[cfg(debug_assertions)]
     shown_check: Vec<DataFrameKey>,
     stalled: bool,
+    refill_from: Option<(Vec<Value>, usize)>,
     unique: bool,
     page: Option<Page>,
     version: u64,
@@ -270,6 +273,7 @@ impl Window {
             #[cfg(debug_assertions)]
             shown_check: Vec::new(),
             stalled: false,
+            refill_from: None,
             unique: false,
             page: None,
             version: 0,
@@ -1007,22 +1011,21 @@ impl Window {
         Some((limit, Some(threshold)))
     }
 
-    /// Whether at least `wanted` settled rows lie strictly inside the
-    /// frontier, where every matching row of storage is known to be held
-    /// (every settled row does when storage is exhausted). The rows inside
-    /// the frontier are a prefix of the entries, found by binary search; a
-    /// page counts the admitted ones among them, stopping at `wanted`. A
+    /// Whether at least `wanted` settled rows lie inside the frontier: at
+    /// or better than it, where no row storage holds unheld is better
+    /// (every settled row does when storage is exhausted). A held row
+    /// tying the frontier counts: the rows storage still holds are at or
+    /// worse than the frontier, so none of them is better, and rows tying
+    /// stand in for each other as in SQL. The rows inside the frontier are
+    /// a prefix of the entries, found by binary search ([`Window::inside`]);
+    /// a page counts the admitted ones among them, stopping at `wanted`. A
     /// held row whose value worsened in place past the frontier keeps its
     /// slot but is not among them: storage may hold better rows that were
     /// never fetched.
     fn covers(&self, wanted: usize) -> bool {
-        let Some(frontier) = &self.frontier else {
+        let Some(inside) = self.inside() else {
             return self.settled() >= wanted;
         };
-        let order = &self.order;
-        let inside = self
-            .entries
-            .partition_point(|(value, _)| is_worse(frontier, value, order));
         match &self.page {
             None => inside >= wanted,
             Some(page) => {
@@ -1033,6 +1036,42 @@ impl Window {
                     .is_some()
                     || wanted == 0
             }
+        }
+    }
+
+    /// How many entries lie at or better than the frontier, a prefix of
+    /// them; `None` while storage is exhausted.
+    fn inside(&self) -> Option<usize> {
+        let frontier = self.frontier.as_ref()?;
+        let order = &self.order;
+        Some(
+            self.entries
+                .partition_point(|(value, _)| !is_worse(value, frontier, order)),
+        )
+    }
+
+    /// Note that a refill is being asked for: where the frontier stands
+    /// and how many entries lie inside it, so that [`Window::settle_refill`]
+    /// can tell whether it got anywhere.
+    pub(super) fn start_refill(&mut self) {
+        self.refill_from = self.frontier.clone().zip(self.inside());
+    }
+
+    /// A refill landed and the overflow it caused was evicted: one that
+    /// left the frontier where it was and brought no row inside it made
+    /// no progress (it traded rows tying the frontier in and out of the
+    /// buffer, say), and asking again would do the same, so no further
+    /// refill is asked for until the held rows change. A page has its own
+    /// bound, its rounds, and its rows are decided only after the gate.
+    pub(super) fn settle_refill(&mut self) {
+        let Some((frontier, inside)) = self.refill_from.take() else {
+            return;
+        };
+        if self.page.is_none()
+            && self.frontier.as_ref() == Some(&frontier)
+            && self.inside().is_some_and(|now| now <= inside)
+        {
+            self.stalled = true;
         }
     }
 
@@ -1737,6 +1776,7 @@ impl SingleTableIVM {
             order_by: query.order_by.clone(),
             limit,
         };
+        window.start_refill();
         window.set_frontier(None);
         self.stats.window_refills += 1;
         if paged {
