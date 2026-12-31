@@ -506,6 +506,14 @@ impl Condition {
             value: value.into(),
         }
     }
+
+    /// An empty literal exclusion list has no comparisons to make, so it
+    /// is true even when the column is NULL. A shared set is mutable and
+    /// cannot be folded to a constant when it happens to be empty.
+    pub(crate) fn is_empty_not_in(&self) -> bool {
+        self.comparison_operator == ComparisonOperator::NOT_IN
+            && matches!(&self.value, Value::List(items) if items.is_empty())
+    }
 }
 
 impl Where {

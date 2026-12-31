@@ -275,6 +275,123 @@ fn null_tests_route_through_the_index() {
     );
 }
 
+/// An empty literal NOT IN list is true even for NULL values, at
+/// registration and on writes, just like the SQL snapshot query's TRUE.
+#[test]
+fn empty_not_in_has_consistent_snapshot_and_write_routing() {
+    let tickets = table("tickets");
+    let storage = Rc::new(MemoryStorage::new());
+    let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+    let names = Names::default();
+    let assigned = open_ticket_row();
+    let mut unassigned = assigned.clone();
+    unassigned[2] = ("assigned_to", Value::Null);
+    storage.apply(&insert(&tickets, 9, &unassigned));
+    storage.apply(&insert(&tickets, 10, &assigned));
+
+    let not_in = Where::condition(
+        "assigned_to",
+        ComparisonOperator::NOT_IN,
+        Value::List(vec![]),
+    );
+    let snapshot = names.register(&mut ivm, "all", query(&tickets, not_in));
+    assert_eq!(
+        snapshot.len(),
+        2,
+        "every stored row matches, including NULL"
+    );
+    names.register(
+        &mut ivm,
+        "nonempty",
+        query(
+            &tickets,
+            Where::condition(
+                "assigned_to",
+                ComparisonOperator::NOT_IN,
+                Value::List(vec!["bob".into()]),
+            ),
+        ),
+    );
+
+    let ops = ivm.incremental_update(&insert(&tickets, 1, &unassigned));
+    assert_eq!(names.impacted(&ops), ["all"]);
+    assert!(
+        ops.iter().any(|update| names.targets(update, "all")
+            && matches!(update.op, DataFrameOperation::Add(..)))
+    );
+    let ops = ivm.incremental_update(&update(&tickets, 1, &assigned));
+    assert_eq!(names.impacted(&ops), ["all", "nonempty"]);
+    let ops = ivm.incremental_update(&update(&tickets, 1, &unassigned));
+    assert!(
+        ops.iter().any(|update| names.targets(update, "all")
+            && matches!(update.op, DataFrameOperation::Add(..)))
+    );
+    assert!(ops.iter().any(|update| names.targets(update, "nonempty")
+        && matches!(update.op, DataFrameOperation::Delete(..))));
+}
+
+/// A literal empty exclusion remains one indexed leaf; replacing it must
+/// not leave the previous matching rule behind, even inside a conjunction.
+#[test]
+fn empty_not_in_condition_replacement_keeps_other_leaves() {
+    let tickets = table("tickets");
+    let mut ivm = Local::new(SingleTableIVM::new(), Rc::new(MemoryStorage::new()));
+    let names = Names::default();
+    let empty = Condition::new(
+        "assigned_to",
+        ComparisonOperator::NOT_IN,
+        Value::List(vec![]),
+    );
+    let nonempty = Condition::new(
+        "assigned_to",
+        ComparisonOperator::NOT_IN,
+        Value::List(vec!["bob".into()]),
+    );
+    let open = Where::condition("status", ComparisonOperator::EQ, "OPEN");
+    names.register(
+        &mut ivm,
+        "open",
+        query(
+            &tickets,
+            Where::AND(vec![Where::Condition(empty.clone()), open.clone()]),
+        ),
+    );
+    names.register(
+        &mut ivm,
+        "other",
+        query(
+            &tickets,
+            Where::OR(vec![Where::Condition(empty.clone()), open]),
+        ),
+    );
+
+    ivm.engine_mut()
+        .replace_condition(names.id("open"), &empty, nonempty.clone());
+    let mut unassigned = open_ticket_row();
+    unassigned[2] = ("assigned_to", Value::Null);
+    unassigned[0] = ("status", "DONE".into());
+    let ops = ivm.incremental_update(&insert(&tickets, 1, &unassigned));
+    assert_eq!(names.impacted(&ops), ["other"]);
+    unassigned[0] = ("status", "OPEN".into());
+    let ops = ivm.incremental_update(&insert(&tickets, 2, &unassigned));
+    assert_eq!(names.impacted(&ops), ["other"]);
+
+    ivm.engine_mut()
+        .replace_condition(names.id("open"), &nonempty, empty);
+    let ops = ivm.incremental_update(&insert(&tickets, 3, &unassigned));
+    assert_eq!(names.impacted(&ops), ["open", "other"]);
+    unassigned[0] = ("status", "DONE".into());
+    let ops = ivm.incremental_update(&insert(&tickets, 4, &unassigned));
+    assert_eq!(names.impacted(&ops), ["other"]);
+
+    ivm.unregister_query(names.id("other"));
+    ivm.unregister_query(names.id("open"));
+    let before = ivm.engine().stats().conditions_evaluated;
+    let ops = ivm.incremental_update(&insert(&tickets, 5, &unassigned));
+    assert!(ops.is_empty());
+    assert_eq!(ivm.engine().stats().conditions_evaluated, before);
+}
+
 /// An insert produces `Add`s only for the subscriptions whose filters the
 /// row satisfies; non-matching frames stay empty.
 #[test]
