@@ -22,7 +22,10 @@ use crate::ivm::{
     SchemaChange, complete_image, conform, evaluate, evaluate_with, order_rows, widenings,
 };
 use crate::model::{Catalog, ComparisonOperator, Condition, MultiTableReadQuery, Snapshot, Value};
-use crate::model::{DataFrameKey, DataFrameRow, Lsn, SingleTableReadQuery, TableName, WriteQuery};
+use crate::model::{
+    ColumnName, DataFrameKey, DataFrameRow, Lsn, RowSchema, SingleTableReadQuery, TableName,
+    WriteQuery,
+};
 
 /// A failed storage read; the runtime parks the read and hands it out
 /// again once the stream moves, unless the read was refused (the message
@@ -250,6 +253,11 @@ fn exists_position(inner: &[usize], operand: &Value) -> Option<usize> {
 pub struct MemoryStorage {
     tables: RefCell<HashMap<TableName, Vec<(DataFrameKey, DataFrameRow)>>>,
     position: Cell<Lsn>,
+    /// The latest column widening per table, so a write captured before a
+    /// column was added (but applied after the alter, as happens for
+    /// writes earlier in the same transaction) is stored with the added
+    /// column filled in, matching how the engine routes such writes.
+    widenings: RefCell<HashMap<TableName, (Arc<RowSchema>, Vec<(ColumnName, Value)>)>>,
 }
 
 impl MemoryStorage {
@@ -273,6 +281,13 @@ impl MemoryStorage {
                     .filter(|_| image.data.is_partial())
                     .map(|index| &rows[index].1);
                 let image = complete_image(Some(image), stored).unwrap_or_else(|| image.clone());
+                // A write captured before a column was added in the same
+                // transaction reaches here after the alter; fill the added
+                // column in, as the engine does when routing the write.
+                let image = match self.widenings.borrow().get(write.table()) {
+                    Some((schema, added)) => conform(&image, schema, added).unwrap_or(image),
+                    None => image,
+                };
                 let entry = (write.pkey_value().clone(), image);
                 match position {
                     Some(index) => rows[index] = entry,
@@ -361,6 +376,10 @@ impl Storage for MemoryStorage {
     fn alter(&self, changes: &[SchemaChange]) {
         let mut tables = self.tables.borrow_mut();
         for widening in widenings(changes) {
+            self.widenings.borrow_mut().insert(
+                widening.table.clone(),
+                (widening.schema.clone(), widening.added.clone()),
+            );
             let Some(rows) = tables.get_mut(widening.table) else {
                 continue;
             };
