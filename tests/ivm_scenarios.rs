@@ -2468,3 +2468,129 @@ fn page_is_never_a_donor() {
         "child issued its own read"
     );
 }
+
+/// A window whose order columns hold `NULL`s keeps PostgreSQL's page
+/// (`ASC NULLS LAST`, `DESC NULLS FIRST`) through any run of writes: for
+/// one and two order columns in each direction, random inserts, updates
+/// and deletes over a few values and `NULL` (so ties and `NULL`s reach the
+/// frontier and the boundary), and after each the page's order values are
+/// the best three of storage's. A `NULL` written past a value frontier
+/// must enter a DESC page, and an ASC refill must reach the `NULL`s past
+/// it. A value is changed by a delete and an insert under a fresh id,
+/// never in place: a held row worsened in place past the frontier keeps
+/// its slot without a refill, which is another matter.
+#[test]
+fn a_window_over_nulls_keeps_the_storage_page() {
+    let orders: Vec<Vec<OrderBy>> = vec![
+        vec![OrderBy::new("points", Order::ASC)],
+        vec![OrderBy::new("points", Order::DESC)],
+        vec![
+            OrderBy::new("points", Order::ASC),
+            OrderBy::new("priority", Order::ASC),
+        ],
+        vec![
+            OrderBy::new("points", Order::ASC),
+            OrderBy::new("priority", Order::DESC),
+        ],
+        vec![
+            OrderBy::new("points", Order::DESC),
+            OrderBy::new("priority", Order::ASC),
+        ],
+        vec![
+            OrderBy::new("priority", Order::DESC),
+            OrderBy::new("points", Order::DESC),
+        ],
+    ];
+    for (case, order) in orders.into_iter().enumerate() {
+        for seed in 1..=8u64 {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ case as u64;
+            let mut next = |bound: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state % bound
+            };
+            let tickets = table("tickets");
+            let storage = Rc::new(MemoryStorage::new());
+            let mut ivm = Local::new(SingleTableIVM::new(), storage.clone());
+            let names = Names::default();
+            let row = |next: &mut dyn FnMut(u64) -> u64| -> Vec<(&'static str, Value)> {
+                let points = match next(5) {
+                    0 => Value::Null,
+                    value => Value::Int(value as i64 * 10),
+                };
+                let priority = match next(4) {
+                    0 => Value::Null,
+                    value => Value::from(["", "high", "low", "mid"][value as usize]),
+                };
+                vec![
+                    ("status", "OPEN".into()),
+                    ("priority", priority),
+                    ("assigned_to", Value::Null),
+                    ("points", points),
+                ]
+            };
+            for id in 1..=12 {
+                let pairs = row(&mut next);
+                storage.apply(&insert(&tickets, id, &pairs));
+            }
+            let windowed = SingleTableReadQuery::new(
+                tickets.name.clone(),
+                Where::AND(vec![]),
+                order.clone(),
+                3,
+            );
+            names.register(&mut ivm, "w", windowed.clone());
+            let values_of = |rows: Vec<DataFrameRow>| -> Vec<Vec<Value>> {
+                let mut rows = rows;
+                rows.sort_by(|a, b| streamgres::ivm::order_rows(&order, a, b));
+                rows.iter()
+                    .map(|row| {
+                        order
+                            .iter()
+                            .map(|clause| {
+                                row.data.get(&clause.column).cloned().unwrap_or(Value::Null)
+                            })
+                            .collect()
+                    })
+                    .collect()
+            };
+            let mut live: Vec<i64> = (1..=12).collect();
+            let mut fresh = 13;
+            for step in 0..150 {
+                let mut writes = Vec::new();
+                if !live.is_empty() && next(2) == 0 {
+                    let id = live.swap_remove(next(live.len() as u64) as usize);
+                    writes.push(delete(&tickets, id));
+                }
+                if live.len() < 6 || next(2) == 0 {
+                    writes.push(insert(&tickets, fresh, &row(&mut next)));
+                    live.push(fresh);
+                    fresh += 1;
+                }
+                for write in &writes {
+                    storage.apply(write);
+                    ivm.incremental_update(write);
+                }
+                let page = values_of(
+                    ivm.engine()
+                        .rows_for(names.id("w"))
+                        .unwrap_or_default()
+                        .into_values()
+                        .collect(),
+                );
+                let expected = values_of(
+                    storage
+                        .rows(&windowed)
+                        .into_iter()
+                        .map(|(_, row)| row)
+                        .collect(),
+                );
+                assert_eq!(
+                    page, expected,
+                    "order {order:?}, seed {seed}, step {step}, after {writes:?}"
+                );
+            }
+        }
+    }
+}
