@@ -78,18 +78,6 @@ impl Config {
             lookup(key)
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty())
-                .or_else(|| {
-                    key.strip_prefix("STREAMGRES_")
-                        .and_then(|suffix| lookup(&format!("STREAMGRES_SYNC_{suffix}")))
-                        .map(|value| value.trim().to_owned())
-                        .filter(|value| !value.is_empty())
-                })
-                .or_else(|| {
-                    key.strip_prefix("STREAMGRES_")
-                        .and_then(|suffix| lookup(&format!("XYNE_SYNC_{suffix}")))
-                        .map(|value| value.trim().to_owned())
-                        .filter(|value| !value.is_empty())
-                })
         };
         let Some(text) = get("STREAMGRES_PYROSCOPE_URL") else {
             return Ok(None);
@@ -527,24 +515,18 @@ mod tests {
     }
 
     #[test]
-    fn streamgres_profile_names_precede_legacy_xyne_names() {
-        let legacy = config(&[("XYNE_SYNC_PYROSCOPE_URL", "http://legacy:4040")])
+    fn only_streamgres_profile_names_are_read() {
+        for legacy in ["XYNE_SYNC_PYROSCOPE_URL", "STREAMGRES_SYNC_PYROSCOPE_URL"] {
+            assert_eq!(
+                config(&[(legacy, "http://legacy:4040")]),
+                Ok(None),
+                "{legacy} is no longer read"
+            );
+        }
+
+        let preferred = config(&[("STREAMGRES_PYROSCOPE_URL", "http://new:4040")])
             .unwrap()
             .unwrap();
-        assert_eq!(legacy.url, "http://legacy:4040");
-
-        let transitional = config(&[("STREAMGRES_SYNC_PYROSCOPE_URL", "http://old:4040")])
-            .unwrap()
-            .unwrap();
-        assert_eq!(transitional.url, "http://old:4040");
-
-        let preferred = config(&[
-            ("STREAMGRES_PYROSCOPE_URL", "http://new:4040"),
-            ("STREAMGRES_SYNC_PYROSCOPE_URL", "http://old:4040"),
-            ("XYNE_SYNC_PYROSCOPE_URL", "http://legacy:4040"),
-        ])
-        .unwrap()
-        .unwrap();
         assert_eq!(preferred.url, "http://new:4040");
     }
 

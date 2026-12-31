@@ -6,15 +6,19 @@
 //   2. immediately retries A/1, returning alreadyProcessed;
 //   3. requires a mutationsPatch app error and forbids pushResponse.
 //
-// RACE_PG is the psql connection string. RACE_GATEWAY defaults to the local
-// sync server; RACE_MUTATE_PORT defaults to 4781.
+// RACE_PG is the psql connection string. STREAMGRES_APP_ID (required) and
+// STREAMGRES_SHARD (default 0) must be the running server's: they name the
+// `<app>_<shard>` schema the test writes its mutation rows into. RACE_GATEWAY
+// defaults to the local sync server; RACE_MUTATE_PORT defaults to 4781.
 
 import {randomUUID} from 'node:crypto';
 
 const pg = process.env.RACE_PG;
 if (!pg) throw new Error('RACE_PG is required');
 const gateway = process.env.RACE_GATEWAY ?? 'ws://127.0.0.1:4848/sync';
-const shardSchema = `${process.env.STREAMGRES_APP_ID ?? 'xyne'}_${process.env.STREAMGRES_SHARD ?? '0'}`;
+const appId = process.env.STREAMGRES_APP_ID;
+if (!appId) throw new Error("STREAMGRES_APP_ID is required: the running server's app id, which names its <app>_<shard> schema");
+const shardSchema = `${appId}_${process.env.STREAMGRES_SHARD ?? '0'}`;
 const port = Number(process.env.RACE_MUTATE_PORT ?? 4781);
 const group = `race-group-${randomUUID()}`;
 const client = `race-client-${randomUUID()}`;

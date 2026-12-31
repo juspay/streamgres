@@ -22,7 +22,7 @@
 //!    kilobytes, so the row is big and PostgreSQL stores it out of line),
 //!    `messages` (a few hundred characters), `attachments` (a jsonb of a
 //!    kilobyte or two), `tickets` (many light columns, updated in place)
-//!    and `activities` (light inserts); the `xyne_0` schema the mutate
+//!    and `activities` (light inserts); the `streamgres_0` schema the mutate
 //!    endpoint records mutations in; the publication and the schema-change
 //!    trigger stack. Then the seed rows.
 //! 2. **server** — the server binary (`--server-bin`) started against the
@@ -103,10 +103,10 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type Sink = futures_util::stream::SplitSink<Ws, Message>;
 
 const WORKSPACE: &str = "ws-1";
-const APP_ID: &str = "xyne";
+const APP_ID: &str = "streamgres";
 const SHARD: u32 = 0;
-const PUBLICATION: &str = "xyne_sync_pub";
-const APP_SCHEMA: &str = "xyne_0";
+const PUBLICATION: &str = "streamgres_load_pub";
+const APP_SCHEMA: &str = "streamgres_0";
 const CLEANUP_RESULTS: &str = "_zero_cleanupResults";
 /// The threads of a channel that clients open and writers reply into: the
 /// newest seeded conversations, so a reply's bump of the conversation lands
@@ -194,7 +194,6 @@ impl Options {
         }
         let dsn = get("dsn")
             .or_else(|| std::env::var("STREAMGRES_PG_DSN").ok())
-            .or_else(|| std::env::var("XYNE_SYNC_PG_DSN").ok())
             .ok_or("--dsn (or STREAMGRES_PG_DSN) must name the database")?;
         let database = dsn
             .rsplit('/')
@@ -448,7 +447,7 @@ async fn prepare(opts: &Options) -> Result<World, String> {
     let _ = client
         .batch_execute(
             "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots \
-             WHERE slot_name LIKE 'xyne_sync_%' AND NOT active AND database = current_database()",
+             WHERE slot_name LIKE 'streamgres\\_slot\\_%' AND NOT active AND database = current_database()",
         )
         .await;
     let ddl = format!(
@@ -1538,10 +1537,7 @@ fn read_process(_pid: u32) -> Option<ProcessReading> {
 /// The name a thread is reported under: the server's `streamgres-` prefix
 /// and a trailing shard or index taken off, the tokio workers as one.
 fn thread_group(name: &str) -> String {
-    let name = name
-        .strip_prefix("streamgres-")
-        .or_else(|| name.strip_prefix("xyne-sync-"))
-        .unwrap_or(name);
+    let name = name.strip_prefix("streamgres-").unwrap_or(name);
     if name.starts_with("tokio-runtime") || name.starts_with("tokio-rt") {
         return "tokio".to_owned();
     }
@@ -3270,7 +3266,7 @@ async fn run_inner(opts: Options, started: Instant) -> Result<bool, String> {
     let _ = pg
         .batch_execute(
             "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots \
-             WHERE slot_name LIKE 'xyne_sync_%' AND NOT active AND database = current_database()",
+             WHERE slot_name LIKE 'streamgres\\_slot\\_%' AND NOT active AND database = current_database()",
         )
         .await;
     println!("\ntotal wall time: {} s", fmt1(started.elapsed().as_secs_f64()));

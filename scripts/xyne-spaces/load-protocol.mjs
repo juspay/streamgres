@@ -23,7 +23,7 @@
 //                 records the delay from the writer's send to its own receipt.
 //   5. drain    – wait for the last rows to land, close everything, report.
 //
-//   node scripts/load-protocol.mjs --connections 200 --seed 2000 --rate 50 --duration 60
+//   node scripts/xyne-spaces/load-protocol.mjs --connections 200 --seed 2000 --rate 50 --duration 60
 //
 // Options (env in brackets): --api [E2E_API] --gateway [E2E_GATEWAY] --pg [E2E_PG]
 // --connections N --users K --writers W --batch B (mutations per push in the steady phase, 1)
@@ -51,7 +51,7 @@
 // reference server requires one for a new client group, this server does not) --post-handshake
 // (send initConnection as the first message instead of in the handshake header, the way
 // a client with a large schema does; on by default when --client-schema is given)
-// The `ws` package is found through E2E_WS, `ws`, or ../node_modules/ws.
+// The `ws` package is found through E2E_WS, `ws`, or the repository's node_modules/ws.
 
 import { randomUUID } from 'node:crypto';
 import { execFileSync, execFile } from 'node:child_process';
@@ -63,7 +63,7 @@ import path from 'node:path';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const requireHere = createRequire(import.meta.url);
 const WebSocket = (() => {
-  for (const candidate of [process.env.E2E_WS, 'ws', path.join(here, '..', 'node_modules', 'ws')].filter(Boolean)) {
+  for (const candidate of [process.env.E2E_WS, 'ws', path.join(here, '..', '..', 'node_modules', 'ws')].filter(Boolean)) {
     try { return requireHere(candidate); } catch { /* next */ }
   }
   console.error('the `ws` package is needed: npm i ws, or point E2E_WS at a copy');

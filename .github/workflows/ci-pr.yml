@@ -205,7 +205,8 @@ jobs:
             -e STREAMGRES_PG_DSN=postgresql://postgres:postgres@localhost:5432/postgres \
             -e STREAMGRES_MASTER_PG_DSN=postgresql://postgres:postgres@localhost:5432/postgres \
             -e STREAMGRES_BASE_PATH=/sync \
-            -e STREAMGRES_APP_ID=xyne \
+            -e STREAMGRES_APP_ID=streamgres \
+            -e STREAMGRES_PUBLICATION=streamgres_pub \
             -e STREAMGRES_QUERY_URL=http://127.0.0.1:4849/query \
             -e STREAMGRES_MUTATE_URL=http://127.0.0.1:4849/push \
             -e STREAMGRES_REVALIDATE_INTERVAL_MS=1000 \

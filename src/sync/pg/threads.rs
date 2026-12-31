@@ -90,7 +90,13 @@ pub struct Settings {
 }
 
 /// What every slot a server names for itself starts with.
-pub const SLOT_PREFIX: &str = "xyne_sync_slot_";
+pub const SLOT_PREFIX: &str = "streamgres_slot_";
+
+/// What the feed slots of servers from before the rename to Streamgres
+/// start with. Never used for a new slot; startup cleanup still drops the
+/// inactive ones, so a slot such a server left behind does not hold WAL
+/// forever.
+pub const LEGACY_SLOT_PREFIX: &str = "xyne_sync_slot_";
 
 /// A slot name of this process's own: [`SLOT_PREFIX`] and a fresh UUID
 /// (lowercase hex, no dashes, as slot names allow).

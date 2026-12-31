@@ -21,7 +21,8 @@
 //! (`ANALYZE`), have `wal_level = logical` (the storage reads on exported
 //! snapshots) and a `public` schema of the application's tables, which the
 //! publication `STREAMGRES_PLAN_BENCH_PUBLICATION` (default
-//! `xyne_sync_pub`, the server's own default) streams: the catalog is what
+//! `xyne_sync_pub`, the publication of the Xyne Spaces databases this
+//! bench is run against) streams: the catalog is what
 //! the publication streams, as the server loads it.
 
 #[path = "streamgres_queries/catalog.rs"]

@@ -81,8 +81,8 @@ impl Names {
             tickets: format!("live_{tag}_tickets"),
             users: format!("live_{tag}_users"),
             extra: format!("live_{tag}_extra"),
-            slot: format!("xyne_sync_live_{tag}"),
-            publication: format!("xyne_sync_live_{tag}_pub"),
+            slot: format!("streamgres_live_{tag}"),
+            publication: format!("streamgres_live_{tag}_pub"),
         }
     }
 
@@ -1028,8 +1028,8 @@ fn a_json_column_is_filtered_by_value() {
     let Some(dsn) = dsn() else { return };
     block_on(async {
         let table = "live_json_values";
-        let slot = "xyne_sync_live_json";
-        let publication = "xyne_sync_live_json_pub";
+        let slot = "streamgres_live_json";
+        let publication = "streamgres_live_json_pub";
         let client = admin(&dsn).await;
         PgStream::drop_slot(&dsn, slot, publication)
             .await
@@ -1184,8 +1184,8 @@ fn a_compound_key_is_served_by_postgres() {
     block_on(async {
         let parents = "live_compound_parents";
         let children = "live_compound_children";
-        let slot = "xyne_sync_live_compound";
-        let publication = "xyne_sync_live_compound_pub";
+        let slot = "streamgres_live_compound";
+        let publication = "streamgres_live_compound_pub";
         let client = admin(&dsn).await;
         PgStream::drop_slot(&dsn, slot, publication)
             .await
@@ -1884,8 +1884,8 @@ fn a_table_outside_public_is_read_under_its_schema() {
         let schema = "live_billing";
         let invoices = "live_schema_invoices";
         let customers = "live_schema_customers";
-        let slot = "xyne_sync_live_schema";
-        let publication = "xyne_sync_live_schema_pub";
+        let slot = "streamgres_live_schema";
+        let publication = "streamgres_live_schema_pub";
         let client = admin(&dsn).await;
         PgStream::drop_slot(&dsn, slot, publication)
             .await
@@ -2004,8 +2004,8 @@ fn a_table_outside_public_is_read_under_its_schema() {
 fn tables_with_dots_in_their_names_are_each_their_own() {
     let Some(dsn) = dsn() else { return };
     block_on(async {
-        let slot = "xyne_sync_live_dots";
-        let publication = "xyne_sync_live_dots_pub";
+        let slot = "streamgres_live_dots";
+        let publication = "streamgres_live_dots_pub";
         let client = admin(&dsn).await;
         PgStream::drop_slot(&dsn, slot, publication)
             .await
@@ -2126,7 +2126,7 @@ fn a_publication_change_that_breaks_the_feed_stops_it() {
     let Some(dsn) = dsn() else { return };
     block_on_alone(async {
         let names = Names::new("pubchange");
-        let other = "xyne_sync_live_pubchange_other";
+        let other = "streamgres_live_pubchange_other";
         let client = prepare(&dsn, &names).await;
         client
             .batch_execute(&format!(
@@ -2379,17 +2379,17 @@ fn a_column_left_out_of_a_served_table_stops_the_feed() {
     });
 }
 
-/// A publication whose name needs quoting (`xyne_sync_live_Quoted-Pub`)
+/// A publication whose name needs quoting (`streamgres_live_Quoted-Pub`)
 /// is followed under its exact name, not the lowercased one PostgreSQL
 /// reads from an unquoted name, and the trigger recognizes a change to it
-/// by the object, not by how PostgreSQL spells it (`"xyne_sync_live_Quoted-Pub"`):
+/// by the object, not by how PostgreSQL spells it (`"streamgres_live_Quoted-Pub"`):
 /// turning off updates still stops the feed.
 #[test]
 fn a_change_to_a_publication_with_a_quoted_name_reaches_the_feed() {
     let Some(dsn) = dsn() else { return };
     block_on_alone(async {
         let mut names = Names::new("quotedpub");
-        names.publication = "xyne_sync_live_Quoted-Pub".to_owned();
+        names.publication = "streamgres_live_Quoted-Pub".to_owned();
         let client = prepare(&dsn, &names).await;
         client
             .batch_execute("DROP SCHEMA IF EXISTS xsquoted_0 CASCADE;")
@@ -2466,8 +2466,8 @@ fn every_type_reads_the_same_from_a_snapshot_and_the_feed() {
     let Some(dsn) = dsn() else { return };
     block_on(async {
         let table = "live_exact.values";
-        let slot = "xyne_sync_live_exact";
-        let publication = "xyne_sync_live_exact_pub";
+        let slot = "streamgres_live_exact";
+        let publication = "streamgres_live_exact_pub";
         let client = admin(&dsn).await;
         PgStream::drop_slot(&dsn, slot, publication)
             .await
@@ -2812,8 +2812,8 @@ fn a_fresh_connection_reads_a_large_known_domain_without_prepare() {
                    amount live_known_domain.cents,
                    note text
                  );
-                 DROP PUBLICATION IF EXISTS xyne_sync_live_known_domain_pub;
-                 CREATE PUBLICATION xyne_sync_live_known_domain_pub
+                 DROP PUBLICATION IF EXISTS streamgres_live_known_domain_pub;
+                 CREATE PUBLICATION streamgres_live_known_domain_pub
                    FOR TABLES IN SCHEMA live_known_domain
                    WITH (publish_via_partition_root = true);",
             )
@@ -2835,7 +2835,7 @@ fn a_fresh_connection_reads_a_large_known_domain_without_prepare() {
         let loaded =
             streamgres::sync::pg::catalog::load_catalog(
                 &client,
-                "xyne_sync_live_known_domain_pub",
+                "streamgres_live_known_domain_pub",
                 &["live_known_domain".to_owned()],
             )
                 .await
@@ -2885,7 +2885,7 @@ fn a_fresh_connection_reads_a_large_known_domain_without_prepare() {
         drop(storage);
         let _ = client
             .batch_execute(
-                "DROP PUBLICATION IF EXISTS xyne_sync_live_known_domain_pub;
+                "DROP PUBLICATION IF EXISTS streamgres_live_known_domain_pub;
                  DROP SCHEMA IF EXISTS live_known_domain CASCADE;",
             )
             .await;
@@ -2912,8 +2912,8 @@ fn a_fresh_connection_reads_a_large_enum_result_without_stalling() {
                    s live_stall.status,
                    t text
                  );
-                 DROP PUBLICATION IF EXISTS xyne_sync_live_stall_pub;
-                 CREATE PUBLICATION xyne_sync_live_stall_pub
+                 DROP PUBLICATION IF EXISTS streamgres_live_stall_pub;
+                 CREATE PUBLICATION streamgres_live_stall_pub
                    FOR TABLES IN SCHEMA live_stall
                    WITH (publish_via_partition_root = true);",
             )
@@ -2930,7 +2930,7 @@ fn a_fresh_connection_reads_a_large_enum_result_without_stalling() {
                 .expect("insert");
         }
         let loaded =
-            streamgres::sync::pg::catalog::load_catalog(&client, "xyne_sync_live_stall_pub", &["live_stall".to_owned()])
+            streamgres::sync::pg::catalog::load_catalog(&client, "streamgres_live_stall_pub", &["live_stall".to_owned()])
                 .await
                 .expect("catalog")
                 .0;
@@ -2956,9 +2956,64 @@ fn a_fresh_connection_reads_a_large_enum_result_without_stalling() {
 
         let _ = client
             .batch_execute(
-                "DROP PUBLICATION IF EXISTS xyne_sync_live_stall_pub;
+                "DROP PUBLICATION IF EXISTS streamgres_live_stall_pub;
                  DROP SCHEMA IF EXISTS live_stall CASCADE;",
             )
             .await;
+    });
+}
+
+/// Startup cleanup drops an inactive feed slot left behind by a server
+/// from before the rename (`xyne_sync_slot_*`) as well as one of its own
+/// (`streamgres_slot_*`), and leaves any other slot alone. Needs
+/// PostgreSQL 17 for `inactive_since`.
+#[test]
+fn cleanup_drops_inactive_slots_of_both_prefixes() {
+    let Some(dsn) = dsn() else { return };
+    block_on(async {
+        let client = admin(&dsn).await;
+        let version: i32 = client
+            .query_one("SELECT current_setting('server_version_num')::int", &[])
+            .await
+            .expect("version")
+            .get(0);
+        if version < 170_000 {
+            eprintln!("PostgreSQL {version} has no inactive_since: slot cleanup scenario skipped");
+            return;
+        }
+        let current = "streamgres_slot_livecleanupcurrent";
+        let legacy = "xyne_sync_slot_livecleanuplegacy";
+        let other = "streamgres_live_cleanup_other";
+        for slot in [current, legacy, other] {
+            let _ = client
+                .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
+                .await;
+            client
+                .execute(
+                    "SELECT pg_create_logical_replication_slot($1, 'pgoutput')",
+                    &[&slot],
+                )
+                .await
+                .expect("create a slot");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        Transport::cleanup_inactive_slots(&dsn, Duration::from_millis(10))
+            .await
+            .expect("cleanup");
+        let left: BTreeSet<String> = client
+            .query(
+                "SELECT slot_name::text FROM pg_replication_slots WHERE slot_name = ANY($1)",
+                &[&vec![current, legacy, other]],
+            )
+            .await
+            .expect("slots")
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(left, BTreeSet::from([other.to_owned()]));
+        client
+            .execute("SELECT pg_drop_replication_slot($1)", &[&other])
+            .await
+            .expect("drop the other slot");
     });
 }
