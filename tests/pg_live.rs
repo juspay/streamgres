@@ -2962,3 +2962,173 @@ fn a_fresh_connection_reads_a_large_enum_result_without_stalling() {
             .await;
     });
 }
+
+/// Run `sql`, then poll the feed until its writes arrive and drain every
+/// read they lead to.
+async fn write_and_settle(
+    client: &Client,
+    sql: &str,
+    runtime: &mut Runtime<MultiTableIVM>,
+    storage: &PgStorage,
+    stream: &mut PgStream,
+) {
+    client.batch_execute(sql).await.expect("write");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut pending = Vec::new();
+    loop {
+        let batch = stream.poll().await.expect("poll");
+        let arrived = !batch.writes.is_empty();
+        for (write, at) in batch.writes {
+            pending.extend(runtime.write(&write, at).selects);
+            moved(runtime, &[storage]);
+        }
+        pending.extend(runtime.progress(batch.progress).selects);
+        moved(runtime, &[storage]);
+        if arrived {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the write never arrived");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    drain(runtime, storage, stream, pending).await;
+}
+
+/// A windowed subscription on `OPEN` tickets ordered by `points` in
+/// `direction`, limit 3, over a stream and storage made fresh for
+/// `names` once `seed` has replaced the tickets: registered and settled.
+async fn windowed_on_points(
+    dsn: &str,
+    names: &Names,
+    seed: &str,
+    direction: Order,
+) -> (Client, Runtime<MultiTableIVM>, PgStorage, PgStream, SubId) {
+    let client = prepare(dsn, names).await;
+    client
+        .batch_execute(&format!(
+            "DELETE FROM {t}; INSERT INTO {t} VALUES {seed};",
+            t = names.tickets
+        ))
+        .await
+        .expect("seed");
+    let catalog = Arc::new(names.catalog());
+    let mut stream = PgStream::open(dsn, &names.slot, &names.publication, catalog.clone())
+        .await
+        .expect("open stream");
+    let storage = PgStorage::connect(dsn, catalog).await.expect("connect");
+    let mut runtime = Runtime::new(MultiTableIVM::new());
+    catch_up(&mut runtime, &mut stream, &[&storage]).await;
+    let (sub, step) = runtime.register(MultiTableReadQuery::single(SingleTableReadQuery::new(
+        names.tickets.as_str(),
+        Where::condition("status", ComparisonOperator::EQ, "OPEN"),
+        OrderBy::new("points", direction),
+        3,
+    )));
+    drain(&mut runtime, &storage, &mut stream, step.selects).await;
+    (client, runtime, storage, stream, sub)
+}
+
+/// `ORDER BY points DESC LIMIT 3` puts `NULL`s first, as PostgreSQL does:
+/// once the window's frontier is a value (it read 80..30 of 80..10), a
+/// row written with a `NULL` sort value — inserted, or updated from a
+/// value behind the frontier — belongs at the top of the page and enters
+/// it, though `NULL > 30` is never true.
+#[test]
+fn a_null_sort_value_enters_the_top_of_a_descending_page() {
+    let Some(dsn) = dsn() else { return };
+    block_on(async {
+        let names = Names::new("nulldesc");
+        let seed: Vec<String> = (1..=8)
+            .map(|id| format!("({id}, 'OPEN', 7, {})", id * 10))
+            .collect();
+        let (client, mut runtime, storage, mut stream, sub) =
+            windowed_on_points(&dsn, &names, &seed.join(", "), Order::DESC).await;
+        let page = format!(
+            "SELECT id FROM {} WHERE status = 'OPEN' ORDER BY points DESC NULLS FIRST LIMIT 3",
+            names.tickets
+        );
+        assert_eq!(
+            ids(runtime.engine().rows_for(sub, QueryPart::main())),
+            BTreeSet::from([6, 7, 8])
+        );
+
+        write_and_settle(
+            &client,
+            &format!("INSERT INTO {} VALUES (9, 'OPEN', 7, NULL);", names.tickets),
+            &mut runtime,
+            &storage,
+            &mut stream,
+        )
+        .await;
+        let expected = truth(&client, &page).await;
+        assert_eq!(expected, BTreeSet::from([7, 8, 9]));
+        assert_eq!(
+            ids(runtime.engine().rows_for(sub, QueryPart::main())),
+            expected,
+            "an inserted NULL sorts first"
+        );
+
+        write_and_settle(
+            &client,
+            &format!("UPDATE {} SET points = NULL WHERE id = 1;", names.tickets),
+            &mut runtime,
+            &storage,
+            &mut stream,
+        )
+        .await;
+        let expected = truth(&client, &page).await;
+        assert_eq!(expected, BTreeSet::from([1, 8, 9]));
+        assert_eq!(
+            ids(runtime.engine().rows_for(sub, QueryPart::main())),
+            expected,
+            "a row behind the frontier updated to NULL sorts first"
+        );
+        cleanup(&dsn, &client, &names).await;
+    });
+}
+
+/// `ORDER BY points ASC LIMIT 3` puts `NULL`s last, as PostgreSQL does:
+/// the first read (limit 6) takes the six valued rows and leaves the one
+/// `NULL` row unread behind the frontier 60; deletes then drain the
+/// window, and the refill from the frontier must reach the `NULL` row,
+/// though `NULL >= 60` is never true.
+#[test]
+fn a_refill_of_an_ascending_page_reaches_null_sort_values() {
+    let Some(dsn) = dsn() else { return };
+    block_on(async {
+        let names = Names::new("nullasc");
+        let mut seed: Vec<String> = (1..=6)
+            .map(|id| format!("({id}, 'OPEN', 7, {})", id * 10))
+            .collect();
+        seed.push("(7, 'OPEN', 7, NULL)".to_owned());
+        let (client, mut runtime, storage, mut stream, sub) =
+            windowed_on_points(&dsn, &names, &seed.join(", "), Order::ASC).await;
+        assert_eq!(
+            ids(runtime.engine().rows_for(sub, QueryPart::main())),
+            BTreeSet::from([1, 2, 3])
+        );
+
+        write_and_settle(
+            &client,
+            &format!("DELETE FROM {} WHERE id IN (1, 2, 3, 4);", names.tickets),
+            &mut runtime,
+            &storage,
+            &mut stream,
+        )
+        .await;
+        let expected = truth(
+            &client,
+            &format!(
+                "SELECT id FROM {} WHERE status = 'OPEN' ORDER BY points ASC NULLS LAST LIMIT 3",
+                names.tickets
+            ),
+        )
+        .await;
+        assert_eq!(expected, BTreeSet::from([5, 6, 7]));
+        assert_eq!(
+            ids(runtime.engine().rows_for(sub, QueryPart::main())),
+            expected,
+            "the refill reaches the NULL row past the frontier"
+        );
+        cleanup(&dsn, &client, &names).await;
+    });
+}

@@ -321,7 +321,7 @@ impl SingleTableIVM {
                 window.note_fetch(worst_read);
             }
             if kind == FetchKind::Refill {
-                window.note_refill(updates.len());
+                window.note_refill(updates.len(), worst_read.is_none());
             }
         }
         updates

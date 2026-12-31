@@ -47,8 +47,7 @@
 //! admission boundary is `a < fa OR (a = fa AND b < fb)`, one branch per
 //! column with the earlier columns tied, each branch strict in its own
 //! direction; the refill threshold is the same shape with the operators
-//! reversed and the last column inclusive. A frontier with a `NULL` or
-//! `NaN` in any column is unenforceable, as for one column.
+//! reversed and the last column inclusive.
 //!
 //! **What the client sees.** The buffer is the engine's; the client is sent
 //! exactly the best `L` rows. After every step that touched a windowed
@@ -111,12 +110,25 @@
 //! Rows are ordered with [`order_cmp`], a total order extending
 //! [`crate::model::Value::compare`]: `NaN` sorts above every other
 //! numeric and `Null` above everything (Postgres's convention that both
-//! are "largest"), and remaining incomparable pairs fall back to a fixed
-//! variant rank. A `Null`/`NaN` **frontier** is unenforceable as a
-//! predicate (comparisons touching them are always false), so the window
-//! then publishes no boundary rather than reject everything — admission
-//! falls back to accept-then-evict, and refills run unthresholded, sized
-//! to capacity (re-fetched held rows dedup harmlessly). Ties are broken
+//! are "largest": `ASC NULLS LAST`, `DESC NULLS FIRST`), and remaining
+//! incomparable pairs fall back to a fixed variant rank.
+//!
+//! **`NULL`s against the frontier.** A comparison with `NULL` is never
+//! true, so the boundary and the refill threshold spell out where `NULL`
+//! sorts: `x > f` admits `x IS NULL` too (a `NULL` row is better than any
+//! value under DESC), and a `NULL` in the frontier makes its comparison
+//! an `IS [NOT] NULL` (`x < NULL` is `x IS NOT NULL`, `x >= NULL` is `x IS
+//! NULL`). The refill threshold alone leaves the `NULL`s past a value out
+//! (`x >= f` under ASC, not `x >= f OR x IS NULL`), so that PostgreSQL can
+//! serve it in order from an index on `x`; a refill that comes back short
+//! then moves the frontier to the `NULL`s it left out rather than leave
+//! storage exhausted, and the next refill reads them (`x IS NULL`). Only
+//! the first column's `NULL`s are left out, as they are the last rows of
+//! the order: for `ORDER BY a, b` the rows with `a = fa` and `b` `NULL`
+//! come before every row with `a > fa`, so the threshold takes them. The
+//! frontier the short read moves to is then `(NULL)`, a prefix of the
+//! order, which covers every value of the columns after it. Ties are
+//! broken
 //! arbitrarily, like SQL. A `LIMIT 0` subscription publishes an
 //! always-false boundary (`IN ()`), so it stays permanently empty.
 
@@ -127,8 +139,8 @@ use std::sync::Arc;
 
 use super::{FetchKind, SingleTableIVM, SingleTableUpdate};
 use crate::model::{
-    ComparisonOperator, Condition, DataFrameKey, DataFrameOperation, DataFrameRow, Order, OrderBy,
-    SingleTableReadQuery, SubId, TableName, Value, Where,
+    ColumnName, ComparisonOperator, Condition, DataFrameKey, DataFrameOperation, DataFrameRow,
+    Order, OrderBy, SingleTableReadQuery, SubId, TableName, Value, Where,
 };
 
 /// The fewest rows a page under a gate reads at first and reaches by in a
@@ -222,10 +234,14 @@ const MERGE_FROM: usize = 32;
 /// the layer above (the prefix at the last step), whether the last
 /// refill brought nothing new (`stalled`: no further refill is asked for
 /// until the held rows change), whether the order is unique (`unique`:
-/// it ends in the row key, so no row ties the frontier), whether the
-/// frontier row itself is still to be read (`inclusive`: an evicted row
+/// it ends in the row key, so no row ties the frontier), whether its
+/// first column is a column of the row key (`keyed`: never `NULL`),
+/// whether the frontier row itself is still to be read (`inclusive`: an evicted row
 /// sits at the frontier, unheld; a read's worst row was decided already),
-/// and, for a page under a gate, the page's state.
+/// where the frontier moves if the refill out comes back short
+/// (`successor`: the first `NULL`s the refill's read left out, see
+/// [`Window::refill_plan`]), and, for a page under a gate, the page's
+/// state.
 pub(super) struct Window {
     order: Vec<OrderBy>,
     user_limit: usize,
@@ -233,9 +249,11 @@ pub(super) struct Window {
     held: HashMap<DataFrameKey, OrderValue>,
     frontier: Option<Vec<Value>>,
     inclusive: bool,
+    successor: Option<Vec<Value>>,
     shown: Vec<DataFrameKey>,
     stalled: bool,
     unique: bool,
+    keyed: bool,
     page: Option<Page>,
     version: u64,
 }
@@ -255,9 +273,11 @@ impl Window {
             held: HashMap::new(),
             frontier: None,
             inclusive: false,
+            successor: None,
             shown: Vec::new(),
             stalled: false,
             unique: false,
+            keyed: false,
             page: None,
             version: 0,
         })
@@ -278,13 +298,18 @@ impl Window {
     /// Learn from the first key held whether the order is unique: it is
     /// when it names every column of the row key (the client's queries end
     /// their `ORDER BY` in the primary key), and no row can then tie the
-    /// frontier.
+    /// frontier; and whether its first column is one of the key's, which
+    /// is never `NULL`.
     fn learn(&mut self, key: &DataFrameKey) {
         if self.entries.is_empty() {
             self.unique = key
                 .pkey_value
                 .keys()
                 .all(|column| self.order.iter().any(|clause| clause.column == *column));
+            self.keyed = self
+                .order
+                .first()
+                .is_some_and(|clause| key.pkey_value.contains_key(&clause.column));
         }
     }
 
@@ -788,17 +813,27 @@ impl Window {
     pub(super) fn set_frontier(&mut self, frontier: Option<Vec<Value>>) {
         self.frontier = frontier;
         self.inclusive = true;
+        self.successor = None;
+    }
+
+    /// Ready the window for the refill `refill_plan` just planned: the
+    /// frontier is cleared until the read lands (see the module header),
+    /// and the read's successor kept for a short landing.
+    pub(super) fn start_refill(&mut self) {
+        let successor = match &self.frontier {
+            Some(frontier) if !self.keyed => successor(&self.order, frontier),
+            _ => None,
+        };
+        self.set_frontier(None);
+        self.successor = successor;
     }
 
     /// The admission boundary: strictly better than the frontier, column
-    /// by column (`<` for ASC, `>` for DESC, the earlier columns tied).
-    /// Absent while storage is exhausted, and absent for an unenforceable
-    /// frontier (`Null`/`NaN` in any column).
+    /// by column (`<` for ASC, `>` for DESC, the earlier columns tied),
+    /// `NULL` the greatest value (a `NULL` row is better than any value
+    /// under DESC). Absent while storage is exhausted.
     pub(super) fn boundary_condition(&self) -> Option<Where> {
         let frontier = self.frontier.as_ref()?;
-        if !enforceable(frontier) {
-            return None;
-        }
         Some(lexicographic(
             &self.order,
             frontier,
@@ -806,6 +841,7 @@ impl Window {
                 Order::ASC => ComparisonOperator::LT,
                 Order::DESC => ComparisonOperator::GT,
             },
+            true,
         ))
     }
 
@@ -817,15 +853,20 @@ impl Window {
     /// worse when the order is unique (it ends in the row key: no row can
     /// tie the frontier) and the frontier row was read already (a read's
     /// worst row, not an evicted one) — and the limit is `wanted` plus the
-    /// held rows the threshold returns again, which the upsert dedups; an
-    /// unenforceable frontier yields an unthresholded read sized to
-    /// capacity.
+    /// held rows the threshold returns again, which the upsert dedups.
+    ///
+    /// `NULL` is the greatest value, but the threshold leaves out the
+    /// `NULL`s of the first column past a frontier value (`x >= f`, not
+    /// `x >= f OR x IS NULL`), so that PostgreSQL can serve it from an
+    /// index on the order in order: they are the last rows of the order,
+    /// so a read that comes back short moves the frontier to them
+    /// ([`successor`]), and the next refill reads them (`x IS NULL`). A
+    /// later column takes its `NULL`s in the threshold itself: they lie
+    /// between rows with values. A frontier that is a prefix of the order
+    /// covers every value of the columns after it.
     pub(super) fn refill_plan(&self, wanted: u32) -> Option<(u32, Option<Where>)> {
         let frontier = self.frontier.as_ref()?;
-        if !enforceable(frontier) {
-            return Some((self.capacity().max(wanted as usize) as u32, None));
-        }
-        let strict = self.unique && !self.inclusive;
+        let strict = self.unique && !self.inclusive && frontier.len() == self.order.len();
         let order = &self.order;
         let within = if strict {
             self.entries
@@ -836,14 +877,17 @@ impl Window {
         };
         let held_beyond = self.entries.len() - within;
         let limit = (wanted as usize + held_beyond) as u32;
-        let threshold = lexicographic(&self.order, frontier, |direction, last| {
-            match (direction, last && !strict) {
+        let threshold = lexicographic(
+            &self.order,
+            frontier,
+            |direction, last| match (direction, last && !strict) {
                 (Order::ASC, false) => ComparisonOperator::GT,
                 (Order::ASC, true) => ComparisonOperator::GTE,
                 (Order::DESC, false) => ComparisonOperator::LT,
                 (Order::DESC, true) => ComparisonOperator::LTE,
-            }
-        });
+            },
+            false,
+        );
         Some((limit, Some(threshold)))
     }
 
@@ -897,10 +941,19 @@ impl Window {
         }
     }
 
-    /// Record that a landed refill tagged `added` new rows: none means
-    /// storage has nothing the window lacks, and asking again would ask
-    /// for the same rows.
-    pub(super) fn note_refill(&mut self, added: usize) {
+    /// Record that a landed refill tagged `added` new rows, its read
+    /// `short` (fewer rows than it asked for). A short read reached the
+    /// end of what it asked for; when that left out `NULL`s (the refill
+    /// had a successor), the frontier moves to the first of them, still
+    /// to be read, and the next refill reads them. Otherwise none added
+    /// means storage has nothing the window lacks, and asking again would
+    /// ask for the same rows.
+    pub(super) fn note_refill(&mut self, added: usize, short: bool) {
+        let successor = self.successor.take();
+        if short && let Some(successor) = successor {
+            self.cover(successor, true);
+            return;
+        }
         if added == 0 {
             self.stalled = true;
         }
@@ -1070,24 +1123,13 @@ pub(super) fn storage_limit(query: &SingleTableReadQuery, window: Option<&Window
     }
 }
 
-/// Whether a frontier can be enforced as a predicate — comparisons
-/// touching `Null` or `NaN` are always false, so a condition built from
-/// one would reject or fetch nothing.
-fn enforceable(values: &[Value]) -> bool {
-    values
-        .iter()
-        .all(|value| !value.is_null() && !matches!(value, Value::Float(f) if f.is_nan()))
-}
-
 /// Whether `existing` sorts strictly worse than `candidate` under `order`:
 /// the first column that differs decides, worse being greater for ASC and
-/// less for DESC; a full tie is not worse.
+/// less for DESC; a full tie is not worse, and neither is a tie on the
+/// columns of the shorter (a frontier that is a prefix of the order).
 fn is_worse(existing: &[Value], candidate: &[Value], order: &[OrderBy]) -> bool {
-    for (index, clause) in order.iter().enumerate() {
-        let ordering = order_cmp(
-            existing.get(index).unwrap_or(&Value::Null),
-            candidate.get(index).unwrap_or(&Value::Null),
-        );
+    for ((clause, existing), candidate) in order.iter().zip(existing).zip(candidate) {
+        let ordering = order_cmp(existing, candidate);
         if ordering == Ordering::Equal {
             continue;
         }
@@ -1113,46 +1155,96 @@ fn order_values(a: &[Value], b: &[Value], order: &[OrderBy]) -> Ordering {
 }
 
 /// The lexicographic comparison against `frontier` as a predicate: one
-/// branch per column, the earlier columns tied and the column itself
-/// compared with the operator `operator_for` picks from its direction and
-/// whether it is the last; a single column is the bare condition.
+/// branch per column of the frontier (a prefix of the order covers every
+/// value of the columns after it), the earlier columns tied and the
+/// column itself compared with the operator `operator_for` picks from its
+/// direction and whether it is the last, each comparison taking `NULL` as
+/// the greatest value ([`against`]: a `>`/`>=` on a value takes the
+/// `NULL`s too, on the first column only when `first_nulls` says so — the
+/// rows with a `NULL` there are the last of the order, those with a
+/// `NULL` in a later column lie between rows with values); a single
+/// column is the bare condition.
 fn lexicographic(
     order: &[OrderBy],
     frontier: &[Value],
     operator_for: impl Fn(Order, bool) -> ComparisonOperator,
+    first_nulls: bool,
 ) -> Where {
-    let branches: Vec<Where> = order
-        .iter()
-        .enumerate()
-        .map(|(index, clause)| {
-            let mut conjuncts: Vec<Where> = order[..index]
-                .iter()
-                .zip(frontier)
-                .map(|(tied, value)| {
-                    Where::Condition(Condition::new(
-                        tied.column.clone(),
-                        ComparisonOperator::EQ,
-                        value.clone(),
-                    ))
-                })
-                .collect();
-            conjuncts.push(Where::Condition(Condition::new(
-                clause.column.clone(),
-                operator_for(clause.direction, index + 1 == order.len()),
-                frontier.get(index).cloned().unwrap_or(Value::Null),
-            )));
-            if conjuncts.len() == 1 {
-                conjuncts.pop().expect("one conjunct")
-            } else {
-                Where::AND(conjuncts)
-            }
-        })
-        .collect();
+    let columns = order.len().min(frontier.len());
+    let mut branches: Vec<Where> = Vec::new();
+    for (index, (clause, value)) in order.iter().zip(frontier).enumerate() {
+        let mut conjuncts: Vec<Where> = order[..index]
+            .iter()
+            .zip(frontier)
+            .map(|(tied, value)| against(&tied.column, ComparisonOperator::EQ, value, true))
+            .collect();
+        conjuncts.push(against(
+            &clause.column,
+            operator_for(clause.direction, index + 1 == columns),
+            value,
+            first_nulls || index > 0,
+        ));
+        if conjuncts.iter().any(is_false) {
+            continue;
+        }
+        conjuncts.retain(|conjunct| !is_true(conjunct));
+        let branch = match conjuncts.len() {
+            0 => return Where::AND(Vec::new()),
+            1 => conjuncts.pop().expect("one conjunct"),
+            _ => Where::AND(conjuncts),
+        };
+        branches.push(branch);
+    }
     if branches.len() == 1 {
-        branches.into_iter().next().expect("one branch")
+        branches.pop().expect("one branch")
     } else {
         Where::OR(branches)
     }
+}
+
+/// `column operator value` with `NULL` the greatest value, as
+/// PostgreSQL's `ASC NULLS LAST` / `DESC NULLS FIRST` order has it: a
+/// `NULL` operand makes `=` and `>=` an `IS NULL`, `<` an `IS NOT NULL`,
+/// `>` false and `<=` true; with a value, `>` and `>=` take the `NULL`s
+/// too when `nulls` says so.
+fn against(column: &ColumnName, operator: ComparisonOperator, value: &Value, nulls: bool) -> Where {
+    use ComparisonOperator::*;
+    if value.is_null() {
+        return match operator {
+            EQ | GTE => Where::is_null(column.clone()),
+            LT => Where::is_not_null(column.clone()),
+            GT => Where::OR(Vec::new()),
+            _ => Where::AND(Vec::new()),
+        };
+    }
+    let plain = Where::Condition(Condition::new(column.clone(), operator, value.clone()));
+    if nulls && matches!(operator, GT | GTE) {
+        Where::OR(vec![plain, Where::is_null(column.clone())])
+    } else {
+        plain
+    }
+}
+
+/// Whether `condition` is the always-true empty conjunction.
+fn is_true(condition: &Where) -> bool {
+    matches!(condition, Where::AND(parts) if parts.is_empty())
+}
+
+/// Whether `condition` is the always-false empty disjunction.
+fn is_false(condition: &Where) -> bool {
+    matches!(condition, Where::OR(parts) if parts.is_empty())
+}
+
+/// Where a frontier moves when the refill read from it comes back short:
+/// the read left out the rows with a `NULL` in the first column when it
+/// is ASC and the frontier holds a value there (see
+/// [`Window::refill_plan`]), the last rows of the order — the frontier
+/// `NULL` in that column, every value of the columns after. `None` when
+/// the read left out nothing. (A first column of the row key holds no
+/// `NULL`s: the window asks for no successor then.)
+fn successor(order: &[OrderBy], frontier: &[Value]) -> Option<Vec<Value>> {
+    let (clause, value) = order.first().zip(frontier.first())?;
+    (clause.direction == Order::ASC && !value.is_null()).then(|| vec![Value::Null])
 }
 
 /// The order of two rows under `order`: the first differing column
@@ -1446,7 +1538,7 @@ impl SingleTableIVM {
 
     /// Ask for a drained buffer's refill back to capacity, or a page's
     /// next round: one storage read from the frontier inclusive
-    /// (unthresholded for an unenforceable one; nothing at all when
+    /// (nothing at all when
     /// storage is exhausted, or while another read is out), ordered,
     /// sized by the window's refill plan — or, for a page read whole, the
     /// next batch of its held rows promoted to candidates, no read at
@@ -1489,7 +1581,7 @@ impl SingleTableIVM {
             order_by: query.order_by.clone(),
             limit,
         };
-        window.set_frontier(None);
+        window.start_refill();
         self.stats.window_refills += 1;
         if paged {
             self.stats.page_rounds += 1;
