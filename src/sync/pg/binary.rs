@@ -147,6 +147,31 @@ pub fn value_type(type_oid: u32) -> Option<ValueType> {
     })
 }
 
+/// The single field of a record in Postgres's binary format
+/// (`record_send(ROW(value))`): the OID of its type and its bytes, `None`
+/// for a null. The fields are the count, then per field its type's OID,
+/// its length (-1 for a null) and its bytes.
+pub fn open_envelope(bytes: &[u8]) -> Result<Option<(u32, &[u8])>, CodecError> {
+    const RECORD: u32 = 2249;
+    let fail = |reason| CodecError {
+        type_oid: RECORD,
+        reason,
+    };
+    let (header, body) = bytes
+        .split_first_chunk::<12>()
+        .ok_or(fail("a truncated record"))?;
+    let word = |at: usize| [header[at], header[at + 1], header[at + 2], header[at + 3]];
+    if i32::from_be_bytes(word(0)) != 1 {
+        return Err(fail("not a record of one field"));
+    }
+    let type_oid = u32::from_be_bytes(word(4));
+    match i32::from_be_bytes(word(8)) {
+        -1 if body.is_empty() => Ok(None),
+        length if usize::try_from(length) == Ok(body.len()) => Ok(Some((type_oid, body))),
+        _ => Err(fail("a record field of the wrong length")),
+    }
+}
+
 /// Decodes one non-null cell of a column the catalog declares as
 /// `declared`, sent as type `type_oid`. A column declared as text whose
 /// type is not a known text type (an enum, a domain over text) reads its
@@ -567,6 +592,36 @@ mod tests {
 
     fn decode_scalar(type_oid: u32, bytes: &[u8]) -> Result<Value, CodecError> {
         super::decode_scalar(type_oid, bytes, 2)
+    }
+
+    /// An envelope gives back its one field's type and bytes, tells a
+    /// null from an empty value, and is refused when it is anything else.
+    #[test]
+    fn an_envelope_opens_to_its_one_field() {
+        let record = |fields: i32, length: i32, body: &[u8]| {
+            let mut bytes = fields.to_be_bytes().to_vec();
+            bytes.extend(16_483u32.to_be_bytes());
+            bytes.extend(length.to_be_bytes());
+            bytes.extend(body);
+            bytes
+        };
+        let opened = |bytes: &[u8]| {
+            open_envelope(bytes).map(|cell| cell.map(|(oid, body)| (oid, body.to_vec())))
+        };
+        assert_eq!(opened(&record(1, 4, b"busy")), Ok(Some((16_483, b"busy".to_vec()))));
+        assert_eq!(opened(&record(1, 0, b"")), Ok(Some((16_483, Vec::new()))));
+        assert_eq!(opened(&record(1, -1, b"")), Ok(None));
+        for broken in [
+            record(2, 4, b"busy"),
+            record(1, 5, b"busy"),
+            record(1, 3, b"busy"),
+            record(1, -1, b"busy"),
+            record(1, -2, b""),
+            record(1, 0, b"")[..11].to_vec(),
+            Vec::new(),
+        ] {
+            assert!(opened(&broken).is_err(), "{broken:?}");
+        }
     }
 
     fn round_trip(type_oid: u32, bytes: &[u8]) -> Value {
