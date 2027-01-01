@@ -23,7 +23,7 @@ It is:
   queries are kept. No query is ever re-run.
 
 * **Live**: `on_change` streams only the rows that entered, changed or left a
-  query's result, each at the commit it took effect.
+  query's result, each with the commit it is current as of.
 
 * **Drop-in**: you read with plain SQL or a Diesel query. Streamgres brings its
   own connection pool and runtime.
@@ -102,7 +102,7 @@ inside a transaction, stay on your own connection.
 
 `on_change` keeps a query current and sends you only what changed: the rows
 once as a snapshot, then one event per change with the rows that entered,
-changed or left the result, each at the commit it took effect.
+changed or left the result, each with the commit it is current as of.
 
 ```rust
 use streamgres::Change;
@@ -138,7 +138,8 @@ Postgres. Build on it with that in mind:
 * **Events only go forward.** Each event continues from the one before, at a
   commit `Position`. After the engine restarts, the next event is the
   difference from the last one sent, marked `Cause::Resync`. If several
-  replicas each act on events, deduplicate on the key and the change's `at`.
+  replicas each act on events, skip a change whose `at` is not newer than the
+  last one you applied for its key.
 
 * **No fallback to Postgres.** Postgres can say what a query returns now, but
   not what changed, so a watch waits up to `read_wait` for its rows to load and

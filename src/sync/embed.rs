@@ -515,7 +515,8 @@ async fn publication_gap(
     let in_schemas = schemas.iter().map(|schema| sql_name(schema)).collect::<Vec<_>>().join(", ");
     let found = connection
         .query(
-            "SELECT pubviaroot FROM pg_catalog.pg_publication WHERE pubname = ANY($1)",
+            "SELECT pubviaroot, pubinsert AND pubupdate AND pubdelete AND pubtruncate
+             FROM pg_catalog.pg_publication WHERE pubname = ANY($1)",
             &[connections::text_array(&[publication])],
         )
         .await
@@ -523,6 +524,11 @@ async fn publication_gap(
     if found.rows.is_empty() {
         return Ok(Some(format!(
             "publication `{publication}` does not exist; as an administrator run: CREATE PUBLICATION {name} FOR TABLES IN SCHEMA {in_schemas}"
+        )));
+    }
+    if found.bool(0, 1)? != Some(true) {
+        return Ok(Some(format!(
+            "publication `{publication}` does not publish every kind of write; as an administrator run: ALTER PUBLICATION {name} SET (publish = 'insert, update, delete, truncate')"
         )));
     }
     let missing = publication_tables(connection, UNPUBLISHED, publication, schemas).await?;

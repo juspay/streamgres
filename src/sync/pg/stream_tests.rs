@@ -74,19 +74,26 @@ fn keepalive(end: &str) -> ReplicationEvent {
 /// A relation message for `public.<name>` with `columns` of the given
 /// type OIDs, the first being the key.
 fn relation(oid: i32, name: &str, columns: &[(&str, i32)]) -> ReplicationEvent {
+    let columns = columns.iter().enumerate();
+    let columns: Vec<_> = columns.map(|(index, (name, oid))| (*name, *oid, -1, index == 0)).collect();
+    announced(oid, name, b'd', &columns)
+}
+
+/// A relation message with its replica identity, each column with its type OID, type modifier and whether it is in the key.
+fn announced(oid: i32, name: &str, identity: u8, columns: &[(&str, i32, i32, bool)]) -> ReplicationEvent {
     let mut data = vec![b'R'];
     data.extend_from_slice(&oid.to_be_bytes());
     data.extend_from_slice(b"public\0");
     data.extend_from_slice(name.as_bytes());
     data.push(0);
-    data.push(b'd');
+    data.push(identity);
     data.extend_from_slice(&(columns.len() as i16).to_be_bytes());
-    for (index, (column, type_oid)) in columns.iter().enumerate() {
-        data.push(if index == 0 { 1 } else { 0 });
+    for (column, type_oid, modifier, key) in columns {
+        data.push(u8::from(*key));
         data.extend_from_slice(column.as_bytes());
         data.push(0);
         data.extend_from_slice(&type_oid.to_be_bytes());
-        data.extend_from_slice(&(-1i32).to_be_bytes());
+        data.extend_from_slice(&modifier.to_be_bytes());
     }
     raw(data)
 }
@@ -183,7 +190,7 @@ fn a_watching_decoder_stops_on_a_changed_table_shape() {
     )]));
     let shapes: crate::sync::pg::Shapes = [(
         ("public".to_owned(), "docs".to_owned()),
-        vec![("id".to_owned(), 20), ("body".to_owned(), 25)],
+        vec![("id".to_owned(), 20, -1), ("body".to_owned(), 25, -1)],
     )]
     .into_iter()
     .collect();
@@ -214,6 +221,19 @@ fn a_watching_decoder_stops_on_a_changed_table_shape() {
     );
     let retyped = watching(&["public"]).absorb(relation(7, "docs", &[("id", 20), ("body", 1043)]));
     assert!(retyped.is_err(), "a changed column type stops the feed");
+    // The key the feed sends must cover the table's, however the replica identity picks it.
+    for (identity, id, body, modifier, same) in [
+        (b'd', true, false, -1, true),
+        (b'd', true, false, 5, false),
+        (b'd', false, true, -1, false),
+        (b'i', false, true, -1, false),
+        (b'i', true, true, -1, true),
+        (b'f', false, false, -1, true),
+    ] {
+        let columns = [("id", 20, -1, id), ("body", 25, modifier, body)];
+        let read = watching(&["public"]).absorb(announced(7, "docs", identity, &columns));
+        assert_eq!(read.is_ok(), same, "{identity} {columns:?}");
+    }
     let new_table = watching(&["public"]).absorb(relation(8, "notes", &[("id", 20)]));
     assert!(
         new_table.is_err(),
@@ -221,6 +241,36 @@ fn a_watching_decoder_stops_on_a_changed_table_shape() {
     );
     let elsewhere = watching(&["other"]).absorb(relation(8, "notes", &[("id", 20)]));
     assert!(elsewhere.is_ok(), "a schema not watched is ignored");
+}
+
+/// A partition's own replica identity can send a delete without the table's key, which must not pass for a delete of nothing.
+#[test]
+fn a_delete_without_its_key_stops_the_feed() {
+    let mut decoder = Decoder::new(catalog());
+    assert!(decoder.absorb(begin()).is_ok());
+    assert!(decoder.absorb(relation(7, "probe_t", &[("id", 20)])).is_ok());
+    let delete = [&b"D"[..], &7i32.to_be_bytes(), b"K", &1i16.to_be_bytes(), b"n"].concat();
+    assert!(decoder.absorb(raw(delete)).is_err());
+}
+
+/// A truncate stops the feed only when it names a table the catalog has.
+#[test]
+fn truncate_ignores_tables_the_catalog_does_not_carry() {
+    let mut decoder = Decoder::new(catalog());
+    assert!(decoder.absorb(begin()).is_ok());
+    for (oid, name) in [(7, "probe_t"), (8, "uncarried")] {
+        assert!(decoder.absorb(relation(oid, name, &[("id", 20)])).is_ok());
+    }
+    let mut truncate = |oids: &[i32]| {
+        let mut data = vec![b'T'];
+        data.extend_from_slice(&(oids.len() as i32).to_be_bytes());
+        data.push(0);
+        data.extend(oids.iter().flat_map(|oid| oid.to_be_bytes()));
+        decoder.absorb(raw(data)).is_ok()
+    };
+    assert!(truncate(&[8]));
+    assert!(!truncate(&[7]));
+    assert!(!truncate(&[8, 7]));
 }
 
 /// A JSON cell is kept as the feed sent it, whichever kind of column holds it: a `json` cell as written, a `jsonb` cell in its one spelling.

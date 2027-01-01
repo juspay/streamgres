@@ -82,6 +82,8 @@ pub(super) struct Entry {
     pub projected: Vec<Kept>,
     /// Bumped by every change of the rows, so an ordering built from an older snapshot is not kept.
     pub generation: u64,
+    /// What the changes held back while it settles weigh, counted in `bytes` too.
+    pub held_back: usize,
     /// Its last read and longest requested ttl, also updated by local hits.
     pub usage: Arc<Usage>,
     /// Whether a Watch reads it, which keeps it from expiring or being evicted.
@@ -500,6 +502,7 @@ impl State {
                 ordered_by: None,
                 projected: Vec::new(),
                 generation: 0,
+                held_back: 0,
                 usage: Arc::new(Usage::new(now, ttl)),
                 watched: false,
                 bytes: metadata_bytes,
@@ -936,8 +939,17 @@ impl State {
                     continue;
                 };
                 if let Fill::Settling(_, Some(staged)) = &mut entry.fill {
+                    let (DataFrameOperation::Add(_, row) | DataFrameOperation::Delete(_, row)) =
+                        &delta.op;
+                    let bytes = row_bytes(row);
                     staged.push((target.part, delta.op.clone()));
-                    if staged.len() > config.max_rows_per_query {
+                    entry.held_back = entry.held_back.saturating_add(bytes);
+                    entry.bytes = entry.bytes.saturating_add(bytes);
+                    self.bytes = self.bytes.saturating_add(bytes);
+                    // Many changes of one row weigh as one once applied, so an entry over its budget applies them before it is refused.
+                    if staged.len() > config.max_rows_per_query
+                        || entry.bytes > config.max_entry_bytes
+                    {
                         self.release(id, config);
                     }
                     continue;
@@ -957,7 +969,11 @@ impl State {
         let Fill::Settling(_, staged) = &mut entry.fill else {
             return;
         };
-        for (part, op) in staged.take().unwrap_or_default() {
+        let staged = staged.take().unwrap_or_default();
+        let held_back = std::mem::take(&mut entry.held_back);
+        entry.bytes = entry.bytes.saturating_sub(held_back);
+        self.bytes = self.bytes.saturating_sub(held_back);
+        for (part, op) in staged {
             self.change(id, part, &op, added(&op).as_ref(), config);
         }
     }

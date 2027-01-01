@@ -116,30 +116,80 @@ async fn a_partitioned_table_follows_writes_through_its_root() {
     clean(&dsn, "pub_part").await;
 }
 
-// Postgres never publishes an unlogged table, so it is left out rather than blocking the start.
+// Postgres never publishes an unlogged table, and sends some deletes without the primary key, so those tables are left out rather than blocking the start.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unlogged_table_is_left_out_and_the_rest_is_served() {
+async fn a_table_the_feed_cannot_follow_is_left_out_and_the_rest_is_served() {
     let Some(dsn) = support::pg_dsn("publication scenario") else {
         return;
     };
     let _serial = SERIAL.lock().await;
-    let tables = "CREATE TABLE pub_unlogged.kept (id int8 PRIMARY KEY);
-                  CREATE UNLOGGED TABLE pub_unlogged.scratch (id int8 PRIMARY KEY);
-                  INSERT INTO pub_unlogged.kept VALUES (1); INSERT INTO pub_unlogged.scratch VALUES (1);";
-    let publish = "ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA pub_unlogged;";
-    prepare(&dsn, "pub_unlogged", tables, publish).await;
-    let lib = start(&dsn, "pub_unlogged").await.expect("start");
-    until_memory_count(&lib, &Sql::new("SELECT id FROM pub_unlogged.kept"), 1).await;
+    let tables = "SET search_path = pub_left_out;
+        CREATE TABLE kept (id int8 PRIMARY KEY);
+        CREATE TABLE kept_full (id int8 PRIMARY KEY DEFERRABLE);
+        ALTER TABLE kept_full REPLICA IDENTITY FULL;
+        CREATE TABLE kept_index (id int8 PRIMARY KEY, n int8 NOT NULL);
+        CREATE UNIQUE INDEX covers ON kept_index (n, id);
+        ALTER TABLE kept_index REPLICA IDENTITY USING INDEX covers;
+        CREATE TABLE dropped_index (id int8 PRIMARY KEY);
+        CREATE UNIQUE INDEX dropped ON dropped_index (id);
+        ALTER TABLE dropped_index REPLICA IDENTITY USING INDEX dropped;
+        DROP INDEX dropped;
+        CREATE TABLE parted (id int8 PRIMARY KEY, n int8 NOT NULL) PARTITION BY RANGE (id);
+        CREATE TABLE part PARTITION OF parted FOR VALUES FROM (0) TO (9);
+        CREATE UNIQUE INDEX part_lacks ON part (n);
+        ALTER TABLE part REPLICA IDENTITY USING INDEX part_lacks;
+        CREATE UNLOGGED TABLE scratch (id int8 PRIMARY KEY);
+        CREATE TABLE deferred_key (id int8 PRIMARY KEY DEFERRABLE);
+        CREATE TABLE lacking (id int8 PRIMARY KEY, n int8 NOT NULL);
+        CREATE UNIQUE INDEX lacks ON lacking (n);
+        ALTER TABLE lacking REPLICA IDENTITY USING INDEX lacks;
+        CREATE TABLE including (id int8 PRIMARY KEY, n int8 NOT NULL);
+        CREATE UNIQUE INDEX includes ON including (n) INCLUDE (id);
+        ALTER TABLE including REPLICA IDENTITY USING INDEX includes;";
+    let publish = "ALTER PUBLICATION streamgres SET (publish_via_partition_root = true);
+                   ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA pub_left_out;";
+    prepare(&dsn, "pub_left_out", tables, publish).await;
+    let lib = start(&dsn, "pub_left_out").await.expect("start");
+    let read = |table: &str| Sql::new(format!("SELECT id FROM pub_left_out.{table}"));
+    for table in ["kept", "kept_full", "kept_index"] {
+        until_memory_count(&lib, &read(table), 0).await;
+    }
     // Like a table without a primary key, a left-out table is not one Streamgres knows.
-    let scratch = lib
-        .load_live(Sql::new("SELECT id FROM pub_unlogged.scratch"))
-        .await;
-    assert!(
-        matches!(&scratch, Err(Error::Unsupported(reason)) if reason.contains("pub_unlogged.scratch")),
-        "{scratch:?}"
-    );
+    for table in [
+        "scratch",
+        "deferred_key",
+        "lacking",
+        "including",
+        "dropped_index",
+        "parted",
+    ] {
+        let left_out = lib.load_live(read(table)).await;
+        assert!(
+            matches!(&left_out, Err(Error::Unsupported(reason)) if reason.contains(table)),
+            "{table}: {left_out:?}"
+        );
+    }
     lib.shutdown().await;
-    clean(&dsn, "pub_unlogged").await;
+    clean(&dsn, "pub_left_out").await;
+}
+
+// A publication missing any kind of write would let memory go stale without an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_kind_of_write_must_be_published() {
+    let Some(dsn) = support::pg_dsn("publication scenario") else {
+        return;
+    };
+    let _serial = SERIAL.lock().await;
+    let tables = "CREATE TABLE pub_writes.kept (id int8 PRIMARY KEY);";
+    let publish = "ALTER PUBLICATION streamgres SET (publish = 'insert, update');
+                   ALTER PUBLICATION streamgres ADD TABLES IN SCHEMA pub_writes;";
+    prepare(&dsn, "pub_writes", tables, publish).await;
+    let started = start(&dsn, "pub_writes").await;
+    let fix = "ALTER PUBLICATION streamgres SET (publish = 'insert, update, delete, truncate')";
+    admin(&dsn).await.batch_execute(fix).await.expect("restore");
+    clean(&dsn, "pub_writes").await;
+    let reason = setup_error(started);
+    assert!(reason.contains(fix), "{reason}");
 }
 
 // A row filter streams only some rows, so memory would hold a table that is not whole.

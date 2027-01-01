@@ -74,7 +74,7 @@ let cfg: Vec<MerchantConfig> = merchant_config::table
 | The query is settling after a change | Answered from memory with its rows as they last were exact (section 7). |
 | The statement cannot be answered from memory against the current catalog: SQL Streamgres does not parse, an unknown table or column, a column it does not hold exactly, a table the reader check excludes | `Error::Unsupported(reason)`; nothing is sent to Postgres and the query is not registered. |
 | The engine cannot answer this read (too many rows or too heavy, a value it cannot encode yet) | `Error::Unavailable`, or the fallback when allowed. Engine query refusals are remembered for 60 s. Result-composition and encoding refusals use a separate bounded memo keyed by SQL, binds, catalog, query id and row generation; they expire after 60 s or cease to match after those rows or the catalog change. Different projections and sort orders remain independent. Result-refusal bookkeeping is capped at 256 entries (also limited by the 10 000-query bound) and at the smaller of 1 MiB or 1/64 of `max_memory`; under pressure older refusals may be retried sooner. |
-| The engine is not ready (starting, restarting, behind by more than `max_lag`) | The read waits up to `read_wait`, then `Error::NotReady`; the fallback when allowed. After `shutdown()`, it fails at once. |
+| The engine is not ready (starting, restarting, behind by more than `max_lag`) | The read waits up to `read_wait`, then `Error::NotReady`; the fallback when allowed. After `shutdown()` nothing is waited for: it fails at once, or goes to the fallback when allowed. |
 
 - Unsupported is decided from the statement and the catalog, not from load or lag, so it is reported as an error rather than hidden behind Postgres. It changes only when the catalog does: a column added or dropped, row-level security turned on or off, a grant.
 - Every other refusal is a run-time condition: the read waits or fails, and goes to Postgres only when the fallback is allowed (section 7).
@@ -105,11 +105,11 @@ while let Some(event) = changes.next().await {
 | Rule | Decision |
 |---|---|
 | First event | The whole view as `Entered` rows in the query's order (`is_snapshot()`). |
-| Later events | Only the rows that entered, changed or left since the event before, each with its key and the commit it took effect at. `from()` is the last event's `to()`. |
+| Later events | Only the rows that entered, changed or left since the event before, each with its key and the commit it is current as of. `from()` is the last event's `to()`. |
 | A slow subscriber | Gets one event with the net change per key since its last one (`txns()` says how many view changes it covers; commits the engine applies together count once); nothing queues. |
 | Left | Means the row left the view, not that it was deleted in Postgres. |
 | Keys | Primary keys of the `FROM`'s tables, skipping one joined on its whole key; a count's one row has a constant key. Stable bytes (`Key::as_bytes`), safe to store. |
-| Replicas | Each replica sends every event: deduplicate on `(key, at)`, and set state rather than count events. |
+| Replicas | Each replica sends every event: skip a change whose `at` is not newer than the last one applied for its key, and set state rather than count events. `at` is the commit a change is current as of, so replicas may label one write differently, but a newer `at` never carries an older row. |
 | Restart | The engine's next view is diffed against the last one sent and marked `Cause::Resync`. A process restart starts with a fresh snapshot. |
 | Waiting to start | Up to `read_wait` for the rows to load, then `Error::NotReady`; there is no fallback, since Postgres cannot say what changed. |
 | Ends | Dropping `Changes`; `shutdown()` ends every stream with `None`; a refused query or a schema change that breaks the statement ends it with `Error::Unavailable` or `Error::SchemaChanged`. |
@@ -161,6 +161,7 @@ listener.stopped().await?;
 | `.fallback_to_postgres(b)` | false | Whether a read memory cannot answer goes to Postgres instead of failing (section 7). |
 
 - Setup is an administrator's job, done once: `CREATE PUBLICATION streamgres FOR TABLES IN SCHEMA …` over every schema in `schemas([..])`, with `publish_via_partition_root = true` when a schema has partitioned tables. The library installs nothing in the database except its own replication slot, and needs no DDL event trigger.
+- A table whose changes arrive without its primary key is left out with a warning too: one with `REPLICA IDENTITY USING INDEX` on an index that lacks a primary key column or only `INCLUDE`s it, or a `DEFERRABLE` primary key and the default identity. One such partition leaves out its whole table.
 - Unlogged tables are left out with a warning, as tables without a primary key are: Postgres never publishes them, so the feed could never keep them current, and their reads are unsupported.
 - `Streamgres::start(config)` connects, checks the publication, starts the engine and waits up to `start_timeout` for it to be ready:
   - a missing `streamgres` publication, one that leaves out a table of the schemas, one that sends a partitioned table's changes under its partitions' names (a root's result would never change), or one that streams a table through a row filter or a column list (memory would hold an incomplete table), is `Error::Setup` naming the SQL to run; no wait mends it;
@@ -364,7 +365,7 @@ Brought in, because the library cannot run without them:
 | Tables quoted part by part (`"schema"."table"`) | Tables outside `public` could not be read at all. |
 | Schema changes restart the library's engine instead of a DDL trigger (section 5) | The library needs no event trigger, which only a superuser can install. |
 | Kept queries register again after every engine restart | A restart, from a schema change or a crash, does not leave every query cold. |
-| The publication check refuses partition names, row filters and column lists; unlogged tables are left out (from main's #48) | A partitioned table's result never changed, a filtered table was held incomplete, and an unlogged table made `start()` fail for good. |
+| The publication check refuses partition names, row filters, column lists and a `publish` list missing a kind of write; unlogged tables are left out (from main's #48) | A partitioned table's result never changed, a filtered table was held incomplete, and an unlogged table made `start()` fail for good. |
 | Exact times (from main's #43) | Timestamps were held as milliseconds, so ordering and equality below a millisecond were wrong, and one `timestamp 'infinity'` kept its table from ever loading. Dates and times are now served from memory. |
 | The feed reads a `float4` as the `float4` its text names | Its shortest text widened as a `float8` named a different number, so every read of the column fell back after the first write. |
 | No fallback to Postgres by default (`Config::fallback_to_postgres` opts in) | Postgres is at another state than the cache, and no position from its read says which, so mixing the two let a query's answers go back in time. |

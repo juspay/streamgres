@@ -3,6 +3,12 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 #[test]
+fn an_unrepresentable_wait_produces_a_future_deadline() {
+    let now = tokio::time::Instant::now();
+    assert!(super::api::deadline(Duration::MAX) > now);
+}
+
+#[test]
 fn loading_and_settling_reads_extend_retention() {
     use crate::model::{Catalog, DbColumn, DbTable, ValueType};
     let engine = Arc::new(engine::tests::Scripted(|_: &crate::shutdown::Shutdown| {

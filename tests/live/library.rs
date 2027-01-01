@@ -702,6 +702,29 @@ async fn a_read_waits_no_longer_than_its_read_wait() {
     clean(&dsn, "lib_wait").await;
 }
 
+/// A query still loading fails after its read wait even with the fallback on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loading_read_never_falls_back() {
+    let Some(dsn) = dsn() else { return };
+    let table = "CREATE TABLE lib_loading.t (id bigint PRIMARY KEY);";
+    prepare(&dsn, "lib_loading", table).await;
+    let config = Config::new(&dsn)
+        .schemas(["lib_loading"])
+        .fallback_to_postgres(true)
+        .read_wait(Duration::from_millis(100));
+    let lib = Streamgres::start(config).await.expect("start");
+    let held = lock(&dsn, "lib_loading.t").await;
+    let read = lib
+        .load_live(Sql::new("SELECT id FROM lib_loading.t"))
+        .await;
+    assert!(matches!(read, Err(Error::NotReady(_))), "{read:?}");
+    let status = lib.status();
+    assert_eq!((status.fallbacks, status.fallback_errors), (0, 0));
+    held.batch_execute("ROLLBACK").await.expect("unlock");
+    lib.shutdown().await;
+    clean(&dsn, "lib_loading").await;
+}
+
 /// A publication that leaves out a schema's table fails `start()` with the SQL to fix it; an engine not ready in time still starts, and a read waits for it, then fails rather than going to Postgres.
 #[tokio::test(flavor = "multi_thread")]
 async fn startup_refuses_a_partial_publication_and_does_not_wait_for_readiness() {
@@ -904,7 +927,7 @@ async fn oversized_binds_do_not_bypass_the_unsupported_policy() {
     clean(&dsn, "lib_budget").await;
 }
 
-/// A setup check that never completes does not hold `start()` past its start timeout; Streamgres starts with reads waiting for the engine.
+/// A check that never completes does not hold `start()` past its start timeout, nor a read past its read wait.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hung_setup_check_is_bounded_by_the_start_timeout() {
     let Some(dsn) = dsn() else { return };
@@ -912,14 +935,32 @@ async fn a_hung_setup_check_is_bounded_by_the_start_timeout() {
     // TEST-NET-1: connections there hang until their own timeout.
     let unreachable = "postgresql://u:p@192.0.2.1:5432/db?connect_timeout=30";
     let started = tokio::time::timeout(
-        Duration::from_secs(5),
-        Streamgres::start(Config::new(unreachable).start_timeout(Duration::from_millis(300))),
+        Duration::from_millis(900),
+        Streamgres::start(
+            Config::new(unreachable)
+                .start_timeout(Duration::from_millis(500))
+                .read_wait(Duration::from_millis(300)),
+        ),
     )
     .await
     .expect("start() returns within its timeout");
     let lib = started.expect("a start that does not wait for the engine");
     assert!(!lib.status().running);
+    let (read, trace) = lib
+        .load_live(Sql::new("SELECT id FROM t"))
+        .with_trace()
+        .await;
+    assert!(matches!(read, Err(Error::NotReady(_))), "{read:?}");
+    assert!(trace.took < Duration::from_secs(2), "{trace}");
     lib.shutdown().await;
+    let (_, trace) = lib
+        .load_live(Sql::new("SELECT id FROM t"))
+        .with_trace()
+        .await;
+    assert!(
+        trace.took < Duration::from_millis(200),
+        "nothing to wait for: {trace}"
+    );
 }
 
 /// A fallback read that outlasts its timeout is a structured timeout in the public error.

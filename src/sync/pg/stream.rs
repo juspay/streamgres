@@ -153,7 +153,7 @@ impl Decoder {
         };
         if let BaseEvent::Relation(relation) = &event {
             if let Some(watch) = &self.shape_watch {
-                watch.check(&relation.relation_namespace, &relation.name, relation.columns.iter().map(|column| (column.name.as_str(), column.oid)))?;
+                watch.check(&relation.relation_namespace, &relation.name, relation.columns.iter().map(|column| (column.name.as_str(), column.oid, column.type_modifier)))?;
             }
             let qualified = format!("{}.{}", relation.relation_namespace, relation.name);
             let declared = self.catalog.table(&qualified).or_else(|| {
@@ -161,6 +161,17 @@ impl Decoder {
                     .then(|| self.catalog.table(&relation.name))
                     .flatten()
             });
+            if self.shape_watch.is_some()
+                && let Some(table) = declared
+            {
+                check_relation_key(
+                    &relation.relation_namespace,
+                    &relation.name,
+                    table,
+                    relation.replica_identity,
+                    relation.columns.iter().map(|column| (column.name.as_str(), column.flags)),
+                )?;
+            }
             self.relations.insert(
                 relation.oid,
                 Relation {
@@ -208,7 +219,7 @@ impl Decoder {
                 let old_key = match &update.old_data_or_primary_key {
                     Some(OldDataOrPrimaryKeyTupleData::PrimaryKeyTupleData(old))
                     | Some(OldDataOrPrimaryKeyTupleData::OldTupleData(old)) => {
-                        Some(key_of(&image(table, columns, old)?, table))
+                        Some(old_key(table, columns, old)?)
                     }
                     None => None,
                 };
@@ -247,13 +258,19 @@ impl Decoder {
                 };
                 Ok(vec![WriteQuery::Delete(DeleteQuery {
                     table: table.name.clone(),
-                    pkey_value: key_of(&image(table, columns, old)?, table),
+                    pkey_value: old_key(table, columns, old)?,
                 })])
             }
-            BaseEvent::Truncate(_) => Err(StorageError(
-                "TRUNCATE on a published table is not supported: the frames cannot follow it"
-                    .to_owned(),
-            )),
+            BaseEvent::Truncate(truncate) => {
+                if truncate.oids.iter().any(|oid| self.declared(*oid).is_some()) {
+                    Err(StorageError(
+                        "TRUNCATE on a published table is not supported: the frames cannot follow it"
+                            .to_owned(),
+                    ))
+                } else {
+                    Ok(Vec::new())
+                }
+            }
             BaseEvent::Relation(_)
             | BaseEvent::Begin(_)
             | BaseEvent::Commit(_)
@@ -542,7 +559,7 @@ impl Transport {
                 Ok(Some(event)) => event,
                 Ok(None) => return Ok(()),
                 Err(error) => {
-                    eprintln!("change feed ended: {error}");
+                    log::warn!("change feed ended: {error}");
                     return Ok(());
                 }
             };
@@ -676,7 +693,7 @@ impl ShapeWatch {
         &'c self,
         schema: &str,
         name: &str,
-        columns: impl Iterator<Item = (&'c str, i32)>,
+        columns: impl Iterator<Item = (&'c str, i32, i32)>,
     ) -> Result<(), StorageError> {
         if !self.schemas.iter().any(|watched| watched == schema) {
             return Ok(());
@@ -685,17 +702,42 @@ impl ShapeWatch {
         let same = started.is_some_and(|started| {
             started
                 .iter()
-                .map(|(column, oid)| (column.as_str(), *oid))
+                .map(|(column, oid, modifier)| (column.as_str(), *oid, *modifier))
                 .eq(columns)
         });
         if same {
             Ok(())
         } else {
-            Err(StorageError(format!(
-                "the schema of {schema}.{name} changed since the engine started; restarting to load it again"
-            )))
+            Err(schema_changed(schema, name))
         }
     }
+}
+
+/// A feed key that differs from its catalog table means the decoder must restart before decoding row images.
+fn check_relation_key<'c>(
+    schema: &str,
+    name: &str,
+    table: &DbTable,
+    replica_identity: i8,
+    columns: impl Iterator<Item = (&'c str, i8)>,
+) -> Result<(), StorageError> {
+    let flagged: Vec<&str> = columns
+        .filter_map(|(column, flags)| (flags & 1 != 0).then_some(column))
+        .collect();
+    let has_key = |key: &crate::model::ColumnName| flagged.contains(&key.as_str());
+    let same = match replica_identity as u8 {
+        b'd' => flagged.len() == table.pkey.len() && table.pkey.iter().all(has_key),
+        b'i' => table.pkey.iter().all(has_key),
+        _ => true,
+    };
+    if same { Ok(()) } else { Err(schema_changed(schema, name)) }
+}
+
+/// The restart error shared by shape and key changes.
+fn schema_changed(schema: &str, name: &str) -> StorageError {
+    StorageError(format!(
+        "the schema of {schema}.{name} changed since the engine started; restarting to load it again"
+    ))
 }
 
 impl Feed {
@@ -894,6 +936,15 @@ fn key_of(row: &DataFrameRow, table: &DbTable) -> DataFrameKey {
             .map(|column| row.data.get(column).cloned().unwrap_or(Value::Null))
             .collect(),
     )
+}
+
+/// The primary key of a row the feed says is gone. A partition's own replica identity may leave it out, and a delete of no row would go unnoticed.
+fn old_key(table: &DbTable, columns: &[Described], old: &Columns) -> Result<DataFrameKey, StorageError> {
+    let row = image(table, columns, old)?;
+    if table.pkey.iter().any(|key| row.data.get(key).is_none_or(|value| *value == Value::Null)) {
+        return Err(StorageError(format!("a change to `{}` arrived without its old key", table.name)));
+    }
+    Ok(key_of(&row, table))
 }
 
 /// Row images decoded with a column left out as unchanged, counted only on that branch.

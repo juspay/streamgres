@@ -26,9 +26,25 @@ impl RowRef {
         &self.0
     }
 
-    /// Whether two rows hold the same values.
+    /// Whether a read would return the same bytes for both rows.
     pub(crate) fn same(&self, other: &RowRef) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+        Arc::ptr_eq(&self.0, &other.0) || all_alike(&self.0, &other.0)
+    }
+}
+
+fn all_alike(a: &[Value], b: &[Value]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| alike(a, b))
+}
+
+/// Whether two values are written the same, which is stricter than SQL's equality: `1.5` equals `1.50`, and `0` equals `-0`.
+fn alike(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Numeric(a), Value::Numeric(b)) => a == b && a.to_string() == b.to_string(),
+        (Value::Float(a), Value::Float(b)) => {
+            a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+        }
+        (Value::List(a), Value::List(b)) => all_alike(a, b),
+        _ => a == b,
     }
 }
 
@@ -153,28 +169,32 @@ impl View {
         Ok((next, changes))
     }
 
-    /// The view of a count's one row, and what changed from this view to it at `at`.
+    /// The view of a count's one row, unless the statement's `window` skips it, and what changed from this view to it at `at`.
     pub(crate) fn counted(
         &self,
         columns: Arc<[CachedColumn]>,
         values: Box<[Value]>,
+        window: Range<usize>,
         at: Position,
     ) -> Result<(View, Vec<(Key, Net)>), String> {
-        let bytes = values.iter().map(value_bytes).sum();
+        assert!(window.end <= 1, "a count has one row");
+        let count = Held {
+            key: Key::constant(),
+            bytes: values.iter().map(value_bytes).sum(),
+            row: RowRef::new(values),
+        };
+        let rows: Box<[Held]> = window.clone().map(|_| count.clone()).collect();
+        let fresh: Vec<usize> = (0..rows.len()).collect();
         let next = View {
             columns,
             ordered: Arc::from(Vec::new()),
-            window: 0..1,
-            rows: Box::new([Held {
-                key: Key::constant(),
-                row: RowRef::new(values),
-                bytes,
-            }]),
+            window,
+            bytes: rows.iter().map(|held| held.bytes).sum(),
+            rows,
             by_print: ByPrint::default(),
-            bytes,
         };
         let matched = vec![false; self.rows.len()];
-        let changes = self.changes(&next, &[0], &matched, at)?;
+        let changes = self.changes(&next, &fresh, &matched, at)?;
         Ok((next, changes))
     }
 

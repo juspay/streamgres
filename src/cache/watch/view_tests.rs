@@ -287,17 +287,15 @@ fn a_view_over_its_budget_is_refused() {
 
 #[test]
 fn a_count_changes_its_one_row() {
-    let columns: Arc<[CachedColumn]> = Arc::from(Vec::new());
-    let (one, entered) = View::empty()
-        .counted(columns.clone(), Box::new([Value::Int(1)]), Position(1))
-        .unwrap();
+    let count = |from: &View, value, at| {
+        let columns = Arc::from(Vec::new());
+        from.counted(columns, Box::new([Value::Int(value)]), 0..1, Position(at))
+            .unwrap()
+    };
+    let (one, entered) = count(&View::empty(), 1, 1);
     assert!(matches!(entered.as_slice(), [(_, Net::Entered { .. })]));
-    let (_, same) = one
-        .counted(columns.clone(), Box::new([Value::Int(1)]), Position(2))
-        .unwrap();
+    let (_, same) = count(&one, 1, 2);
     assert!(same.is_empty());
-    let (_, changed) = one
-        .counted(columns, Box::new([Value::Int(2)]), Position(3))
-        .unwrap();
+    let (_, changed) = count(&one, 2, 3);
     assert!(matches!(changed.as_slice(), [(_, Net::Changed { .. })]));
 }

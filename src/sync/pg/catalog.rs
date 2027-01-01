@@ -10,17 +10,17 @@ use crate::model::{Catalog, Collation, DbColumn, DbTable, ValueType};
 /// What the load left out and why, one line per table or column.
 pub type Notes = Vec<String>;
 
-/// Each table's columns as the change feed describes them, by schema and name.
-pub type Shapes = std::collections::HashMap<(String, String), Vec<(String, i32)>>;
+/// Each table's column names, type OIDs and type modifiers as the change feed describes them, by schema and name.
+pub type Shapes = std::collections::HashMap<(String, String), Vec<(String, i32, i32)>>;
 
-/// Read the column names and type OIDs of every table in `schemas`, in the order the feed sends them.
+/// Read column names, type OIDs and type modifiers of every table in `schemas`, in feed order.
 pub async fn load_shapes<C: Session + ?Sized>(
     client: &mut C,
     schemas: &[String],
 ) -> Result<Shapes, StorageError> {
     let rows = client
         .query(
-            "SELECT n.nspname::text, c.relname::text, a.attname::text, a.atttypid::int8
+            "SELECT n.nspname::text, c.relname::text, a.attname::text, a.atttypid::int8, a.atttypmod::int8
              FROM pg_catalog.pg_attribute a
              JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -43,10 +43,11 @@ pub async fn load_shapes<C: Session + ?Sized>(
             .map_err(StorageError)?
             // The feed sends an OID as a signed 32-bit number, so keep the same bits.
             .map_or(0, |oid| oid as u32 as i32);
+        let type_modifier = rows.int(row, 4).map_err(StorageError)?.unwrap_or(-1) as i32;
         shapes
             .entry((text(0)?, text(1)?))
             .or_default()
-            .push((text(2)?, oid));
+            .push((text(2)?, oid, type_modifier));
     }
     Ok(shapes)
 }
@@ -82,6 +83,7 @@ pub async fn load_catalog<C: Session + ?Sized>(
         )
         .await
         .map_err(StorageError::from)?;
+    // Only a key the feed sends with a delete counts, from the table and from each of its partitions: not a deferrable one, nor one its replica identity index lacks or only includes.
     let keys = client
         .query(
             "SELECT tc.table_schema, tc.table_name, kcu.column_name
@@ -90,7 +92,17 @@ pub async fn load_catalog<C: Session + ?Sized>(
                ON kcu.constraint_name = tc.constraint_name
               AND kcu.constraint_schema = tc.constraint_schema
               AND kcu.table_name = tc.table_name
+             JOIN pg_catalog.pg_namespace n ON n.nspname = tc.table_schema
+             JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = tc.table_name
              WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = ANY($1)
+               AND NOT EXISTS (
+                 SELECT FROM (SELECT c.oid UNION SELECT relid FROM pg_catalog.pg_partition_tree(c.oid)) part
+                 JOIN pg_catalog.pg_class sent ON sent.oid = part.oid
+                 JOIN pg_catalog.pg_index p ON p.indrelid = sent.oid AND p.indisprimary
+                 WHERE sent.relreplident = 'd' AND NOT p.indimmediate
+                    OR sent.relreplident = 'i' AND NOT EXISTS (
+                      SELECT FROM pg_catalog.pg_index r WHERE r.indrelid = sent.oid AND r.indisreplident
+                        AND (p.indkey::int2[])[0:p.indnkeyatts - 1] <@ (r.indkey::int2[])[0:r.indnkeyatts - 1]))
              ORDER BY tc.table_schema, tc.table_name, kcu.ordinal_position",
             &schemas_bind,
         )
@@ -164,7 +176,7 @@ pub async fn load_catalog<C: Session + ?Sized>(
     let mut tables = Vec::new();
     for ((schema, table), columns) in declared {
         let Some(pkey) = pkeys.get(&(schema.clone(), table.clone())) else {
-            notes.push(format!("{schema}.{table}: no primary key, left out"));
+            notes.push(format!("{schema}.{table}: no primary key that its deletes carry, left out"));
             continue;
         };
         if pkey
