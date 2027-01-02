@@ -881,6 +881,8 @@ impl Parser {
 
     /// One literal: `NULL`, `TRUE` / `FALSE`, a (possibly `-`-negated)
     /// number, a single-quoted string, or a `[`-bracketed list.
+    /// Postgres treats decimals and integers outside the `bigint` range as
+    /// `numeric`. Keep them exact until coercion to the column's type.
     fn value(&mut self) -> Result<Value, ParseError> {
         let at = self.at();
 
@@ -907,13 +909,10 @@ impl Parser {
                 } else {
                     number
                 };
-                let parsed = if text.contains('.') {
-                    // A decimal literal keeps its digits: a `numeric` column
-                    // stores them exactly (`1.50` stays `1.50`), and coercion
-                    // fits the value to any other column's type.
-                    crate::model::Numeric::parse(&text).ok().map(Value::Numeric)
+                let parsed = if let Ok(int) = text.parse::<i64>() {
+                    Some(Value::Int(int))
                 } else {
-                    text.parse::<i64>().map(Value::Int).ok()
+                    crate::model::Numeric::parse(&text).ok().map(Value::Numeric)
                 };
                 parsed.ok_or(ParseError {
                     message: format!("`{text}` is out of range"),
@@ -1457,6 +1456,42 @@ mod tests {
             panic!("expected an INSERT");
         };
         assert_eq!(insert.record.data["n"], Value::Numeric(n("1.25")));
+    }
+
+    /// A whole literal outside the `bigint` range still fits a `numeric` column.
+    #[test]
+    fn large_whole_literals_are_numeric() {
+        let catalog = Catalog::new(vec![DbTable::new(
+            "amounts",
+            ["id"],
+            vec![
+                DbColumn::new("id", ValueType::Int),
+                DbColumn::new("n", ValueType::Numeric),
+            ],
+        )]);
+        for text in [
+            "9223372036854775808",
+            "-9223372036854775809",
+            "123456789012345678901234567890123456789",
+        ] {
+            let expected = Value::Numeric(crate::model::Numeric::parse(text).unwrap());
+            let sql = format!("SELECT * FROM amounts WHERE n = {text}");
+            let read = parse_read(&sql, &catalog).unwrap();
+            assert_eq!(
+                *read.filter,
+                Where::condition("n", ComparisonOperator::EQ, expected.clone())
+            );
+
+            let sql = format!("INSERT INTO amounts (id, n) VALUES (1, {text})");
+            let WriteQuery::INSERT(insert) = parse_write(&sql, &catalog).unwrap() else {
+                panic!("expected an INSERT");
+            };
+            assert_eq!(insert.record.data["n"], expected);
+
+            let sql = format!("INSERT INTO amounts (id, n) VALUES ({text}, 1)");
+            let err = parse_write(&sql, &catalog).unwrap_err();
+            assert!(err.message.contains("declared Int"), "{sql}: {err}");
+        }
     }
 
     /// A time literal is milliseconds on the wire and microseconds in the
